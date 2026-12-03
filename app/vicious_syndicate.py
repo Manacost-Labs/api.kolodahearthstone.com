@@ -6,7 +6,7 @@ import posixpath
 import random
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import unquote, urlparse
 
@@ -242,6 +242,53 @@ def normalize_radar_url(path: str) -> str:
     if not path.startswith("http"):
         return f"https://www.vicioussyndicate.com/{path}"
     return path
+
+
+# Vicious usually publishes radars together with a Data Reaper report. When the
+# reports keep coming without new radars (issues 361-363 shipped none after
+# radar issue 360), waiting forever freezes the dataset on whatever archetype
+# set was seen last. After this grace period the newest complete radar issue
+# is published instead, marked ``upstream_lagging``.
+LAGGING_GRACE_DAYS = 5
+
+
+def report_lag_exceeded(
+    published_at: str,
+    *,
+    now: datetime | None = None,
+    grace_days: int = LAGGING_GRACE_DAYS,
+) -> bool:
+    """Whether the latest report is old enough to stop waiting for its radars."""
+
+    try:
+        published = date.fromisoformat(str(published_at or "")[:10])
+    except ValueError:
+        return False
+    current = (now or datetime.now(UTC)).date()
+    return (current - published).days >= grace_days
+
+
+def select_latest_available_radars(
+    radars: list[dict[str, Any]],
+) -> tuple[str, list[dict[str, Any]]] | None:
+    """Rows of the newest radar issue that every class radar shares.
+
+    Returns ``None`` unless all canonical class radars exist and carry the same
+    numeric issue; archetype radars of older issues are dropped.
+    """
+
+    class_issues: dict[str, int] = {}
+    for radar in radars:
+        raw = str(radar.get("issue") or "").strip()
+        if radar.get("archetype") is None and raw.isdigit():
+            class_issues[str(radar.get("class"))] = int(raw)
+    if set(class_issues) != set(CLASSES) or len(set(class_issues.values())) != 1:
+        return None
+    newest = str(next(iter(class_issues.values())))
+    kept = [
+        radar for radar in radars if str(radar.get("issue") or "").strip() == newest
+    ]
+    return newest, kept
 
 
 def radar_upstream_state(issue: str, latest_report_issue: str) -> str:
@@ -499,8 +546,14 @@ async def preflight_known_pending_publication(
     *,
     latest_issue: str,
     transport_backend: str | None = None,
+    latest_published_at: str = "",
 ) -> None:
     """Recheck known official blockers directly before a paid full discovery."""
+
+    if report_lag_exceeded(latest_published_at):
+        # Past the grace period the full discovery publishes the newest
+        # available radars, so known blockers must not short-circuit it.
+        return
 
     status = load_status(source_id) or {}
     readiness = sanitize_upstream_readiness(
@@ -1019,6 +1072,7 @@ async def fetch_vicious_syndicate_radars(source: Source) -> dict[str, Any]:
             source.id,
             latest_issue=latest_report["latest_report_issue"],
             transport_backend=proxy_circuit.transport_backend,
+            latest_published_at=latest_report.get("latest_report_published_at", ""),
         )
 
         # Step 1: Discover class indexes & potential archetype pages
@@ -1160,6 +1214,22 @@ async def fetch_vicious_syndicate_radars(source: Source) -> dict[str, Any]:
         [radar.get("issue") for radar in radars],
         latest_issue=latest_issue,
     )
+    if upstream_state == "upstream_publication_pending" and report_lag_exceeded(
+        latest_report.get("latest_report_published_at", "")
+    ):
+        selected = select_latest_available_radars(radars)
+        if selected is not None:
+            issue, kept = selected
+            kept_ids = {id(radar) for radar in kept}
+            diagnostics["lagging_dropped_radar_urls"] = list(
+                dict.fromkeys(
+                    str(radar["radar_url"])
+                    for radar in radars
+                    if id(radar) not in kept_ids
+                )
+            )
+            radars = kept
+            upstream_state = "upstream_lagging"
 
     classes_summary = {}
     for r in radars:

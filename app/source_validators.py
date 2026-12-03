@@ -410,6 +410,16 @@ def _validate_vicious_radars(_source_id: str, structured: dict[str, Any]) -> Val
     latest_issue_raw = str(structured.get("latest_report_issue") or "")
     issue = int(issue_raw) if issue_raw.isdigit() else None
     latest_issue = int(latest_issue_raw) if latest_issue_raw.isdigit() else None
+    # Upstream keeps publishing reports without radars: the fetcher publishes
+    # the newest complete radar issue and lists the older rows it dropped.
+    lagging = structured.get("upstream_state") == "upstream_lagging"
+
+    def diagnostic_urls(field: str) -> int:
+        value = diagnostics.get(field)
+        return len(value) if isinstance(value, list) else 0
+
+    lagging_dropped = diagnostic_urls("lagging_dropped_radar_urls") if lagging else 0
+    lagging_broken = diagnostic_urls("broken_radar_urls") if lagging else 0
     discovered_items = diagnostic_count("discovered_items")
     resolved_items = diagnostic_count("resolved_items")
     active_radar_urls = diagnostic_count("active_radar_urls")
@@ -549,6 +559,14 @@ def _validate_vicious_radars(_source_id: str, structured: dict[str, Any]) -> Val
             "vicious radars missing active/latest report issue metadata",
             field="issue",
         )
+    elif issue < latest_issue and lagging:
+        report.add_issue(
+            "vicious_radars.upstream_lagging",
+            "vicious publishes reports without new radars; serving the newest "
+            f"complete radar issue ({issue} < report {latest_issue})",
+            field="issue",
+            severity="warning",
+        )
     elif issue < latest_issue:
         report.add_issue(
             "vicious_radars.outdated_issue",
@@ -627,8 +645,8 @@ def _validate_vicious_radars(_source_id: str, structured: dict[str, Any]) -> Val
         active_radar_urls is not None
         and parsed_radars is not None
         and (
-            parsed_radars != active_radar_urls
-            or parsed_radars != len(radars)
+            parsed_radars + lagging_broken != active_radar_urls
+            or parsed_radars != len(radars) + lagging_dropped
         )
     ):
         report.add_issue(
@@ -675,18 +693,20 @@ def _validate_vicious_radars(_source_id: str, structured: dict[str, Any]) -> Val
             f"dangling_edges={dangling_edges})",
             field="radars.nodes,radars.edges",
         )
-    if latest_issue is not None and (
+    expected_row_issue = issue if lagging else latest_issue
+    if expected_row_issue is not None and (
         not radars
         or any(
             not str(radar.get("issue") or "").isdigit()
-            or int(str(radar.get("issue"))) != latest_issue
+            or int(str(radar.get("issue"))) != expected_row_issue
             for radar in radars
         )
     ):
         report.add_issue(
             "vicious_radars.row_issue_mismatch",
-            "every vicious radar row must match the latest report issue "
-            f"({latest_issue})",
+            "every vicious radar row must match the "
+            + ("published radar issue" if lagging else "latest report issue")
+            + f" ({expected_row_issue})",
             field="radars.issue",
         )
     if content_age_days is None:
