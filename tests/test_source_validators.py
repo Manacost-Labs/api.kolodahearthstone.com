@@ -293,6 +293,55 @@ class SourceValidatorsTest(unittest.TestCase):
         )
         self.assertEqual(report.metrics["radar_issue_counts"], {"354": 1, "355": 10})
 
+    def test_vicious_radars_accept_lagging_upstream_with_warning(self) -> None:
+        structured = _vicious_radars_payload(
+            issue="360",
+            latest_issue="363",
+            active_radar_urls=len(VICIOUS_CLASSES) + 3,
+        )
+        structured["upstream_state"] = "upstream_lagging"
+        structured["diagnostics"]["parsed_radars"] = len(VICIOUS_CLASSES) + 2
+        structured["diagnostics"]["lagging_dropped_radar_urls"] = ["a/egg", "a/control"]
+        structured["diagnostics"]["broken_radar_urls"] = ["a/missing"]
+
+        report = validate_structured("vicious_syndicate_radars", structured)
+
+        self.assertTrue(report.ok, [issue.code for issue in report.issues])
+        lag = next(issue for issue in report.issues if issue.code == "vicious_radars.upstream_lagging")
+        self.assertEqual(lag.severity, "warning")
+
+    def test_vicious_radars_lagging_rows_must_share_published_issue(self) -> None:
+        structured = _vicious_radars_payload(
+            issue="360",
+            latest_issue="363",
+            radar_issues=["360"] * (len(VICIOUS_CLASSES) - 1) + ["358"],
+        )
+        structured["upstream_state"] = "upstream_lagging"
+
+        report = validate_structured("vicious_syndicate_radars", structured)
+
+        self.assertFalse(report.ok)
+        self.assertIn("vicious_radars.row_issue_mismatch", {issue.code for issue in report.issues})
+
+    def test_vicious_radars_lagging_must_account_for_every_dropped_row(self) -> None:
+        structured = _vicious_radars_payload(issue="360", latest_issue="363")
+        structured["upstream_state"] = "upstream_lagging"
+        structured["diagnostics"]["parsed_radars"] += 2
+        structured["diagnostics"]["active_radar_urls"] += 2
+
+        report = validate_structured("vicious_syndicate_radars", structured)
+
+        self.assertFalse(report.ok)
+        self.assertIn("vicious_radars.incomplete_active_coverage", {issue.code for issue in report.issues})
+
+    def test_vicious_radars_outdated_without_lagging_state_still_fails(self) -> None:
+        structured = _vicious_radars_payload(issue="360", latest_issue="363")
+        structured["diagnostics"]["lagging_dropped_radar_urls"] = ["a/egg"]
+
+        report = validate_structured("vicious_syndicate_radars", structured)
+
+        self.assertIn("vicious_radars.outdated_issue", {issue.code for issue in report.issues})
+
     def test_vicious_radars_reject_dangling_graph_edges(self) -> None:
         structured = _vicious_radars_payload(issue="355", latest_issue="355")
         structured["radars"][0]["edges"][0]["target"] = "Missing Card"

@@ -10,6 +10,7 @@ import httpx
 
 from app.proxy_errors import ProxyPaymentRequiredError
 from app.vicious_syndicate import (
+    CLASSES,
     ViciousUpstreamPublicationPending,
     _valid_vicious_response,
     _ViciousProxyCircuit,
@@ -17,7 +18,9 @@ from app.vicious_syndicate import (
     fetch_with_retry,
     preflight_known_pending_publication,
     probe_known_pending_publication,
+    report_lag_exceeded,
     sanitize_upstream_readiness,
+    select_latest_available_radars,
     upstream_publication_metadata,
     verified_upstream_pending_readiness,
 )
@@ -556,6 +559,57 @@ class ViciousSyndicateFetchTest(unittest.TestCase):
             self.assertEqual(pending.exception.failure_reason_code, "unavailable")
             self.assertTrue(pending.exception.skip_browser_fallback)
             self.assertEqual(_PendingRadarAsyncClient.requested_urls, [egg_url])
+
+        asyncio.run(run())
+
+    def test_report_lag_uses_grace_period(self) -> None:
+        now = datetime(2026, 12, 3, 12, tzinfo=UTC)
+        self.assertTrue(report_lag_exceeded("2026-11-26", now=now))
+        self.assertTrue(report_lag_exceeded("2026-11-28", now=now))
+        self.assertFalse(report_lag_exceeded("2026-11-29", now=now))
+        self.assertFalse(report_lag_exceeded("", now=now))
+        self.assertFalse(report_lag_exceeded("November 26", now=now))
+
+    def test_latest_available_keeps_newest_complete_class_issue(self) -> None:
+        radars = [
+            {"class": cls, "archetype": None, "issue": "360", "radar_url": f"c/{cls}"}
+            for cls in CLASSES
+        ]
+        radars += [
+            {"class": "DeathKnight", "archetype": "Blood Death Knight", "issue": "360", "radar_url": "a/blood"},
+            {"class": "DeathKnight", "archetype": "Egg Death Knight", "issue": "358", "radar_url": "a/egg"},
+            {"class": "Warlock", "archetype": "Control Warlock", "issue": "278", "radar_url": "a/control"},
+        ]
+
+        selected = select_latest_available_radars(radars)
+
+        self.assertIsNotNone(selected)
+        issue, kept = selected
+        self.assertEqual(issue, "360")
+        self.assertEqual(len(kept), len(CLASSES) + 1)
+        self.assertNotIn("a/egg", {row["radar_url"] for row in kept})
+
+    def test_latest_available_requires_every_class_on_one_issue(self) -> None:
+        radars = [
+            {"class": cls, "archetype": None, "issue": "360", "radar_url": cls}
+            for cls in CLASSES
+        ]
+        self.assertIsNone(select_latest_available_radars(radars[1:]))
+        mixed = [dict(row) for row in radars]
+        mixed[0]["issue"] = "359"
+        self.assertIsNone(select_latest_available_radars(mixed))
+
+    def test_preflight_skips_known_blockers_after_grace_period(self) -> None:
+        async def run() -> None:
+            with patch("app.vicious_syndicate.load_status") as load_status:
+                await preflight_known_pending_publication(
+                    "vicious_syndicate_radars",
+                    latest_issue="363",
+                    latest_published_at=(
+                        datetime.now(UTC) - timedelta(days=7)
+                    ).date().isoformat(),
+                )
+            load_status.assert_not_called()
 
         asyncio.run(run())
 
