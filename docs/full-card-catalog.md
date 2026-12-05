@@ -20,6 +20,13 @@ HSJSON render URLs are provider fallbacks, not downloaded or verified media;
 card type have no image URL. Existing curated card/media records take precedence
 on the legacy individual routes.
 
+On `/api/v1/constructed-cards`, `images.art` is artwork without the card frame
+and is distinct from `images.card` and `images.crop`. When the original is
+known, `images.art_metadata.source` identifies where it came from even if
+`images.art` is served from our own uploads. Existing Wiki art keeps
+`hearthstone.wiki.gg`. Artwork from the HearthstoneJSON original-image endpoint
+is reported as `hearthstonejson`.
+
 ## Card text language (`locale`)
 
 `GET /api/v1/card-catalog`, `/api/v1/card-catalog/{card_id}` and

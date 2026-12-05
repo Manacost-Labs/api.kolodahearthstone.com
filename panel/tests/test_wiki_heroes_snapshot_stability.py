@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -9,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import sync_wiki_heroes as heroes
+from sync_hsj_missing_heroes import hero_payload
 
 
 class SnapshotStabilityTest(unittest.TestCase):
@@ -26,6 +28,46 @@ class SnapshotStabilityTest(unittest.TestCase):
     def test_cache_and_network_fetches_store_identical_cards(self) -> None:
         self.assertEqual(self.enrich("cache"), self.enrich("network"))
         self.assertNotIn("cache_source", self.enrich("network")["wiki"])
+
+
+    @unittest.skipUnless(os.getenv('TEST_CARD_ART_MARIADB_SOCKET'), 'needs a disposable MariaDB socket')
+    def test_only_verified_portrait_survives_partial_wiki_and_hsj_fallback(self) -> None:
+        card_id = 'BG22_HERO_007'
+        with mock.patch('sync_hsj_missing_heroes.resolve_hero_image_url', return_value='render'):
+            payload = hero_payload({'id': card_id}, {'id': card_id, 'dbfId': 74991}, {}, {})
+        candidate = payload['hero_full_art_url']
+        mirror = 'https://api.kolodahearthstone.com/uploads/art/BG22_HERO_007-hq-cde5593c4b69f3a1.png'
+        wiki = 'https://hearthstone.wiki.gg/images/verified-art.png'
+        with heroes.pymysql.connect(
+            unix_socket=os.environ['TEST_CARD_ART_MARIADB_SOCKET'],
+            user=os.getenv('USER', 'debian'),
+            database='hero_fixture',
+            cursorclass=heroes.DictCursor,
+        ) as conn:
+            heroes.ensure_schema(conn)
+            try:
+                def published():
+                    with conn.cursor() as cur:
+                        cur.execute('SELECT hero_full_art_url FROM battlegrounds_heroes WHERE card_id=%s', (card_id,))
+                        return cur.fetchone()['hero_full_art_url']
+
+                def backfill(url):
+                    with conn.cursor() as cur:
+                        cur.execute('UPDATE battlegrounds_heroes SET hero_full_art_url=%s WHERE card_id=%s', (url, card_id))
+
+                heroes.save_payload(conn, payload, dry_run=False)
+                backfill(mirror)
+                heroes.save_payload(conn, payload | {'hero_full_art_url': None}, dry_run=False)
+                self.assertEqual(published(), mirror)
+                heroes.save_payload(conn, payload, dry_run=False)
+                self.assertEqual(published(), mirror)
+                heroes.save_payload(conn, payload | {'hero_full_art_url': wiki}, dry_run=False)
+                self.assertEqual(published(), wiki)
+                backfill(mirror.replace(card_id, 'WRONG_CARD'))
+                heroes.save_payload(conn, payload, dry_run=False)
+                self.assertEqual(published(), candidate)
+            finally:
+                conn.rollback()
 
 
 if __name__ == "__main__":
