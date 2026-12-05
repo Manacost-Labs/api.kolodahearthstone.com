@@ -284,10 +284,18 @@ class BgHeroKeyMinion(BaseModel):
 
 
 class BgHeroBestComposition(BaseModel):
+    """Best composition of a hero; ``tribes`` as HearthstoneJSON race keys.
+
+    ``tribes_source``: ``catalog`` (composition catalog), ``name`` (catalog name
+    mapped to a tribe) or ``key_minions`` (majority race of the hero's key
+    minions); ``null`` when no tribe is known.
+    """
+
     id: int
     name_en: str | None = None
     name_ru: str | None = None
     tribes: list[str] = Field(default_factory=list)
+    tribes_source: Literal["catalog", "name", "key_minions"] | None = None
 
 
 class BgHeroStatsRow(BaseModel):

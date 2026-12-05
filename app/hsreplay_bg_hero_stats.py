@@ -20,7 +20,9 @@ client. A slice that fails or breaks a publication check keeps its last good
 snapshot. Hero names, hero power and key minions are joined from
 HearthstoneJSON at read time and composition names from the composition
 catalog behind ``/v1/battlegrounds/heroes/compositions``, so the stored snapshot
-stays small and upstream-shaped.
+stays small and upstream-shaped. A composition's tribes come from the catalog,
+else from its name, else from the majority race of the hero's key minions;
+``tribes_source`` says which.
 
 The scheduled Top-50% list (:mod:`app.hsreplay_bg_heroes`), the on-demand
 slices (:mod:`app.bg_hero_slices`) and the hero detail bundle
@@ -34,6 +36,7 @@ import hashlib
 import json
 import math
 import re
+from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -96,12 +99,26 @@ TRIBES = frozenset(
     }
 )
 _TRIBE_ALIASES = {"MECH": "MECHANICAL", "MECHS": "MECHANICAL"}
-# Composition names the hero detail catalog leaves without a tribe.
-_EXTRA_TRIBE_NAMES = {
-    "aberration": "ABERRATION",
-    "aberrations": "ABERRATION",
-    "аберрации": "ABERRATION",
+# English and Russian composition names (casefolded) → tribe, for catalog
+# entries without tribes (the catalog leaves "Aberrations" empty).
+_TRIBE_BY_NAME = {
+    name: tribe
+    for tribe, names in {
+        "ABERRATION": ("aberration", "aberrations", "аберрация", "аберрации"),
+        "BEAST": ("beast", "beasts", "зверь", "звери"),
+        "DEMON": ("demon", "demons", "демон", "демоны"),
+        "DRAGON": ("dragon", "dragons", "дракон", "драконы"),
+        "ELEMENTAL": ("elemental", "elementals", "элементаль", "элементали"),
+        "MECHANICAL": ("mech", "mechs", "mechanical", "механизм", "механизмы"),
+        "MURLOC": ("murloc", "murlocs", "мурлок", "мурлоки"),
+        "NAGA": ("naga", "nagas", "нага", "наги"),
+        "PIRATE": ("pirate", "pirates", "пират", "пираты"),
+        "QUILBOAR": ("quilboar", "quilboars", "свинобраз", "свинобразы"),
+        "UNDEAD": ("undead", "нежить"),
+    }.items()
+    for name in names
 }
+TRIBE_SOURCES = ("catalog", "name", "key_minions")
 _COMPOSITION_EN_BY_RU = {ru: en for en, ru in COMPOSITION_RU_NAMES.items()}
 _PLACEHOLDER_COMPOSITION = re.compile(r"^Composition \d+$")
 _CYRILLIC = re.compile(r"[А-Яа-яЁё]")
@@ -670,16 +687,46 @@ def composition_names(name: Any) -> tuple[str | None, str | None]:
     return text, None
 
 
-def composition_tribes_for(name: Any, catalog_tribes: Any) -> list[str]:
-    from .hsreplay_bg_hero_details import composition_tribes
+def tribe_for_name(*names: Any) -> str | None:
+    """Tribe of an English or Russian composition name (``Аберрации`` → ``ABERRATION``)."""
 
-    tribes = normalize_tribes(catalog_tribes) or normalize_tribes(
-        composition_tribes(name)
-    )
+    for name in names:
+        tribe = _TRIBE_BY_NAME.get(str(name or "").strip().casefold())
+        if tribe:
+            return tribe
+    return None
+
+
+def majority_race(minions: Any) -> str | None:
+    """The most frequent race of key minions (``ALL`` ignored); ``None`` on a tie."""
+
+    counts: Counter[str] = Counter()
+    for minion in minions or []:
+        if isinstance(minion, Mapping):
+            counts.update(normalize_tribes(minion.get("races")))
+    ranked = counts.most_common(2)
+    if not ranked or (len(ranked) == 2 and ranked[0][1] == ranked[1][1]):
+        return None
+    return ranked[0][0]
+
+
+def resolve_tribes(
+    entry: Mapping[str, Any], key_minions: Any
+) -> tuple[list[str], str | None]:
+    """(tribes, tribes_source): catalog tribes, else the name, else key minions."""
+
+    tribes = normalize_tribes(entry.get("tribes"))
     if tribes:
-        return tribes
-    extra = _EXTRA_TRIBE_NAMES.get(str(name or "").strip().casefold())
-    return [extra] if extra else []
+        return tribes, "catalog"
+    tribe = tribe_for_name(
+        entry.get("name"), entry.get("name_en"), entry.get("name_ru")
+    )
+    if tribe:
+        return [tribe], "name"
+    tribe = majority_race(key_minions)
+    if tribe:
+        return [tribe], "key_minions"
+    return [], None
 
 
 def _composition_catalog() -> tuple[dict[int, dict[str, Any]], bool]:
@@ -705,9 +752,10 @@ def _composition_catalog() -> tuple[dict[int, dict[str, Any]], bool]:
             if name_en is None and name_ru is None:
                 continue
             catalog[comp_id] = {
+                "name": comp.get("name"),
                 "name_en": name_en,
                 "name_ru": name_ru,
-                "tribes": composition_tribes_for(comp.get("name"), comp.get("tribes")),
+                "tribes": normalize_tribes(comp.get("tribes")),
             }
     return catalog, True
 
@@ -728,15 +776,22 @@ def public_row(
     hero = cards.hero(row["dbf_id"])
     distribution = row.get("placement_distribution")
     top1, top4 = _distribution_rates(distribution)
+    key_minions = [
+        minion
+        for dbf_id in row.get("key_minion_dbf_ids") or []
+        if (minion := cards.minion(dbf_id)) is not None
+    ]
     composition_id = row.get("best_composition_id")
     best = None
     if composition_id:
         entry = compositions.get(int(composition_id)) or {}
+        tribes, tribes_source = resolve_tribes(entry, key_minions)
         best = {
             "id": int(composition_id),
             "name_en": entry.get("name_en"),
             "name_ru": entry.get("name_ru"),
-            "tribes": list(entry.get("tribes") or []),
+            "tribes": tribes,
+            "tribes_source": tribes_source,
         }
     return {
         "hero_id": hero["hero_id"],
@@ -753,11 +808,7 @@ def public_row(
         "armor": row.get("armor"),
         "placement_distribution": distribution,
         "hero_power": hero["hero_power"],
-        "key_minions": [
-            minion
-            for dbf_id in row.get("key_minion_dbf_ids") or []
-            if (minion := cards.minion(dbf_id)) is not None
-        ],
+        "key_minions": key_minions,
         "best_composition": best,
     }
 

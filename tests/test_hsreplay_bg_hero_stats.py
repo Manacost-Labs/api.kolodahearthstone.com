@@ -473,7 +473,9 @@ def test_hero_rows_follow_the_public_contract(client) -> None:
             "id": 56,
             "name_en": "Aberrations",
             "name_ru": None,
+            # The catalog has no tribe for "Aberrations": the name gives it.
             "tribes": ["ABERRATION"],
+            "tribes_source": "name",
         },
     }
     assert _row(rows, HOGGARR)["best_composition"] == {
@@ -481,12 +483,14 @@ def test_hero_rows_follow_the_public_contract(client) -> None:
         "name_en": "Pirates",
         "name_ru": "Пираты",
         "tribes": ["PIRATE"],
+        "tribes_source": "catalog",
     }
     assert _row(rows, LOH)["best_composition"] == {
         "id": 2,
         "name_en": "Murlocs",
         "name_ru": "Мурлоки",
         "tribes": ["MURLOC"],
+        "tribes_source": "catalog",
     }
 
 
@@ -731,6 +735,7 @@ def test_every_catalog_composition_gets_names_and_tribes(isolated) -> None:
     catalog, complete = hs._composition_catalog()
 
     assert complete
+    # Tribes exactly as the catalog behind /heroes/compositions gives them.
     assert {comp_id: entry["tribes"] for comp_id, entry in catalog.items()} == {
         2: ["MURLOC"],
         3: ["BEAST"],
@@ -741,13 +746,24 @@ def test_every_catalog_composition_gets_names_and_tribes(isolated) -> None:
         39: ["ELEMENTAL"],
         41: ["QUILBOAR"],
         47: ["UNDEAD"],
-        56: ["ABERRATION"],
+        56: [],
     }
     assert catalog[8] == {
+        "name": "Механизмы",
         "name_en": "Mechs",
         "name_ru": "Механизмы",
         "tribes": ["MECHANICAL"],
     }
+    resolved = {
+        comp_id: hs.resolve_tribes(entry, key_minions=[])
+        for comp_id, entry in catalog.items()
+    }
+    assert resolved[56] == (["ABERRATION"], "name")
+    assert all(
+        source == "catalog" and len(tribes) == 1
+        for comp_id, (tribes, source) in resolved.items()
+        if comp_id != 56
+    )
 
 
 def test_tribes_are_normalized_to_hearthstonejson_race_keys() -> None:
@@ -756,12 +772,97 @@ def test_tribes_are_normalized_to_hearthstonejson_race_keys() -> None:
         "BEAST",
     ]
     assert hs.normalize_tribes("PIRATE") == []
-    assert hs.composition_tribes_for("Aberrations", []) == ["ABERRATION"]
-    assert hs.composition_tribes_for("Menagerie", []) == []
     assert hs.composition_names("Composition 12") == (None, None)
     assert hs.composition_names("Нага") == ("Naga", "Нага")
     assert hs.composition_names("Beasts") == ("Beasts", "Звери")
     assert hs.composition_names("Аберрации") == (None, "Аберрации")
+
+
+@pytest.mark.parametrize(
+    ("name", "tribe"),
+    [
+        ("Aberrations", "ABERRATION"),
+        ("Аберрации", "ABERRATION"),
+        ("Beasts", "BEAST"),
+        ("Звери", "BEAST"),
+        ("Demons", "DEMON"),
+        ("Демоны", "DEMON"),
+        ("Dragons", "DRAGON"),
+        ("Драконы", "DRAGON"),
+        ("Elementals", "ELEMENTAL"),
+        ("Элементали", "ELEMENTAL"),
+        ("Mechs", "MECHANICAL"),
+        ("Механизмы", "MECHANICAL"),
+        ("Murlocs", "MURLOC"),
+        ("Мурлоки", "MURLOC"),
+        ("Naga", "NAGA"),
+        ("Наги", "NAGA"),
+        ("Нага", "NAGA"),
+        ("Pirates", "PIRATE"),
+        (" пираты ", "PIRATE"),
+        ("Quilboar", "QUILBOAR"),
+        ("Свинобразы", "QUILBOAR"),
+        ("Свинобраз", "QUILBOAR"),
+        ("Undead", "UNDEAD"),
+        ("Нежить", "UNDEAD"),
+        ("Menagerie", None),
+        (None, None),
+    ],
+)
+def test_composition_names_map_onto_tribes(name, tribe) -> None:
+    assert hs.tribe_for_name(name) == tribe
+    tribes, source = hs.resolve_tribes({"name": name, "tribes": []}, key_minions=[])
+    assert (tribes, source) == (([tribe], "name") if tribe else ([], None))
+
+
+def _minion(*races: str) -> dict[str, Any]:
+    return {"id": "BG_X", "dbf_id": 1, "races": list(races)}
+
+
+def test_majority_race_of_key_minions() -> None:
+    assert hs.majority_race(
+        [_minion("PIRATE"), _minion("PIRATE"), _minion("BEAST")]
+    ) == ("PIRATE")
+    # An amalgam (ALL) and unknown races do not vote; a dual-type minion votes twice.
+    assert (
+        hs.majority_race([_minion("ALL"), _minion("DRAENEI"), _minion("NAGA")])
+        == "NAGA"
+    )
+    assert hs.majority_race([_minion("BEAST", "DRAGON"), _minion("DRAGON")]) == "DRAGON"
+    assert hs.majority_race([_minion("BEAST"), _minion("DRAGON")]) is None
+    assert hs.majority_race([_minion("ALL")]) is None
+    assert hs.majority_race([]) is None
+
+
+def test_tribe_sources_are_tried_in_order() -> None:
+    pirates = [_minion("PIRATE")] * 3
+
+    assert hs.resolve_tribes({"name": "Звери", "tribes": ["MECH"]}, pirates) == (
+        ["MECHANICAL"],
+        "catalog",
+    )
+    assert hs.resolve_tribes({"name": "Звери", "tribes": []}, pirates) == (
+        ["BEAST"],
+        "name",
+    )
+    assert hs.resolve_tribes({"name": "Menagerie", "tribes": []}, pirates) == (
+        ["PIRATE"],
+        "key_minions",
+    )
+    assert hs.resolve_tribes({}, pirates) == (["PIRATE"], "key_minions")
+    assert hs.resolve_tribes({}, []) == ([], None)
+
+
+def test_real_key_minions_agree_with_catalog_tribes(client) -> None:
+    rows = client.get(URL).json()["data"]
+    checked = 0
+    for row in rows:
+        best = row["best_composition"]
+        if best and best["tribes_source"] == "catalog" and len(row["key_minions"]) == 3:
+            assert hs.majority_race(row["key_minions"]) == best["tribes"][0]
+            checked += 1
+
+    assert checked >= 2  # Cap'n Hoggarr (Pirates) and Loh (Murlocs) in the fixture
 
 
 def test_catalog_tribes_win_and_mech_becomes_mechanical(client, monkeypatch) -> None:
@@ -782,16 +883,18 @@ def test_catalog_tribes_win_and_mech_becomes_mechanical(client, monkeypatch) -> 
     rows = client.get(URL).json()["data"]
 
     assert _row(rows, HOGGARR)["best_composition"]["tribes"] == ["MECHANICAL"]
-    # A placeholder name is not a catalog entry.
+    assert _row(rows, HOGGARR)["best_composition"]["tribes_source"] == "catalog"
+    # A placeholder name is not a catalog entry: the key minions name the tribe.
     assert _row(rows, DREST)["best_composition"] == {
         "id": 56,
         "name_en": None,
         "name_ru": None,
-        "tribes": [],
+        "tribes": ["ABERRATION"],
+        "tribes_source": "key_minions",
     }
 
 
-def test_without_a_composition_catalog_names_are_null(client) -> None:
+def test_without_a_composition_catalog_tribes_come_from_key_minions(client) -> None:
     from app.storage import dataset_path
 
     dataset_path(hero_details.SOURCE_ID).unlink()
@@ -800,12 +903,20 @@ def test_without_a_composition_catalog_names_are_null(client) -> None:
     response = client.get(URL)
 
     assert response.status_code == 200
-    assert _row(response.json()["data"], HOGGARR)["best_composition"] == {
+    rows = response.json()["data"]
+    assert _row(rows, HOGGARR)["best_composition"] == {
         "id": 36,
         "name_en": None,
         "name_ru": None,
-        "tribes": [],
+        "tribes": ["PIRATE"],
+        "tribes_source": "key_minions",
     }
+    # Without a catalog entry or known key minions no tribe is guessed.
+    unknown = next(
+        row for row in rows if row["best_composition"] and not row["key_minions"]
+    )
+    assert unknown["best_composition"]["tribes"] == []
+    assert unknown["best_composition"]["tribes_source"] is None
 
 
 def test_a_broken_composition_catalog_is_not_cached(client, monkeypatch) -> None:
@@ -817,7 +928,12 @@ def test_a_broken_composition_catalog_is_not_cached(client, monkeypatch) -> None
     response = client.get(URL)
 
     assert response.status_code == 200
-    assert _row(response.json()["data"], HOGGARR)["best_composition"]["name_en"] is None
+    best = _row(response.json()["data"], HOGGARR)["best_composition"]
+    assert (best["name_en"], best["tribes"], best["tribes_source"]) == (
+        None,
+        ["PIRATE"],
+        "key_minions",
+    )
     assert "etag" not in response.headers
 
 

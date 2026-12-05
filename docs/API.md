@@ -1523,7 +1523,7 @@ premium-запрос не удался, а premium-снимок среза мо�
          "name_ru": "Зловещий слизнюк", "tech_level": 5, "races": ["ABERRATION"]}
       ],
       "best_composition": {"id": 56, "name_en": "Aberrations", "name_ru": null,
-                           "tribes": ["ABERRATION"]}
+                           "tribes": ["ABERRATION"], "tribes_source": "name"}
     }
   ],
   "meta": {
@@ -1547,7 +1547,12 @@ HearthstoneJSON. `key_minions` — до трёх существ в порядк�
 золотые версии `…_G`), неизвестные id пропускаются. `best_composition.tribes`
 — типы существ состава ключами HearthstoneJSON (`BEAST`, `DEMON`, `DRAGON`,
 `ELEMENTAL`, `MECHANICAL`, `MURLOC`, `NAGA`, `PIRATE`, `QUILBOAR`, `UNDEAD`,
-`ABERRATION`); названия, которых нет в каталоге, равны `null`.
+`ABERRATION`); названия, которых нет в каталоге, равны `null`. Трайбы берутся
+по порядку: из каталога составов (`tribes_source: "catalog"`), иначе по
+английскому или русскому названию состава — «Aberrations»/«Аберрации» →
+`ABERRATION` и т. д. (`"name"`), иначе это самый частый тип существ среди
+`key_minions` без `ALL`, если он один (`"key_minions"`); если ни один способ не
+дал трайба — `tribes: []` и `tribes_source: null`.
 `meta.stale` — снимок среза старше 18 часов. `422`: неверный `mmr`, `period`,
 `sort`, `limit` или `offset`. `503`: срез ещё не собран. Без базы карт или
 каталога составов ответ отдаётся, но не кешируется.
