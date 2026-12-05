@@ -304,6 +304,15 @@ health и stale-monitor также не считают такой источни
 
 ### Firestone — расширенная статистика Полей сражений
 
+| Метод | Путь | Параметры | Описание |
+|---|---|---|---|
+| GET | `/v1/battlegrounds/firestone/{feed}` | `mode`, `period`, `mmr`, `turn`, `limit`, `offset` | Список записей выбранного среза Firestone |
+| GET | `/v1/battlegrounds/firestone/{feed}/{item_id}` | `mode`, `period`, `mmr`, `turn`, `entry_limit`, `entry_offset` | Детали записи, включая статистику по ходам и лобби |
+
+В статистике карт можно выбрать ход. У хрономальных карт есть
+отдельный справочник и статистика по тем же MMR и периодам.
+[Контракт и примеры запросов](docs/API.md#firestone-battlegrounds).
+
 Новые срезы Firestone включают героев Solo/Duos, карты по ходам, композиции,
 аксессуары, квесты и награды, пороги MMR Solo/Duos, аномалии, лидерборды,
 идеальные игры и справочники стратегий. Для статистических наборов используются
@@ -328,7 +337,7 @@ health и stale-monitor также не считают такой источни
 
 | Метод | Path | Назначение |
 | --- | --- | --- |
-| GET | `/v1/battlegrounds/matches` | Список партий с фильтрами `hero`, `build`, `complete`, `day`, `patch`, `tribe`, `limit`, `offset` |
+| GET | `/v1/battlegrounds/matches` | Список партий с фильтрами `hero`, `build`, `complete`, `day`, `patch`, `tribe`, `archetype`, `limit`, `offset` |
 | GET | `/v1/battlegrounds/matches/groups` | Количество партий по дню, патчу, сборке и преобладающему типу существ |
 | GET | `/v1/battlegrounds/matches/{review_id}` | Карточка партии, состав, послематчевая статистика и доступные ссылки |
 | GET | `/v1/battlegrounds/matches/{review_id}/replay` | Скачивание оригинального ZIP с `replay.xml` |
