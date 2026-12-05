@@ -240,6 +240,7 @@ def _summary(row: sqlite3.Row) -> dict[str, Any]:
 def _filters(
     *, hero: str | None, build: int | None, complete: bool | None,
     day: str | None, patch: str | None, tribe: str | None, history_only: bool = False,
+    archetype: str | None = None,
 ) -> tuple[str, list[str | int]]:
     clauses = [f"NOT ({_PUBLIC})" if history_only else _PUBLIC]
     values: list[str | int] = []
@@ -255,6 +256,12 @@ def _filters(
     if tribe is not None:
         clauses.append("EXISTS (SELECT 1 FROM json_each(f.final_board, '$.tribe_counts') WHERE key = ?)")
         values.append(tribe)
+    if archetype is not None:
+        clauses.append(
+            "COALESCE(NULLIF(json_extract(m.catalogue, '$.bgsCompArchetype'), ''), "
+            "json_extract(m.catalogue, '$.archetype')) = ?"
+        )
+        values.append(archetype)
     return (f" WHERE {' AND '.join(clauses)}" if clauses else "", values)
 
 
@@ -264,10 +271,14 @@ _FROM = "FROM bg_matches m LEFT JOIN bg_match_facts f ON m.review_id = f.review_
 def list_matches(
     *, hero: str | None, build: int | None, complete: bool | None, limit: int, offset: int,
     day: str | None = None, patch: str | None = None, tribe: str | None = None,
+    archetype: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     if not library_path().exists():
         return [], 0
-    where, values = _filters(hero=hero, build=build, complete=complete, day=day, patch=patch, tribe=tribe)
+    where, values = _filters(
+        hero=hero, build=build, complete=complete, day=day, patch=patch,
+        tribe=tribe, archetype=archetype,
+    )
     with connect() as conn:
         total = conn.execute(f"SELECT count(*) {_FROM}{where}", values).fetchone()[0]
         rows = conn.execute(

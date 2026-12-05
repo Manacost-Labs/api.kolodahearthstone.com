@@ -1101,6 +1101,61 @@ curl -s "https://api.kolodahearthstone.com/api/db/archetypes/856/decks?include_c
 
 `include_cards=true` раскрывает карты каждой сборки из `archetype_deck_cards`.
 
+## Firestone Battlegrounds
+
+`GET /v1/battlegrounds/firestone/{feed}` returns a paginated summary. The item route
+`GET /v1/battlegrounds/firestone/{feed}/{item_id}` returns the details for the
+same slice, including turn history for cards and tribe splits for heroes.
+Both routes use already published snapshots and never fetch Firestone live.
+Existing HSReplay routes and `/datasets/{source_id}` are unchanged.
+
+| Feed | Item ID | Available filters |
+| --- | --- | --- |
+| `heroes` | Firestone hero card ID | `mode`, `period`, `mmr` |
+| `cards`, `timewarped-cards` | Card ID | `period`, `mmr`, `turn` |
+| `timewarped-catalog` | Card ID | None |
+| `compositions` | Firestone archetype ID | `period`, `mmr` |
+| `trinkets` | Trinket card ID | `period`, `mmr` |
+| `quests`, `rewards` | Quest or reward card ID | `period`, `mmr` |
+| `mmr` | Percentile as a string | `mode`, `period` |
+| `leaderboards` | Region (`AP`, `CN`, `EU`, `US`) | `mode`; item route also supports `entry_limit` and `entry_offset` |
+| `anomalies` | Anomaly card ID | None |
+| `perfect-games` | Public `reviewId` | None |
+| `composition-strategies`, `hero-strategies`, `hero-curves`, `trinket-strategies` | Composition ID, hero card ID, curve ID, or trinket card ID | None |
+
+Defaults are Solo and `last-patch` where applicable. Percentiles are
+`1`, `10`, `25`, `50`, and `100`. The hero, card, and quest feeds
+default to the `100` slice. Composition and trinket MMR filters select the
+matching breakdown in the same snapshot. Missing buckets do not fall back
+to all ratings. List pagination uses `limit` (1–200) and `offset`.
+
+Rows have an `id`, optional `sample_size` and `average_placement`, and
+feed-specific `metrics` with snake_case keys. Meta carries the source ID,
+selected filters, snapshot timestamp, Firestone update timestamp when
+available, freshness flag, and result count. The upstream
+`snapshot_data_points`, row `sample_size`, and placement histogram need not
+count the same observations. Keep them separate when computing percentages.
+An unsupported filter returns `422`. Disabled or unavailable snapshots and
+unknown items return `404`. A valid event snapshot with no rows returns `200`
+with an empty array.
+
+```http
+GET /v1/battlegrounds/firestone/heroes?mode=duos&mmr=10
+GET /v1/battlegrounds/firestone/cards?mmr=25&turn=8
+GET /v1/battlegrounds/firestone/timewarped-cards?mmr=25&turn=6
+GET /v1/battlegrounds/firestone/timewarped-cards/BG37_170?mmr=25
+GET /v1/battlegrounds/firestone/compositions/elemental_bonus_keyword?mmr=10
+GET /v1/battlegrounds/matches?archetype=elemental_bonus_keyword&patch=37.2&complete=true
+```
+
+The Timewarped catalogue is collected from Firestone's reference cards using
+the `BACON_TIMEWARPED` marker. The Timewarped statistics view intersects that
+catalogue with the chosen card-statistics slice. The catalogue itself is not
+proof that a card was played or is active on the selected patch.
+Examples in the match archive are selected games, not observations used to
+compute the aggregation. Individual match, post-match data, and replay ZIP
+remain under `/v1/battlegrounds/matches/{review_id}`.
+
 ## HSReplay Battlegrounds Minion Database
 
 `refresh-bg-minions-db` сохраняет все BG существа HSReplay в SQLite: карточку

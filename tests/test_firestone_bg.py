@@ -44,8 +44,8 @@ def _snapshot(source_id, payload):
 
 
 def test_firestone_bg_catalog_includes_all_slices_and_uses_existing_routes():
-    assert len(FIRESTONE_BG_SLICES) == 103
-    assert len({spec.url for spec in FIRESTONE_BG_SLICES.values()}) == 103
+    assert len(FIRESTONE_BG_SLICES) == 104
+    assert len({spec.url for spec in FIRESTONE_BG_SLICES.values()}) == 104
     legacy = FirestoneBgSlice("heroes", "solo", "past-three", 50)
     assert legacy.source_id == "firestone_bg_heroes_mmr_50"
     assert "/bgs/duo/hero-stats/mmr-10/last-patch/" in SOURCE_BY_ID[HERO].url

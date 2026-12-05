@@ -8,6 +8,7 @@ from typing import Any
 STRUCTURED_TYPE = "firestone_bg_snapshot"
 FIRESTONE_BG_PERIODS = ("last-patch", "past-three", "past-seven", "all-time")
 FIRESTONE_BG_PERCENTILES = (100, 50, 25, 10, 1)
+TIMEWARPED_CATALOG_ID = "firestone_bg_timewarped_catalog"
 _CDN = "https://static.zerotoheroes.com"
 _OVERVIEW = "overview-from-hourly.gz.json"
 _STRATEGIES = "/hearthstone/data/battlegrounds-strategies"
@@ -71,6 +72,9 @@ _FEEDS = {
     "trinket_strategies": FirestoneBgFeed(
         f"{_STRATEGIES}/bgs-trinket-strategies.gz.json", ((None, "cardId"),),
     ),
+    "timewarped_catalog": FirestoneBgFeed(
+        "/data/cards/cards_enUS.gz.json", ((None, "cardId"),),
+    ),
 }
 
 
@@ -133,7 +137,10 @@ def _slices() -> list[FirestoneBgSlice]:
     result.extend(FirestoneBgSlice("leaderboards", mode) for mode in ("solo", "duos"))
     result.extend(
         FirestoneBgSlice(feed)
-        for feed in ("anomalies", "perfect_games", "composition_strategies", "hero_strategies", "trinket_strategies")
+        for feed in (
+            "anomalies", "perfect_games", "composition_strategies",
+            "hero_strategies", "trinket_strategies", "timewarped_catalog",
+        )
     )
     return result
 

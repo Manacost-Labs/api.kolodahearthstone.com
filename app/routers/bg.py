@@ -368,6 +368,7 @@ def battlegrounds_matches(
     day: date | None = Query(None),
     patch: str | None = Query(None, min_length=1, max_length=30),
     tribe: str | None = Query(None, pattern=r"^[A-Za-z_]{1,30}$"),
+    archetype: str | None = Query(None, pattern=r"^[A-Za-z0-9_-]{1,100}$"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0, le=20_000),
 ) -> dict[str, Any]:
@@ -377,6 +378,7 @@ def battlegrounds_matches(
     data, total = list_matches(
         hero=hero, build=build, complete=complete, limit=limit, offset=offset,
         day=day.isoformat() if day else None, patch=patch, tribe=tribe.upper() if tribe else None,
+        archetype=archetype,
     )
     return {
         "data": data,

@@ -695,6 +695,15 @@ source ID из [генерируемого реестра](SOURCES.md). Поля
 | `composition_strategies` | Справочник стратегий композиций. |
 | `hero_strategies` | Справочник стратегий и кривых развития героев. |
 | `trinket_strategies` | Справочник стратегий аксессуаров. |
+| `timewarped_catalog` | Справочник хрономальных карт Firestone. При сборе остаются только карты с механикой `BACON_TIMEWARPED`. |
+
+`/v1/battlegrounds/firestone/{feed}` отдаёт краткий список, а
+`/v1/battlegrounds/firestone/{feed}/{item_id}` — детали одной записи.
+Срез `timewarped-cards` связывает хрономальный справочник со статистикой карт
+по ID. Для карточек доступен точный фильтр `turn`. Фильтр `archetype` у
+`/v1/battlegrounds/matches` ищет примеры сборки в публичном архиве.
+Параметры, значения выборок и примеры запросов описаны в
+[контракте API](API.md#firestone-battlegrounds).
 
 Послематчевый анализ Firestone требует известный разрешённый `reviewId`.
 Этот endpoint загружает отдельный матч по ID. Опубликованные Firestone идеальные
