@@ -177,7 +177,6 @@ GraphQL pagination возвращает `items` и `pageInfo`. Максимал�
 | GET | `/v1/system/datasets` | — | Deprecated alias списка datasets |
 | GET | `/v1/system/health` | — | Deprecated alias health summary |
 | GET | `/v1/system/parsing-reliability` | — | Reliability за 24h, 7d и 30d |
-| GET | `/v1/auth/token` | — | Identity, scopes и срок текущего токена |
 
 В reliability-окнах `eligible_attempts` равен сумме
 `observed_eligible_attempts + missing_terminal_windows`. Missing terminal
