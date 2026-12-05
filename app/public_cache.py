@@ -244,6 +244,23 @@ def cache_revision(path: str, query_string: bytes) -> str:
         from .hsreplay_bg_timewarped import cache_revision as timewarped_revision
 
         return timewarped_revision()
+    if path.startswith("/v1/battlegrounds/heroes/stats"):
+        # ``stale`` depends on the request time; composition names come from
+        # the hero detail bundle and the composition statistics set.
+        from .hsreplay_bg_hero_stats import cache_revision as hero_stats_revision
+
+        return ":".join(
+            [
+                hero_stats_revision(),
+                *(
+                    _dataset_timestamp(source_id) or "not-cached"
+                    for source_id in (
+                        "hsreplay_battlegrounds_hero_details",
+                        "hsreplay_battlegrounds_compositions",
+                    )
+                ),
+            ]
+        )
     if path.startswith("/v1/battlegrounds/heroes/compositions"):
         # Tribes come from the composition statistics set.
         return ":".join(

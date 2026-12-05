@@ -48,6 +48,7 @@ from .routers.arena import router as arena_v1_router
 from .routers.balance_radar import router as balance_radar_v1_router
 from .routers.bg import canonical_router as canonical_bg_v1_router
 from .routers.bg import router as bg_v1_router
+from .routers.bg_hero_stats import router as bg_hero_stats_v1_router
 from .routers.bg_timewarped import router as bg_timewarped_v1_router
 from .routers.firestone_bg import router as firestone_bg_v1_router
 from .routers.constructed import router as constructed_v1_router
@@ -214,6 +215,7 @@ app.include_router(balance_radar_v1_router)
 app.include_router(bg_v1_router)
 app.include_router(canonical_bg_v1_router)
 app.include_router(bg_timewarped_v1_router)
+app.include_router(bg_hero_stats_v1_router)
 app.include_router(firestone_bg_v1_router)
 app.include_router(arena_v1_router)
 app.include_router(system_v1_router)

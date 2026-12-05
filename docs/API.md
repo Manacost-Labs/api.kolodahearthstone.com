@@ -83,6 +83,8 @@ Authorization: Bearer khs_v1_<token-id>_<secret>
 | `GET` | `/v1/constructed/archetypes` | Последние успешные snapshots архетипов. |
 | `GET` | `/v1/battlegrounds/heroes` | Solo/duos герои с пагинацией. |
 | `GET` | `/v1/battlegrounds/heroes/compositions` | Композиции каждого героя одним ответом (игры, среднее место, распределение мест, трайбы). |
+| `GET` | `/v1/battlegrounds/heroes/stats` | Герои HSReplay одного среза MMR/периода: тир, среднее место, топ-1, топ-4, выбор, броня, сила героя, ключевые существа, лучший состав. |
+| `GET` | `/v1/battlegrounds/heroes/stats/slices` | Какие срезы статистики героев сохранены и их `stale`. |
 | `GET` | `/v1/battlegrounds/minions` | Последний успешный snapshot существ. |
 | `GET` | `/v1/battlegrounds/minions/stats` | Полная статистика HSReplay по всем существам среза: итоги обычной и золотой версии. |
 | `GET` | `/v1/battlegrounds/minions/stats/slices` | Какие срезы MMR/периода сохранены и когда обновлены. |
@@ -1470,6 +1472,90 @@ premium-запрос не удался, а premium-снимок среза мо�
 
 Сохранённые срезы: `mmr`, `period`, `stats_level`, `fetched_at`, `count`,
 `stale`. Ручной запуск: `python -m app.cli refresh-bg-timewarped`
+(`--slice TOP_50_PERCENT:LAST_7_DAYS` — один срез для диагностики).
+
+## HSReplay Battlegrounds Hero Statistics
+
+Источник `hsreplay_battlegrounds_hero_stats` (pipeline) — статистика героев
+Полей сражений (solo) со страницы
+[hsreplay.net/battlegrounds/heroes](https://hsreplay.net/battlegrounds/heroes/)
+по срезам MMR и периода. Таймер `hs-data-api-docker-refresh-bg-hero-stats.timer`
+каждые 6 часов (`03:25`, `09:25`, `15:25`, `21:25 Europe/Warsaw`) читает по
+одному premium JSON HSReplay `/api/v1/battlegrounds/heroes/` на каждый из 8
+срезов: `mmr` ∈ `ALL` (все игроки), `TOP_50_PERCENT`, `TOP_20_PERCENT`,
+`TOP_5_PERCENT` × `period` ∈ `LAST_7_DAYS`, `CURRENT_BATTLEGROUNDS_PATCH`.
+Это отдельный источник: тир-лист Top 50% (`/v1/battlegrounds/heroes`), срезы
+`/api/bg/heroes?mmr=` по запросу и подробности героев не меняются.
+
+Срез публикуется, если в ответе не меньше 60 героев, отброшено не больше 5%
+строк (строка отбрасывается, например, когда распределение мест не даёт в
+сумме 95–105%), нет дублей, хотя бы у 30 героев есть среднее место и героев
+не стало меньше чем 60% прошлого снимка. Иначе остаётся прошлый снимок;
+неудачный ответ не сохраняется. Имена, сила героя и ключевые существа берутся
+из HearthstoneJSON при чтении, названия и трайбы составов — из каталога
+составов `/v1/battlegrounds/heroes/compositions`.
+
+### `GET /v1/battlegrounds/heroes/stats`
+
+Параметры: `mmr` (по умолчанию `TOP_50_PERCENT`), `period` (`LAST_7_DAYS`),
+`sort` (`avg_placement` — по умолчанию, лучшие первыми; `tier` — S…F, внутри
+по среднему месту; `pick_rate`, `top1_rate`, `top4_rate`, `armor` — по
+убыванию; герои без значения — в конце), `limit` (по умолчанию 300 — весь срез
+одним ответом; ≤ 500), `offset`. `meta.count` — число героев среза до
+`limit`/`offset`.
+
+```json
+{
+  "data": [
+    {
+      "hero_id": "BG36_HERO_000", "dbf_id": 134502,
+      "name_en": "Drest'agath", "name_ru": "Дест'агат",
+      "tier": "S", "avg_placement": 3.576, "adjusted_avg_placement": null,
+      "anomaly_adjusted": false, "top1_rate": 20.52, "top4_rate": 68.32,
+      "pick_rate": 44.42, "armor": 12,
+      "placement_distribution": [20.52, 18.93, 16.06, 12.81, 9.7, 8.77, 7.03, 6.2],
+      "hero_power": {
+        "id": "BG36_HERO_000p", "dbf_id": 134503, "name_ru": "Инкубация",
+        "text_ru": "Вы сбрасываете карту и получаете случайную аберрацию.", "cost": 1
+      },
+      "key_minions": [
+        {"id": "BG37_514_G", "dbf_id": 135986, "name_en": "Ominous Ooze",
+         "name_ru": "Зловещий слизнюк", "tech_level": 5, "races": ["ABERRATION"]}
+      ],
+      "best_composition": {"id": 56, "name_en": "Aberrations", "name_ru": null,
+                           "tribes": ["ABERRATION"]}
+    }
+  ],
+  "meta": {
+    "source_id": "hsreplay_battlegrounds_hero_stats",
+    "fetched_at": "2026-12-05T21:00:00+00:00", "stale": false,
+    "count": 118, "limit": 300, "offset": 0,
+    "mmr": "TOP_50_PERCENT", "period": "LAST_7_DAYS", "stats_level": "premium"
+  }
+}
+```
+
+`pick_rate` — доля предложений, когда героя выбрали (%);
+`placement_distribution` — доли финальных мест 1…8 (%); `top1_rate` — первое
+место, `top4_rate` — сумма мест 1–4, округлённая до 0,01. `tier` — `tier_v2`
+HSReplay в верхнем регистре (`S`, `A`, `B`, `C`, `D`, `F`) или `null`. Герой с
+малым числом игр в узком срезе приходит с `null` в `tier`, `avg_placement`,
+`top1_rate`, `top4_rate` и `placement_distribution`, без `key_minions` и с
+`best_composition: null`. `name_ru` — русское имя HearthstoneJSON, без него —
+английское. `hero_power.text_ru` — текст ruRU как есть, с разметкой
+HearthstoneJSON. `key_minions` — до трёх существ в порядке HSReplay (часто
+золотые версии `…_G`), неизвестные id пропускаются. `best_composition.tribes`
+— типы существ состава ключами HearthstoneJSON (`BEAST`, `DEMON`, `DRAGON`,
+`ELEMENTAL`, `MECHANICAL`, `MURLOC`, `NAGA`, `PIRATE`, `QUILBOAR`, `UNDEAD`,
+`ABERRATION`); названия, которых нет в каталоге, равны `null`.
+`meta.stale` — снимок среза старше 18 часов. `422`: неверный `mmr`, `period`,
+`sort`, `limit` или `offset`. `503`: срез ещё не собран. Без базы карт или
+каталога составов ответ отдаётся, но не кешируется.
+
+### `GET /v1/battlegrounds/heroes/stats/slices`
+
+Сохранённые срезы: `mmr`, `period`, `stats_level`, `fetched_at`, `count`,
+`stale`. Ручной запуск: `python -m app.cli refresh-bg-hero-stats`
 (`--slice TOP_50_PERCENT:LAST_7_DAYS` — один срез для диагностики).
 
 ## HSReplay Battlegrounds Hero Details

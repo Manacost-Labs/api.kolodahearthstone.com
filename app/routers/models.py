@@ -260,3 +260,67 @@ class BgTimewarpedSlice(BaseModel):
     fetched_at: str | None = None
     count: int = Field(ge=0)
     stale: bool
+
+
+class BgHeroPower(BaseModel):
+    """Hero power card of a hero (HearthstoneJSON ruRU text with its markup)."""
+
+    id: str | None = None
+    dbf_id: int
+    name_ru: str | None = None
+    text_ru: str | None = None
+    cost: int | None = None
+
+
+class BgHeroKeyMinion(BaseModel):
+    """One of HSReplay's top-3 key minions of a hero (upstream id, may be golden)."""
+
+    id: str | None = None
+    dbf_id: int
+    name_en: str | None = None
+    name_ru: str | None = None
+    tech_level: int | None = None
+    races: list[str] = Field(default_factory=list)
+
+
+class BgHeroBestComposition(BaseModel):
+    id: int
+    name_en: str | None = None
+    name_ru: str | None = None
+    tribes: list[str] = Field(default_factory=list)
+
+
+class BgHeroStatsRow(BaseModel):
+    """One HSReplay solo Battlegrounds hero of a slice."""
+
+    hero_id: str | None = None
+    dbf_id: int
+    name_en: str | None = None
+    name_ru: str | None = None
+    tier: Literal["S", "A", "B", "C", "D", "F"] | None = None
+    avg_placement: float | None = None
+    adjusted_avg_placement: float | None = None
+    anomaly_adjusted: bool = False
+    top1_rate: float | None = None
+    top4_rate: float | None = None
+    pick_rate: float
+    armor: int | None = None
+    placement_distribution: list[float] | None = None
+    hero_power: BgHeroPower | None = None
+    key_minions: list[BgHeroKeyMinion] = Field(default_factory=list)
+    best_composition: BgHeroBestComposition | None = None
+
+
+class BgHeroStatsMeta(ApiMeta):
+    mmr: str
+    period: str
+    stats_level: Literal["premium"] | None = None
+
+
+class BgHeroStatsSlice(BaseModel):
+    mmr: str
+    period: str
+    stats_level: Literal["premium"] | None = None
+    fetched_at: str | None = None
+    count: int = Field(ge=0)
+    stale: bool

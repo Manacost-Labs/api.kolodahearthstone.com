@@ -383,6 +383,15 @@ _SCHEDULES: tuple[_ScheduleSpec, ...] = (
         local_times=_times(*((hour, 55) for hour in range(2, 24, 6))),
     ),
     _ScheduleSpec(
+        id="refresh-bg-hero-stats",
+        label="Каждые 6 часов — статистика героев по срезам MMR (HSReplay)",
+        systemd_unit="hs-data-api-docker-refresh-bg-hero-stats.timer",
+        on_calendar=("*-*-* 03/6:25:00 Europe/Warsaw",),
+        source_ids=frozenset({"hsreplay_battlegrounds_hero_stats"}),
+        recurrence="daily",
+        local_times=_times(*((hour, 25) for hour in range(3, 24, 6))),
+    ),
+    _ScheduleSpec(
         id="refresh-bg-hero-details",
         label="По понедельникам и четвергам в 04:35",
         systemd_unit="hs-data-api-docker-refresh-bg-hero-details.timer",

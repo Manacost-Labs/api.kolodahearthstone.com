@@ -92,6 +92,8 @@ GraphQL pagination возвращает `items` и `pageInfo`. Максимал�
 | GET | `/v1/constructed/archetypes` | `class_name`, `q`, `rank_range`, `game_type`, `limit`, `offset` | HSReplay archetypes |
 | GET | `/v1/battlegrounds/heroes` | `mode`, `q`, `limit`, `offset` | BG‑герои Solo/Duos |
 | GET | `/v1/battlegrounds/heroes/compositions` | `mmr` | Композиции всех BG‑героев одним ответом: игры, среднее место, распределение мест, трайбы |
+| GET | `/v1/battlegrounds/heroes/stats` | `mmr`, `period`, `sort`, `limit`, `offset` | Герои HSReplay по срезу MMR/периода: тир, среднее место, топ-1, топ-4, выбор, броня, сила героя, ключевые существа, лучший состав с трайбами |
+| GET | `/v1/battlegrounds/heroes/stats/slices` | — | Сохранённые срезы статистики героев и `stale` |
 | GET | `/v1/battlegrounds/minions` | `q`, `tavern_tier`, `limit`, `offset` | BG‑существа |
 | GET | `/v1/battlegrounds/minions/stats` | `mmr`, `period`, `tavern_tier`, `sort`, `limit`, `offset` | Полная статистика всех BG‑существ: итоги обычной и золотой версии |
 | GET | `/v1/battlegrounds/minions/stats/slices` | — | Последний снимок и `stale` для каждого среза MMR/периода |

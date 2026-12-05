@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Статистика героев Полей сражений по срезам (HSReplay): новый pipeline
+  `hsreplay_battlegrounds_hero_stats` и `GET /v1/battlegrounds/heroes/stats`
+  (`mmr`, `period`, `sort`, `limit`, `offset`, весь срез одним ответом) и
+  `GET /v1/battlegrounds/heroes/stats/slices`. Тир, среднее и скорректированное
+  место, распределение мест, топ-1, топ-4, выбор и броня из premium JSON HSReplay
+  для 4 MMR (`ALL`, `TOP_50_PERCENT`, `TOP_20_PERCENT`, `TOP_5_PERCENT`) × 2
+  периодов; русские имена, сила героя и ключевые существа из HearthstoneJSON,
+  лучший состав с трайбами из каталога составов. Таймер
+  `hs-data-api-docker-refresh-bg-hero-stats.timer` каждые 6 часов (03:25, 09:25,
+  15:25, 21:25), команда `refresh-bg-hero-stats`. Неудачный или подозрительный
+  ответ оставляет прошлый снимок. `/v1/battlegrounds/heroes` и
+  `/api/bg/heroes` не меняются. Только добавления.
 - `GET /v1/battlegrounds/timewarped`: у строк новые поля `mechanics`
   (объединение `mechanics` и `referencedTags` HearthstoneJSON enUS,
   отсортировано, без повторов, `[]` для неизвестной карты) и `text_ru` (текст

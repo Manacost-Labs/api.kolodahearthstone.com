@@ -163,6 +163,7 @@ SECTIONS: tuple[ParserSection, ...] = (
         source_ids=(
             "hsreplay_battlegrounds_heroes",
             "hsreplay_battlegrounds_hero_details",
+            "hsreplay_battlegrounds_hero_stats",
         ),
     ),
     ParserSection(
@@ -320,6 +321,7 @@ SOURCE_LABELS_RU: dict[str, str] = {
     "hsreplay_battlegrounds_hero_details": "HSReplay · подробности героев (служебная задача)",
     "hsreplay_battlegrounds_minion_stats": "HSReplay · полная статистика существ по ходам (служебная задача)",
     "hsreplay_battlegrounds_timewarped": "HSReplay · хрономальные карты: среднее место, выбор и тир",
+    "hsreplay_battlegrounds_hero_stats": "HSReplay · герои по срезам MMR: среднее место, топ-1, топ-4, выбор и тир",
     "hsreplay_archetypes": "HSReplay · база архетипов (служебная задача)",
 }
 

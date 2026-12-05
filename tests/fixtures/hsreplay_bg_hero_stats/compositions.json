@@ -1,0 +1,12 @@
+[
+  {"composition_id": 2, "name": "Мурлоки"},
+  {"composition_id": 3, "name": "Звери"},
+  {"composition_id": 8, "name": "Механизмы"},
+  {"composition_id": 9, "name": "Демоны"},
+  {"composition_id": 20, "name": "Драконы"},
+  {"composition_id": 36, "name": "Пираты"},
+  {"composition_id": 39, "name": "Элементали"},
+  {"composition_id": 41, "name": "Свинобраз"},
+  {"composition_id": 47, "name": "Нежить"},
+  {"composition_id": 56, "name": "Aberrations"}
+]
