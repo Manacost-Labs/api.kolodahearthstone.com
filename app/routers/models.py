@@ -225,11 +225,13 @@ class BgTimewarpedRow(BaseModel):
     card_id: str | None = None
     name: str | None = None
     name_ru: str | None = None
+    text_ru: str | None = None
     card_type: Literal["minion", "spell"] | None = None
     timewarp: Literal["minor", "major"]
     tavern_tier: int | None = None
     chronum_cost: int | None = None
     minion_types: list[str] = Field(default_factory=list)
+    mechanics: list[str] = Field(default_factory=list)
     golden_dbf_id: int | None = None
     golden_card_id: str | None = None
     tier: Literal["S", "A", "B", "C", "D", "F"] | None = None

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `GET /v1/battlegrounds/timewarped`: у строк новые поля `mechanics`
+  (объединение `mechanics` и `referencedTags` HearthstoneJSON enUS,
+  отсортировано, без повторов, `[]` для неизвестной карты) и `text_ru` (текст
+  карты HearthstoneJSON ruRU как есть, `null` без базы). Только добавления.
 - Новый pipeline-источник `hsreplay_streamer_decks`: колоды стримеров HSReplay
   (`/decks/streamers/`). Каждые 15 минут
   (`hs-data-api-docker-refresh-hsreplay-streamer-decks.timer`,
