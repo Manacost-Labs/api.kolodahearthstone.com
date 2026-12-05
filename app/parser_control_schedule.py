@@ -21,7 +21,7 @@ from .source_tiers import LIGHT_API_IDS, MEDIUM_API_IDS
 from .sources import SOURCE_BY_ID
 
 SCHEDULE_INVENTORY_SCHEMA_VERSION = 2
-SCHEDULE_INVENTORY_VERSION = "2026-12-05.1"
+SCHEDULE_INVENTORY_VERSION = "2026-12-05.2"
 SCHEDULE_TIMEZONE = "Europe/Warsaw"
 
 _SYSTEMCTL_SEARCH_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
@@ -232,6 +232,17 @@ _SCHEDULES: tuple[_ScheduleSpec, ...] = (
         recurrence="daily",
         local_times=_times(
             *((hour, minute) for hour in range(24) for minute in range(0, 60, 5))
+        ),
+    ),
+    _ScheduleSpec(
+        id="refresh-hsreplay-streamer-decks",
+        label="Каждые 15 минут — колоды стримеров HSReplay",
+        systemd_unit="hs-data-api-docker-refresh-hsreplay-streamer-decks.timer",
+        on_calendar=("*-*-* *:07/15:00 Europe/Warsaw",),
+        source_ids=frozenset({"hsreplay_streamer_decks"}),
+        recurrence="daily",
+        local_times=_times(
+            *((hour, minute) for hour in range(24) for minute in range(7, 60, 15))
         ),
     ),
     _ScheduleSpec(

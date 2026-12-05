@@ -1805,6 +1805,10 @@ async def _run_pipeline_source(source_id: str) -> dict[str, Any]:
         from .hsreplay_assemble import refresh_hsreplay_assemble
 
         result = await refresh_hsreplay_assemble()
+    elif source_id == "hsreplay_streamer_decks":
+        from .hsreplay_streamer_decks import refresh_hsreplay_streamer_decks
+
+        result = await refresh_hsreplay_streamer_decks()
     elif source_id == "hsguru_matchups":
         from .hsguru_matchups import refresh_hsguru_matchups
 
@@ -1880,6 +1884,7 @@ async def _run_pipeline_source(source_id: str) -> dict[str, Any]:
             "hsreplay_mulligan": ("targets_with_data",),
             "hsreplay_card_choices": ("targets_with_data",),
             "hsreplay_assemble": ("cards_with_data",),
+            "hsreplay_streamer_decks": ("decks",),
             "hsguru_matchups": ("slices_with_data",),
             "hsguru_streamers": ("decks",),
             "blizzard_leaderboards": ("rows",),

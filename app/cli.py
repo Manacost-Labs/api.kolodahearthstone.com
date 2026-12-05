@@ -734,6 +734,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Skip this scheduled pipeline when its admin section is disabled.",
     )
     assemble.add_argument("--schedule-id")
+    streamer_decks = sub.add_parser(
+        "refresh-hsreplay-streamer-decks",
+        help=(
+            "Read HSReplay streamer decks (Standard/Wild Legend top 1000, Tavern "
+            "Brawl; last 72 h): one JSON request per format."
+        ),
+    )
+    streamer_decks.add_argument(
+        "--scheduled",
+        action="store_true",
+        help="Skip this scheduled pipeline when its admin section is disabled.",
+    )
+    streamer_decks.add_argument("--schedule-id")
     donor_report = sub.add_parser(
         "assemble-donor-pool-report",
         help=(
@@ -891,6 +904,7 @@ def main(argv: list[str] | None = None) -> int:
         "refresh-hsreplay-mulligan": frozenset({"hsreplay_mulligan"}),
         "refresh-hsreplay-card-choices": frozenset({"hsreplay_card_choices"}),
         "refresh-hsreplay-assemble": frozenset({"hsreplay_assemble"}),
+        "refresh-hsreplay-streamer-decks": frozenset({"hsreplay_streamer_decks"}),
         "refresh-hsguru-matchups": frozenset({"hsguru_matchups"}),
         "refresh-hsguru-brawl": frozenset({"hsguru_brawl"}),
         "refresh-hsguru-esports": frozenset(
@@ -1965,6 +1979,37 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(donor_report.render_table(report))
         return 0 if report["ok"] else int(ExitCode.DEGRADED)
+    if args.command == "refresh-hsreplay-streamer-decks":
+        source_id = "hsreplay_streamer_decks"
+        if args.scheduled:
+            from .parser_control import is_source_scheduled_enabled
+
+            if not is_source_scheduled_enabled(source_id):
+                result = _run_pipeline_command_with_telemetry(
+                    source_id,
+                    lambda: {
+                        "ok": True,
+                        "skipped": True,
+                        "reason": "section_disabled",
+                        "source_id": source_id,
+                    },
+                    refresh_window_id=dedicated_refresh_window_id,
+                )
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+                return 0
+        from .hsreplay_streamer_decks import refresh_hsreplay_streamer_decks
+
+        result = _run_pipeline_command_with_telemetry(
+            source_id,
+            lambda: asyncio.run(refresh_hsreplay_streamer_decks()),
+            refresh_window_id=dedicated_refresh_window_id,
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+        if result.get("ok"):
+            return int(ExitCode.OK)
+        if result.get("published"):
+            return int(ExitCode.DEGRADED)
+        return int(ExitCode.ERROR)
     if args.command == "refresh-hsreplay-assemble":
         source_id = "hsreplay_assemble"
         if args.scheduled:

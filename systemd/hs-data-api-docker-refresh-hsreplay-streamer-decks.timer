@@ -1,0 +1,10 @@
+[Unit]
+Description=Read HSReplay streamer decks every 15 minutes
+
+[Timer]
+OnCalendar=*-*-* *:07/15:00 Europe/Warsaw
+AccuracySec=1min
+Persistent=false
+
+[Install]
+WantedBy=timers.target

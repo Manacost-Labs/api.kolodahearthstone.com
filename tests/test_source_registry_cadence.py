@@ -48,6 +48,7 @@ PIPELINE_IDS = (
     "hsreplay_mulligan",
     "hsreplay_card_choices",
     "hsreplay_assemble",
+    "hsreplay_streamer_decks",
 )
 
 
