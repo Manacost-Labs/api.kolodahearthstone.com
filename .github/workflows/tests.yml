@@ -198,3 +198,19 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm audit --audit-level=high
+
+  go-hs-api:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/hs-api
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/hs-api/go.mod
+          cache-dependency-path: services/hs-api/go.sum
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...

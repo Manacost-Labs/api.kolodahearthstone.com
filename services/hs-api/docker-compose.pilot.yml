@@ -1,0 +1,83 @@
+services:
+  hs-api-postgres:
+    image: postgres:17-alpine
+    container_name: hs-api-go-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: hs_api
+      POSTGRES_PASSWORD: ${HS_API_PG_PASSWORD:?HS_API_PG_PASSWORD must be set}
+      POSTGRES_DB: hs_api
+    volumes:
+      - hs_api_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hs_api -d hs_api"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  hs-api-clickhouse:
+    image: clickhouse/clickhouse-server:24.12-alpine
+    container_name: hs-api-go-clickhouse
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: ${HS_API_CH_PASSWORD:?HS_API_CH_PASSWORD must be set}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    volumes:
+      - hs_api_ch_data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping | grep -q Ok"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  hs-api-go:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        BUILD_ID: ${HS_GO_BUILD_ID:-prod}
+        GIT_COMMIT: ${HS_GO_GIT_COMMIT:-unknown}
+        BUILT_AT: ${HS_GO_BUILT_AT:-unknown}
+    image: hs-api-go:local
+    container_name: hs-api-go
+    restart: unless-stopped
+    depends_on:
+      hs-api-postgres:
+        condition: service_healthy
+      hs-api-clickhouse:
+        condition: service_healthy
+    environment:
+      HS_GO_ADDR: "0.0.0.0:8080"
+      HS_GO_BACKEND: "clickhouse"
+      HS_GO_CLICKHOUSE_ADDR: "hs-api-clickhouse:9000"
+      HS_GO_CLICKHOUSE_USER: "default"
+      HS_GO_CLICKHOUSE_PASSWORD: ${HS_API_CH_PASSWORD:?HS_API_CH_PASSWORD must be set}
+      HS_GO_POSTGRES_URL: "postgres://hs_api:${HS_API_PG_PASSWORD:?HS_API_PG_PASSWORD must be set}@hs-api-postgres:5432/hs_api?sslmode=disable"
+      HS_FIRESTONE_BG_AUTHORIZED: "true"
+    volumes:
+      - /var/lib/hs-api-go/snapshots:/snapshots:ro
+    ports:
+      - "127.0.0.1:18085:8080"
+    mem_limit: "1g"
+    cpus: 2
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  hs_api_pg_data:
+  hs_api_ch_data:

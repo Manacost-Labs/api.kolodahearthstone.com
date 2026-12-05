@@ -1,0 +1,10 @@
+[Unit]
+Description=Sync Firestone Battlegrounds SQLite snapshot into hs-api-go ClickHouse & PostgreSQL
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/srv/hs-data-api/services/hs-api/scripts/sync-live-bg-matches.sh
+TimeoutStartSec=180
+Nice=10

@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodic 5-minute sync of Battlegrounds matches to hs-api-go ClickHouse
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
