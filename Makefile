@@ -69,7 +69,7 @@ provider-check:
 
 docs-check:
 	scripts/check-documentation-links.sh
-	$(PYTHON) scripts/check-readme-endpoints.py
+	$(PYTHON) scripts/check-api-endpoints.py
 
 sdk-check:
 	npm --prefix sdks/typescript ci --ignore-scripts
