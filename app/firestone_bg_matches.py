@@ -27,8 +27,9 @@ from .firestone_bg_match_store import (
     existing_matches,
     group_matches,
     history_file_seen,
-    history_pending,
     library_path,
+    pending_matches,
+    queue_catalogue_matches,
     save_match,
     store_history,
 )
@@ -313,11 +314,17 @@ async def collect_matches(
             if row is not None:
                 records.setdefault(row["review_id"], row)
     now = int(time.time())
+    newly_queued = 0
+    if not share_urls:
+        newly_queued = await asyncio.to_thread(queue_catalogue_matches, list(records.values()), now=now)
     existing = existing_matches()
-    pending = [
-        row for key, row in records.items()
-        if key not in existing or (not all(existing[key][:2]) and existing[key][2] <= now)
-    ][:limit]
+    if share_urls:
+        pending = [
+            row for key, row in records.items()
+            if key not in existing or (not all(existing[key][:2]) and existing[key][2] <= now)
+        ][:limit]
+    else:
+        pending = await asyncio.to_thread(pending_matches, now=now, limit=limit, history_only=False)
 
     components = await _collect_parts(downloader, pending, existing)
     after = existing_matches()
@@ -327,8 +334,10 @@ async def collect_matches(
         "catalogue_rows": discovery_count,
         "catalogue_matches": len(records),
         "catalogue_complete": catalogue_complete,
+        "catalogue_newly_queued": newly_queued,
         "catalogue_invalid_or_duplicate": discovery_count - len(records),
         "attempted": len(pending),
+        "outside_catalogue_attempted": sum(row["review_id"] not in records for row in pending),
         "library_matches": len(after),
         "library_complete": complete,
         "library_partial": len(after) - complete,
@@ -415,7 +424,7 @@ async def collect_history(
         raise PermissionError("Firestone Battlegrounds sources are disabled")
     now = int(time.time())
     result: dict[str, Any] = await asyncio.to_thread(import_history, paths, now=now)
-    pending = await asyncio.to_thread(history_pending, now=now, limit=limit)
+    pending = await asyncio.to_thread(pending_matches, now=now, limit=limit, history_only=True)
     existing = await asyncio.to_thread(existing_matches) if pending else {}
     result["attempted"] = len(pending)
     try:

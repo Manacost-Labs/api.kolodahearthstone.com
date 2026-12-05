@@ -57,10 +57,10 @@ def _zip(name: str = "replay.xml", content: str = "<HSReplay><Game/></HSReplay>"
     return buf.getvalue()
 
 
-def _collect(handler, *, share_urls=()):
+def _collect(handler, *, share_urls=(), limit=1000):
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            return await collect_matches(client, limit=1000, interval=0, share_urls=share_urls)
+            return await collect_matches(client, limit=limit, interval=0, share_urls=share_urls)
 
     return asyncio.run(run())
 
@@ -92,13 +92,14 @@ def test_partial_match_is_retried_without_redownloading_details(monkeypatch, tmp
     calls = []
     zip_bytes = _zip()
     transient = True
+    published = True
 
     def serve(request):
         url = str(request.url)
         calls.append(url)
         if url.partition("?")[0] == CATALOGUE_URL:
             assert request.url.params["ts"].isdigit()
-            return httpx.Response(200, json=[MATCH])
+            return httpx.Response(200, json=[MATCH] if published else [])
         if url == f"{DETAIL_ORIGIN}/{REVIEW}.gz.json":
             return httpx.Response(200, json=STATS)
         assert url == f"{REPLAY_ORIGIN}/{REPLAY_KEY}"
@@ -114,8 +115,11 @@ def test_partial_match_is_retried_without_redownloading_details(monkeypatch, tmp
         conn.execute("UPDATE bg_matches SET next_attempt_at = 0")
 
     transient = False
+    published = False
     result = _collect(serve)
     assert result["library_complete"] == 1
+    assert result["catalogue_rows"] == 0
+    assert result["outside_catalogue_attempted"] == 1
     assert calls.count(f"{DETAIL_ORIGIN}/{REVIEW}.gz.json") == 1
     assert _collect(serve)["attempted"] == 0
 
@@ -283,3 +287,29 @@ def test_player_history_does_not_replace_already_public_match(monkeypatch, tmp_p
     assert import_history([export], now=30)["matches_written"] == 0
     assert get_match(REVIEW)["catalogue"]["finalComp"] == MATCH["finalComp"]
     assert "historyOnly" not in get_match(REVIEW)["catalogue"]
+
+
+def test_catalogue_persists_unattempted_matches_before_the_window_rotates(monkeypatch, tmp_path):
+    monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HS_FIRESTONE_BG_AUTHORIZED", "true")
+    other = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    other_key = "replays/demo/second.zip"
+    listing = [MATCH, {**MATCH, "reviewId": other, "replayKey": other_key}]
+
+    def serve(request):
+        url = str(request.url)
+        if url.partition("?")[0] == CATALOGUE_URL:
+            return httpx.Response(200, json=listing)
+        if url in {f"{DETAIL_ORIGIN}/{review}.gz.json" for review in (REVIEW, other)}:
+            return httpx.Response(200, json=STATS)
+        assert url in {f"{REPLAY_ORIGIN}/{key}" for key in (REPLAY_KEY, other_key)}
+        return httpx.Response(200, content=_zip())
+
+    first = _collect(serve, limit=1)
+    assert first["catalogue_newly_queued"] == first["library_matches"] == 2
+    assert first["attempted"] == first["library_complete"] == first["library_partial"] == 1
+    listing = []
+    second = _collect(serve, limit=1)
+    assert second["catalogue_newly_queued"] == second["catalogue_rows"] == second["library_partial"] == 0
+    assert second["outside_catalogue_attempted"] == 1 and second["library_complete"] == 2
+    assert _collect(serve)["attempted"] == 0
