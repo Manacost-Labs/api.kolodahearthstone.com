@@ -1,4 +1,4 @@
-"""Archive Firestone's public catalogue and player-provided Battlegrounds history."""
+"""Archive Firestone's catalogue, public share links and player history."""
 from __future__ import annotations
 
 import argparse
@@ -18,18 +18,22 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
-from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
 
 import httpx
 
 from .config import source_operationally_enabled
 from .firestone_bg_match_store import (
+    accept_shared_review,
+    defer_shared_review,
     existing_matches,
     group_matches,
     history_file_seen,
     library_path,
     pending_matches,
+    pending_shared_reviews,
     queue_catalogue_matches,
+    queue_shared_reviews,
     save_match,
     store_history,
 )
@@ -45,6 +49,7 @@ VIEWER_METADATA = "https://itkmxena7k2kkmkgpevc6skcie0tlwmk.lambda-url.us-west-2
 MAX_DOWNLOAD = 16 * 1024 * 1024
 MAX_XML = 128 * 1024 * 1024
 MAX_HISTORY = 128 * 1024 * 1024
+MAX_SHARE_FILE = 1024 * 1024
 _BG_MODES = {"battlegrounds", "battlegrounds-friendly", "battlegrounds-duo"}
 _REPLAY_KEY = re.compile(r"[A-Za-z0-9._/-]{1,300}\.zip")
 _CARD_ID = re.compile(r"[A-Za-z0-9_]{1,80}")
@@ -110,12 +115,14 @@ def _shared_review_id(url: str) -> str:
     return str(UUID(values[0]))
 
 
-def _shared_record(review_id: str, entry: Any) -> dict[str, Any] | None:
+def _shared_record(review_id: str, entry: Any, *, verified_bg_stats: bool = False) -> dict[str, Any] | None:
     if not isinstance(entry, dict) or entry.get("reviewId") != review_id:
         return None
-    if not entry.get("bgsAvailableTribes") and not entry.get("finalComp"):
+    mode = entry.get("gameMode")
+    if mode and not str(mode).startswith("battlegrounds"):
         return None
-    if entry.get("gameMode") and not str(entry["gameMode"]).startswith("battlegrounds"):
+    known_mode = isinstance(mode, str) and mode in _BG_MODES
+    if not (verified_bg_stats or known_mode or entry.get("bgsAvailableTribes") or entry.get("finalComp")):
         return None
     entry = dict(entry)
     if _positive_int(entry.get("creationTimestamp")) is None:
@@ -126,7 +133,20 @@ def _shared_record(review_id: str, entry: Any) -> dict[str, Any] | None:
         if played_at.tzinfo is None:
             return None
         entry["creationTimestamp"] = round(played_at.timestamp() * 1000)
-    return _catalogue_record(entry)
+    row = _catalogue_record(entry)
+    if row is not None:
+        if any(
+            row[key] is not None and row[key] > 2**31 - 1
+            for key in ("build", "turns", "duration_seconds", "rating")
+        ):
+            return None
+        row["catalogue"]["discovery"] = "shared_replay"
+        if known_mode:
+            row["catalogue"]["gameMode"] = mode
+        placement = _positive_int(entry.get("additionalResult"))
+        if placement is not None and 1 <= placement <= (4 if mode == "battlegrounds-duo" else 8):
+            row["catalogue"]["placement"] = placement
+    return row
 
 
 def _history_record(entry: dict[str, Any]) -> dict[str, Any] | None:
@@ -435,15 +455,119 @@ async def collect_history(
     return result
 
 
+def _read_share_files(paths: list[Path], *, now: int) -> dict[str, int]:
+    totals: Counter[str] = Counter(files_seen=0, invalid_files=0, links_seen=0, invalid_links=0)
+    review_ids: set[str] = set()
+    for path in paths:
+        totals["files_seen"] += 1
+        try:
+            if not path.is_file() or path.is_symlink():
+                raise ValueError("Expected a regular share file")
+            with path.open("rb") as stream:
+                body = stream.read(MAX_SHARE_FILE + 1)
+            if len(body) > MAX_SHARE_FILE:
+                raise ValueError("Share file is too large")
+            lines = body.decode("utf-8-sig").splitlines()
+        except (OSError, UnicodeError, ValueError):
+            totals["invalid_files"] += 1
+            continue
+        for line in lines:
+            url = line.strip()
+            if not url or url.startswith("#"):
+                continue
+            totals["links_seen"] += 1
+            try:
+                review_ids.add(_shared_review_id(url))
+            except ValueError:
+                totals["invalid_links"] += 1
+    totals["unique_links"] = len(review_ids)
+    totals["newly_queued_links"] = queue_shared_reviews(review_ids, now=now)
+    return dict(totals)
+
+
+async def collect_shared_matches(
+    client: httpx.AsyncClient, *, limit: int, paths: list[Path],
+    interval: float = 0.125, timeout: float = 90,
+) -> dict[str, Any]:
+    if not source_operationally_enabled(CATALOGUE_ID):
+        raise PermissionError("Firestone Battlegrounds sources are disabled")
+    now = int(time.time())
+    result: dict[str, Any] = await asyncio.to_thread(_read_share_files, paths, now=now)
+    ids = await asyncio.to_thread(pending_shared_reviews, now=now, limit=limit)
+    downloader = _Downloader(client, interval)
+    semaphore = asyncio.Semaphore(4)
+    write_lock = asyncio.Lock()
+    outcomes: Counter[str] = Counter()
+    accepted: list[dict[str, Any]] = []
+
+    async def resolve(review_id: str) -> None:
+        async with semaphore:
+            row = None
+            verified_stats = None
+            stage = "metadata"
+            retry_delay = 3600
+            try:
+                payload = _json_body(await downloader.get(f"{VIEWER_METADATA}/{review_id}"))
+                row = _shared_record(review_id, payload)
+                if row is None:
+                    candidate = _shared_record(review_id, payload, verified_bg_stats=True)
+                    if candidate is None:
+                        outcomes["metadata_not_battlegrounds_or_incomplete"] += 1
+                        retry_delay = 24 * 3600
+                    else:
+                        stage = "post_match_verification"
+                        body = await downloader.get(f"{DETAIL_ORIGIN}/{review_id}.gz.json")
+                        verified_stats = await asyncio.to_thread(_post_match, body)
+                        row = candidate
+                        outcomes["verified_by_combat_detail"] += 1
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                outcomes[f"{stage}_http_{status}"] += 1
+                if status in {401, 403, 404, 410}:
+                    retry_delay = 24 * 3600
+            except (httpx.RequestError, ValueError, UnicodeError, OSError, EOFError, zlib.error):
+                outcomes[f"{stage}_unavailable"] += 1
+            async with write_lock:
+                resolved_at = int(time.time())
+                if row is None:
+                    await asyncio.to_thread(defer_shared_review, review_id, retry_at=resolved_at + retry_delay)
+                elif await asyncio.to_thread(accept_shared_review, row, now=resolved_at):
+                    if verified_stats is not None:
+                        await asyncio.to_thread(
+                            save_match, row, verified_stats, None, now=resolved_at, retry_at=0
+                        )
+                    accepted.append(row)
+
+    try:
+        async with asyncio.timeout(timeout):
+            await asyncio.gather(*(resolve(review_id) for review_id in ids))
+            if accepted:
+                existing = await asyncio.to_thread(existing_matches)
+                result["components"] = dict(await _collect_parts(downloader, accepted, existing))
+    except TimeoutError:
+        result["resumes_next_run"] = True
+    result["selected_links"] = len(ids)
+    result["public_matches_queued"] = len(accepted)
+    result["metadata_outcomes"] = dict(outcomes)
+    return result
+
+
 async def _run(args: argparse.Namespace) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=httpx.Timeout(30.0), limits=httpx.Limits(max_connections=4)) as client:
         result = {}
-        if not args.history_file or args.history_inbox:
+        if args.share_file or args.share_inbox:
+            paths = list(args.share_file)
+            if args.share_inbox:
+                paths.extend(sorted((library_path().parent / "firestone-share-inbox").glob("*.txt")))
+            result["shared"] = await collect_shared_matches(client, paths=paths, limit=args.share_limit)
+        scheduled = args.history_inbox or args.share_inbox
+        if scheduled or not (args.history_file or args.share_file):
             try:
-                async with asyncio.timeout(540 if args.history_inbox else None):
+                catalogue_timeout = 450 if args.share_inbox else 540 if scheduled else None
+                async with asyncio.timeout(catalogue_timeout):
                     result.update(await collect_matches(client, limit=args.limit, share_urls=tuple(args.share)))
             except (httpx.HTTPError, ValueError, TimeoutError) as exc:
-                if not args.history_inbox:
+                if not scheduled:
                     raise
                 result["catalogue_failed"] = type(exc).__name__
         if args.history_file or args.history_inbox:
@@ -458,17 +582,20 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--limit", type=int, default=100, choices=range(1, 1001), metavar="1..1000")
     parser.add_argument("--share", action="append", default=[], metavar="URL", help="Import a public Firestone replay link instead of the catalogue.")
+    parser.add_argument("--share-file", action="append", default=[], type=Path, metavar="TXT", help="Queue public Firestone replay links, one per line.")
+    parser.add_argument("--share-inbox", action="store_true", help="Process firestone-share-inbox and resume queued links alongside the catalogue.")
+    parser.add_argument("--share-limit", type=int, default=100, choices=range(1, 1001), metavar="1..1000", help="Maximum queued public links to resolve this run.")
     parser.add_argument("--history-file", action="append", default=[], type=Path, metavar="JSON", help="Import a player-provided Firestone game history.")
     parser.add_argument("--history-inbox", action="store_true", help="Scan firestone-history-inbox under the data directory and resume history imports.")
     parser.add_argument("--history-limit", type=int, default=250, choices=range(1, 1001), metavar="1..1000", help="Maximum queued player matches to fetch in this run.")
     parser.add_argument("--history-report", action="store_true", help="Report player-history match groups from local storage.")
     parser.add_argument("--classify-only", action="store_true", help="Enrich saved matches without fetching replays.")
     args = parser.parse_args()
-    importing = bool(args.share or args.history_file or args.history_inbox)
+    importing = bool(args.share or args.share_file or args.share_inbox or args.history_file or args.history_inbox)
     if (args.classify_only or args.history_report) and importing:
         parser.error("A local report or classification cannot be combined with imports")
-    if args.share and (args.history_file or args.history_inbox):
-        parser.error("Public links and player history must be imported separately")
+    if args.share and (args.share_file or args.share_inbox or args.history_file or args.history_inbox):
+        parser.error("Direct --share imports cannot be combined with batch or scheduled imports")
     if len(args.share) > args.limit:
         parser.error("The number of share links exceeds --limit")
     if args.history_report and not args.classify_only:
@@ -500,6 +627,7 @@ def main() -> int:
         bool(args.share) and result["catalogue_complete"] != result["catalogue_rows"]
         or bool(result.get("catalogue_failed"))
         or bool(args.history_file and result.get("history", {}).get("invalid_files"))
+        or bool(args.share_file and (result["shared"]["invalid_files"] or result["shared"]["invalid_links"]))
     )
 
 

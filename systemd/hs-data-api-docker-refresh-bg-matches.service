@@ -1,5 +1,5 @@
 [Unit]
-Description=Collect Firestone Battlegrounds matches and import player history
+Description=Collect Firestone Battlegrounds catalogue, public shares and player history
 Requires=hs-data-api-docker.service
 After=hs-data-api-docker.service network-online.target
 
@@ -8,6 +8,6 @@ Type=oneshot
 WorkingDirectory=/srv/hs-data-api
 TimeoutStartSec=20min
 ExecStartPre=-/usr/bin/docker rm -f %N
-ExecStart=/usr/bin/docker compose -f /srv/hs-data-api/docker-compose.yml run --rm --no-deps --name %N api python -m app.firestone_bg_matches --limit 1000 --history-inbox
+ExecStart=/usr/bin/docker compose -f /srv/hs-data-api/docker-compose.yml run --rm --no-deps --name %N api python -m app.firestone_bg_matches --limit 1000 --share-inbox --history-inbox
 ExecStopPost=-/usr/bin/docker stop --time 20 %N
 ExecStopPost=-/usr/bin/docker rm -f %N

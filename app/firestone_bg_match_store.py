@@ -49,9 +49,24 @@ CREATE TABLE IF NOT EXISTS bg_match_facts (
 CREATE INDEX IF NOT EXISTS bg_match_facts_day ON bg_match_facts(played_day DESC, patch);
 CREATE INDEX IF NOT EXISTS bg_match_facts_patch ON bg_match_facts(patch, played_day DESC);
 CREATE TABLE IF NOT EXISTS bg_history_files (digest TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS bg_shared_review_queue (
+    review_id TEXT PRIMARY KEY,
+    submitted_at INTEGER NOT NULL,
+    next_attempt_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS bg_shared_review_queue_due
+    ON bg_shared_review_queue(next_attempt_at, submitted_at, review_id);
 """
 
 _PUBLIC = "json_extract(m.catalogue, '$.historyOnly') IS NOT 1"
+
+_QUEUE_PUBLIC_MATCH = """
+INSERT INTO bg_matches (review_id, replay_key, hero_card_id, build, played_at_ms,
+    duration_seconds, turns, rating, catalogue, next_attempt_at, updated_at)
+VALUES (:review_id, :replay_key, :hero_card_id, :build, :played_at_ms,
+    :duration_seconds, :turns, :rating, :catalogue, 0, :now)
+ON CONFLICT(review_id) DO NOTHING
+"""
 
 _SUMMARY = """
 m.review_id, m.hero_card_id, m.build, m.played_at_ms, m.duration_seconds, m.turns, m.rating,
@@ -194,13 +209,55 @@ def queue_catalogue_matches(records: list[dict[str, Any]], *, now: int) -> int:
     if not records:
         return 0
     with connect(write=True) as conn:
+        return conn.executemany(
+            _QUEUE_PUBLIC_MATCH, ({**row, "now": now, "catalogue": _json(row["catalogue"])} for row in records)
+        ).rowcount
+
+
+def queue_shared_reviews(review_ids: set[str], *, now: int) -> int:
+    if not review_ids:
+        return 0
+    with connect(write=True) as conn:
         return conn.executemany("""
-            INSERT INTO bg_matches (review_id, replay_key, hero_card_id, build, played_at_ms,
-                duration_seconds, turns, rating, catalogue, next_attempt_at, updated_at)
-            VALUES (:review_id, :replay_key, :hero_card_id, :build, :played_at_ms,
-                :duration_seconds, :turns, :rating, :catalogue, 0, :now)
-            ON CONFLICT(review_id) DO NOTHING
-        """, ({**row, "now": now, "catalogue": _json(row["catalogue"])} for row in records)).rowcount
+            INSERT OR IGNORE INTO bg_shared_review_queue (review_id, submitted_at, next_attempt_at)
+            SELECT :review_id, :now, :now WHERE NOT EXISTS (
+                SELECT 1 FROM bg_matches WHERE review_id = :review_id
+            )
+        """, ({"review_id": review_id, "now": now} for review_id in review_ids)).rowcount
+
+
+def pending_shared_reviews(*, now: int, limit: int) -> list[str]:
+    if not library_path().exists():
+        return []
+    with connect(write=True) as conn:
+        # A catalogue or player export may have registered the same ID while it waited.
+        conn.execute("""
+            DELETE FROM bg_shared_review_queue WHERE review_id IN (SELECT review_id FROM bg_matches)
+        """)
+        return [
+            row["review_id"] for row in conn.execute("""
+                SELECT review_id FROM bg_shared_review_queue WHERE next_attempt_at <= ?
+                ORDER BY next_attempt_at, submitted_at, review_id LIMIT ?
+            """, (now, limit))
+        ]
+
+
+def accept_shared_review(row: dict[str, Any], *, now: int) -> bool:
+    """Atomically register a verified public share and remove it from discovery."""
+    with connect(write=True) as conn:
+        inserted = conn.execute(
+            _QUEUE_PUBLIC_MATCH, {**row, "now": now, "catalogue": _json(row["catalogue"])}
+        ).rowcount
+        conn.execute("DELETE FROM bg_shared_review_queue WHERE review_id = ?", (row["review_id"],))
+        return bool(inserted)
+
+
+def defer_shared_review(review_id: str, *, retry_at: int) -> None:
+    with connect(write=True) as conn:
+        conn.execute(
+            "UPDATE bg_shared_review_queue SET next_attempt_at = ? WHERE review_id = ?",
+            (retry_at, review_id),
+        )
 
 
 def history_file_seen(digest: str) -> bool:
