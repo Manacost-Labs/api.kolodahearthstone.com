@@ -22,6 +22,7 @@ import httpx
 if TYPE_CHECKING:
     from .ai_review_evidence import PreparedAIReviewEvidence
 
+from .firestone_constructed_sources import FIRESTONE_CONSTRUCTED_FORMATS
 from .api_only_sources import blocks_browser_fallback
 from .config import (
     ai_review_candidate_max_concurrency,
@@ -2770,10 +2771,10 @@ async def _fetch_hsreplay_api_source(source: Source) -> dict[str, Any] | None:
 
         structured = await fetch_firestone_comps(source)
         return _dataset_from_structured(source, structured, backend="firestone_api")
-    if source.id == "firestone_standard":
-        from .firestone_standard import fetch_firestone_standard
+    if source.id in FIRESTONE_CONSTRUCTED_FORMATS:
+        from .firestone_constructed import fetch_firestone_constructed
 
-        structured = await fetch_firestone_standard(source)
+        structured = await fetch_firestone_constructed(source)
         return _dataset_from_structured(source, structured, backend="firestone_api")
     if source.id == "firestone_battlegrounds_cards":
         from .firestone_comps import fetch_firestone_cards

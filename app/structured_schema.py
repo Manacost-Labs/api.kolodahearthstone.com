@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import urlparse
 
+from .firestone_constructed_sources import FIRESTONE_CONSTRUCTED_FORMATS
 from .completeness import (
     ARENA_LEGENDARY_EXPECTED_BUCKETS,
     COMPLETENESS_SCHEMA_VERSION,
@@ -806,44 +807,46 @@ def _validate_hearthstone_decks(data: dict[str, Any]) -> None:
         _require(isinstance(row.get("deck_code"), str), f"{path}.deck_code must be a string")
 
 
-def _validate_firestone_standard(data: dict[str, Any]) -> None:
-    _require(data.get("format") == "standard", "firestone_standard.format must be standard")
-    _require(data.get("rank_bracket") == "legend", "firestone_standard.rank_bracket must be legend")
-    _require(data.get("time_period") == "last-patch", "firestone_standard.time_period must be last-patch")
+def _validate_firestone_constructed(data: dict[str, Any]) -> None:
+    source_id = data["type"]
+    game_format = FIRESTONE_CONSTRUCTED_FORMATS[source_id]
+    _require(data.get("format") == game_format, f"{source_id}.format must be {game_format}")
+    _require(data.get("rank_bracket") == "legend", f"{source_id}.rank_bracket must be legend")
+    _require(data.get("time_period") == "last-patch", f"{source_id}.time_period must be last-patch")
 
     metadata = data.get("metadata")
-    _require(isinstance(metadata, dict), "firestone_standard.metadata must be an object")
+    _require(isinstance(metadata, dict), f"{source_id}.metadata must be an object")
     for collection in ("decks", "archetypes"):
         item = metadata.get(collection) if isinstance(metadata, dict) else None
-        _require(isinstance(item, dict), f"firestone_standard.metadata.{collection} must be an object")
+        _require(isinstance(item, dict), f"{source_id}.metadata.{collection} must be an object")
         _require(
             _is_non_negative_int(item.get("data_points")),
-            f"firestone_standard.metadata.{collection}.data_points must be a non-negative integer",
+            f"{source_id}.metadata.{collection}.data_points must be a non-negative integer",
         )
         _require(
             _is_aware_iso_timestamp(item.get("last_updated")),
             (
-                f"firestone_standard.metadata.{collection}.last_updated "
+                f"{source_id}.metadata.{collection}.last_updated "
                 "must be an ISO timestamp with timezone"
             ),
         )
-        _require(item.get("format") == "standard", f"metadata.{collection}.format must be standard")
+        _require(item.get("format") == game_format, f"metadata.{collection}.format must be {game_format}")
         _require(item.get("rank_bracket") == "legend", f"metadata.{collection}.rank_bracket must be legend")
         _require(item.get("time_period") == "last-patch", f"metadata.{collection}.time_period must be last-patch")
 
     decks = data.get("decks")
     archetypes = data.get("archetypes")
-    _require(isinstance(decks, list), "firestone_standard.decks must be a list")
-    _require(isinstance(archetypes, list), "firestone_standard.archetypes must be a list")
-    _require(data.get("total_decks") == len(decks), "firestone_standard.total_decks does not match decks")
+    _require(isinstance(decks, list), f"{source_id}.decks must be a list")
+    _require(isinstance(archetypes, list), f"{source_id}.archetypes must be a list")
+    _require(data.get("total_decks") == len(decks), f"{source_id}.total_decks does not match decks")
     _require(
         data.get("total_archetypes") == len(archetypes),
-        "firestone_standard.total_archetypes does not match archetypes",
+        f"{source_id}.total_archetypes does not match archetypes",
     )
 
     for collection, rows in (("decks", decks), ("archetypes", archetypes)):
         for idx, row in enumerate(rows):
-            path = f"firestone_standard.{collection}[{idx}]"
+            path = f"{source_id}.{collection}[{idx}]"
             _require(isinstance(row, dict), f"{path} must be an object")
             _require(_is_non_negative_int(row.get("archetype_id")), f"{path} missing archetype_id")
             _require(_is_non_empty_string(row.get("archetype_name")), f"{path} missing archetype_name")
@@ -863,7 +866,7 @@ def _validate_firestone_standard(data: dict[str, Any]) -> None:
                 path=path,
                 required=uses_completeness_schema(data),
             )
-            _require(row.get("format") == "standard", f"{path}.format must be standard")
+            _require(row.get("format") == game_format, f"{path}.format must be {game_format}")
             if collection == "decks":
                 _require(
                     row.get("rank_bracket") == "legend",
@@ -875,7 +878,7 @@ def _validate_firestone_standard(data: dict[str, Any]) -> None:
                 )
 
     for idx, deck in enumerate(decks):
-        path = f"firestone_standard.decks[{idx}]"
+        path = f"{source_id}.decks[{idx}]"
         _require(_is_non_empty_string(deck.get("decklist")), f"{path} missing decklist")
         _require(deck.get("deck_code") == deck.get("decklist"), f"{path}.deck_code must equal decklist")
         variations = deck.get("card_variations")
@@ -905,7 +908,7 @@ _VALIDATORS = {
     "bg_heroes": _validate_bg_heroes,
     "bg_minions": _validate_bg_minions,
     "card_stats": _validate_card_stats,
-    "firestone_standard": _validate_firestone_standard,
+    **dict.fromkeys(FIRESTONE_CONSTRUCTED_FORMATS, _validate_firestone_constructed),
     "hearthstone_decks": _validate_hearthstone_decks,
     "hsreplay_meta_archetypes": _validate_hsreplay_meta_archetypes,
     "vicious_live": _validate_vicious_live,

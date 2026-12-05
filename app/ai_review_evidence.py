@@ -28,6 +28,7 @@ _SAFE_STRUCTURED_TYPES = frozenset(
         "bg_trinkets",
         "card_stats",
         "firestone_standard",
+        "firestone_wild",
         "fun_decks",
         "heartharena_tierlist",
         "hearthstone_decks",

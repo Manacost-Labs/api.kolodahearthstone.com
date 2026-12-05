@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
 
+from .firestone_constructed_sources import FIRESTONE_CONSTRUCTED_FORMATS
 from .hsguru_archetype_contract import validate_hsguru_archetype_analysis
 from .hsreplay_card_periods import (
     HSREPLAY_CARD_PERIOD_SOURCE_IDS,
@@ -45,6 +46,7 @@ ARENA_PERCENT_FIELDS = (
     "kept_rate",
 )
 
+FIRESTONE_CONSTRUCTED_MIN_CORE_CARD_COVERAGE = 0.80
 FIRESTONE_STANDARD_MAX_UPSTREAM_AGE_HOURS = 36.0
 FIRESTONE_STANDARD_MAX_FUTURE_SKEW_HOURS = 6.0
 VICIOUS_RADAR_CLASSES = frozenset(
@@ -2447,11 +2449,22 @@ def _validate_hearthstone_decks(
     return report
 
 
-def _validate_firestone_standard(
+def _validate_firestone_constructed(
     source_id: str,
     structured: dict[str, Any],
 ) -> ValidationReport:
     from .deck_decode import decode_deck_code
+
+    if source_id not in FIRESTONE_CONSTRUCTED_FORMATS or structured.get("type") != source_id:
+        report = ValidationReport()
+        report.add_issue(
+            "firestone_constructed.source_mismatch",
+            "The Firestone data format does not match the requested source",
+            field="type",
+        )
+        return report
+    game_format = FIRESTONE_CONSTRUCTED_FORMATS[source_id]
+    label = f"Firestone {game_format.title()}"
 
     report = ValidationReport()
     strict_completeness = uses_completeness_schema(structured)
@@ -2495,12 +2508,12 @@ def _validate_firestone_standard(
     invalid_deck_scope = sum(
         1
         for row in decks
-        if row.get("format") != "standard"
+        if row.get("format") != game_format
         or row.get("rank_bracket") != "legend"
         or row.get("time_period") != "last-patch"
     )
     invalid_archetype_scope = sum(
-        1 for row in archetypes if row.get("format") != "standard"
+        1 for row in archetypes if row.get("format") != game_format
     )
     core_card_statuses = [
         field_availability_status(
@@ -2534,8 +2547,8 @@ def _validate_firestone_standard(
             row,
             "core_cards",
             require_descriptor=strict_completeness,
-        )[0]
-        == "explained_unavailable"
+        )[1]
+        == "generic_class_bucket_without_observed_deck_cluster"
         and (
             row.get("archetype_id") in deck_archetype_ids
             or re.sub(
@@ -2581,15 +2594,15 @@ def _validate_firestone_standard(
                 data_points is not None
                 and data_points > 0
                 and timestamp_fresh
-                and item.get("format") == "standard"
+                and item.get("format") == game_format
                 and item.get("rank_bracket") == "legend"
                 and item.get("time_period") == "last-patch"
             ):
                 valid_metadata += 1
             if last_updated is None:
                 report.add_issue(
-                    "firestone_standard.invalid_upstream_timestamp",
-                    f"Firestone Standard {collection} last_updated is not an aware ISO timestamp",
+                    f"{source_id}.invalid_upstream_timestamp",
+                    f"{label} {collection} last_updated is not an aware ISO timestamp",
                     field=f"metadata.{collection}.last_updated",
                 )
             elif (
@@ -2597,9 +2610,9 @@ def _validate_firestone_standard(
                 and age_hours > FIRESTONE_STANDARD_MAX_UPSTREAM_AGE_HOURS
             ):
                 report.add_issue(
-                    "firestone_standard.stale_upstream_snapshot",
+                    f"{source_id}.stale_upstream_snapshot",
                     (
-                        f"Firestone Standard {collection} snapshot is stale "
+                        f"{label} {collection} snapshot is stale "
                         f"({age_hours:.1f}h > "
                         f"{FIRESTONE_STANDARD_MAX_UPSTREAM_AGE_HOURS:g}h)"
                     ),
@@ -2610,9 +2623,9 @@ def _validate_firestone_standard(
                 and age_hours < -FIRESTONE_STANDARD_MAX_FUTURE_SKEW_HOURS
             ):
                 report.add_issue(
-                    "firestone_standard.future_upstream_timestamp",
+                    f"{source_id}.future_upstream_timestamp",
                     (
-                        f"Firestone Standard {collection} snapshot is too far in the future "
+                        f"{label} {collection} snapshot is too far in the future "
                         f"({-age_hours:.1f}h > "
                         f"{FIRESTONE_STANDARD_MAX_FUTURE_SKEW_HOURS:g}h)"
                     ),
@@ -2643,91 +2656,101 @@ def _validate_firestone_standard(
     )
     if len(decks) < 10:
         report.add_issue(
-            "firestone_standard.too_few_decks",
-            f"Firestone Standard decks too few ({len(decks)} < 10)",
+            f"{source_id}.too_few_decks",
+            f"{label} decks too few ({len(decks)} < 10)",
             field="decks",
         )
     if len(archetypes) < 10:
         report.add_issue(
-            "firestone_standard.too_few_archetypes",
-            f"Firestone Standard archetypes too few ({len(archetypes)} < 10)",
+            f"{source_id}.too_few_archetypes",
+            f"{label} archetypes too few ({len(archetypes)} < 10)",
             field="archetypes",
         )
     required_complete_decks = max(1, math.ceil(len(decks) * 0.80))
     required_complete_archetypes = max(1, math.ceil(len(archetypes) * 0.80))
     if complete_decks < required_complete_decks:
         report.add_issue(
-            "firestone_standard.incomplete_decks",
+            f"{source_id}.incomplete_decks",
             (
-                "Firestone Standard complete deck rows too few "
+                f"{label} complete deck rows too few "
                 f"({complete_decks} < {required_complete_decks})"
             ),
             field="decklist,archetype_id,archetype_name,player_class,games,wins,winrate",
         )
     if complete_archetypes < required_complete_archetypes:
         report.add_issue(
-            "firestone_standard.incomplete_archetypes",
+            f"{source_id}.incomplete_archetypes",
             (
-                "Firestone Standard complete archetype rows too few "
+                f"{label} complete archetype rows too few "
                 f"({complete_archetypes} < {required_complete_archetypes})"
             ),
             field="archetype_id,archetype_name,player_class,games,wins,winrate",
         )
     if unique_decklists < required_complete_decks:
         report.add_issue(
-            "firestone_standard.duplicate_decks",
-            f"Firestone Standard unique decklists too few ({unique_decklists}/{len(decks)})",
+            f"{source_id}.duplicate_decks",
+            f"{label} unique decklists too few ({unique_decklists}/{len(decks)})",
             field="decklist",
         )
     required_decodable_decks = max(1, math.ceil(len(decks) * 0.90))
     if decodable_decks < required_decodable_decks:
         report.add_issue(
-            "firestone_standard.invalid_deck_codes",
+            f"{source_id}.invalid_deck_codes",
             (
-                "Firestone Standard decodable deck codes too few "
+                f"{label} decodable deck codes too few "
                 f"({decodable_decks} < {required_decodable_decks})"
             ),
             field="deck_code",
         )
     if unique_archetype_ids < required_complete_archetypes:
         report.add_issue(
-            "firestone_standard.duplicate_archetypes",
+            f"{source_id}.duplicate_archetypes",
             (
-                "Firestone Standard unique archetype ids too few "
+                f"{label} unique archetype ids too few "
                 f"({unique_archetype_ids}/{len(archetypes)})"
             ),
             field="archetype_id",
         )
     if valid_metadata < 2:
         report.add_issue(
-            "firestone_standard.invalid_metadata",
-            f"Firestone Standard valid metadata collections too few ({valid_metadata} < 2)",
+            f"{source_id}.invalid_metadata",
+            f"{label} valid metadata collections too few ({valid_metadata} < 2)",
             field="metadata",
         )
     if invalid_deck_scope:
         report.add_issue(
-            "firestone_standard.invalid_deck_scope",
-            f"Firestone Standard decks outside requested scope ({invalid_deck_scope})",
+            f"{source_id}.invalid_deck_scope",
+            f"{label} decks outside requested scope ({invalid_deck_scope})",
             field="decks.format,decks.rank_bracket,decks.time_period",
         )
     if invalid_archetype_scope:
         report.add_issue(
-            "firestone_standard.invalid_archetype_scope",
+            f"{source_id}.invalid_archetype_scope",
             (
-                "Firestone Standard archetypes outside requested format "
+                f"{label} archetypes outside requested format "
                 f"({invalid_archetype_scope})"
             ),
             field="archetypes.format",
         )
-    if strict_completeness and source_id == "firestone_standard" and (
+    if strict_completeness:
+        for collection, rows in (("decks", decks), ("archetypes", archetypes)):
+            coverage = sum(bool(row.get("core_cards")) for row in rows) / max(len(rows), 1)
+            report.metrics[f"{collection}_core_cards_coverage"] = round(coverage, 4)
+            if coverage < FIRESTONE_CONSTRUCTED_MIN_CORE_CARD_COVERAGE:
+                report.add_issue(
+                    f"{source_id}.low_core_card_coverage",
+                    f"{label} {collection} core-card coverage is {coverage:.1%}",
+                    field=f"{collection}.core_cards",
+                )
+    if strict_completeness and (
         unexplained_core_cards
         or core_card_conflicts
         or incoherent_unclustered_reasons
     ):
         report.add_issue(
-            "firestone_standard.unexplained_core_cards",
+            f"{source_id}.unexplained_core_cards",
             (
-                "Firestone Standard core-card availability is not coherent "
+                f"{label} core-card availability is not coherent "
                 f"({unexplained_core_cards} unexplained, "
                 f"{core_card_conflicts} conflicts, "
                 f"{incoherent_unclustered_reasons} invalid cluster reasons)"
@@ -2784,7 +2807,7 @@ _VALIDATORS: dict[str, Callable[[str, dict[str, Any]], ValidationReport]] = {
     "fun_decks": _validate_hsguru_fun_decks,
     "matchups": _validate_hsguru_matchups,
     "hearthstone_decks": _validate_hearthstone_decks,
-    "firestone_standard": _validate_firestone_standard,
+    **dict.fromkeys(FIRESTONE_CONSTRUCTED_FORMATS, _validate_firestone_constructed),
     "hsguru_archetype_analysis": _validate_hsguru_archetype_analysis,
 }
 

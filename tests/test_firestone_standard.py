@@ -20,12 +20,10 @@ from app.dataset_regression import (
 from app.demo import build_demo_view
 from app.fetch_routes import _PROXYLESS_API_SOURCE_IDS
 from app.fetcher import _fetch_hsreplay_api_source, _refresh_sources_unlocked
-from app.firestone_standard import (
-    FIRESTONE_STANDARD_ARCHETYPES_URL,
-    FIRESTONE_STANDARD_DECKS_URL,
+from app.firestone_constructed import (
     _non_negative_int,
     _rate,
-    fetch_firestone_standard,
+    fetch_firestone_constructed,
 )
 from app.main import app
 from app.parser_control import filter_scheduled_source_ids, resolve_public_dataset
@@ -35,6 +33,15 @@ from app.source_tiers import LIGHT_API_IDS
 from app.source_validators import validate_structured
 from app.sources import SOURCE_BY_ID
 from app.structured_schema import StructuredSchemaError, validate_structured_schema
+
+FIRESTONE_STANDARD_DECKS_URL = (
+    "https://static.zerotoheroes.com/api/constructed/stats/decks/"
+    "standard/legend/last-patch/overview-from-hourly.gz.json"
+)
+FIRESTONE_STANDARD_ARCHETYPES_URL = (
+    "https://static.zerotoheroes.com/api/constructed/stats/archetypes/"
+    "standard/legend/last-patch/overview-from-hourly.gz.json"
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SOURCE = SOURCE_BY_ID["firestone_standard"]
@@ -129,9 +136,9 @@ class FirestoneStandardFetchTest(unittest.IsolatedAsyncioTestCase):
                 "os.environ",
                 {"HS_FIRESTONE_STANDARD_AUTHORIZED": "true"},
             ),
-            patch("app.firestone_standard._get_static_json", fetch),
+            patch("app.firestone_constructed._get_static_json", fetch),
         ):
-            result = await fetch_firestone_standard(SOURCE)
+            result = await fetch_firestone_constructed(SOURCE)
 
         self.assertEqual(
             {call.args[0] for call in fetch.await_args_list},
@@ -177,20 +184,20 @@ class FirestoneStandardFetchTest(unittest.IsolatedAsyncioTestCase):
                 "os.environ",
                 {"HS_FIRESTONE_STANDARD_AUTHORIZED": "true"},
             ),
-            patch("app.firestone_standard._get_static_json", fetch),
+            patch("app.firestone_constructed._get_static_json", fetch),
             self.assertRaisesRegex(ValueError, "duplicate decklist"),
         ):
-            await fetch_firestone_standard(SOURCE)
+            await fetch_firestone_constructed(SOURCE)
 
     async def test_default_disabled_fails_before_any_network_request(self) -> None:
         fetch = AsyncMock()
 
         with (
             patch.dict("os.environ", {}, clear=True),
-            patch("app.firestone_standard._get_static_json", fetch),
+            patch("app.firestone_constructed._get_static_json", fetch),
             self.assertRaisesRegex(PermissionError, "written authorization"),
         ):
-            await fetch_firestone_standard(SOURCE)
+            await fetch_firestone_constructed(SOURCE)
 
         fetch.assert_not_awaited()
 
@@ -249,7 +256,7 @@ class FirestoneStandardFetchTest(unittest.IsolatedAsyncioTestCase):
     async def test_fetch_dispatch_publishes_firestone_api_backend(self) -> None:
         structured = _normalized_payload()
         with patch(
-            "app.firestone_standard.fetch_firestone_standard",
+            "app.firestone_constructed.fetch_firestone_constructed",
             AsyncMock(return_value=structured),
         ) as fetch:
             parsed = await _fetch_hsreplay_api_source(SOURCE)

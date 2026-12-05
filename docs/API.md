@@ -318,10 +318,10 @@ codes. Для отсутствующего кода разрешены LKG и т
 ровно 40 строк и не менее 95% заполненных deck codes; иначе продолжает
 обслуживаться предыдущий LKG.
 
-#### `GET /datasets/firestone_standard`
+#### `GET /datasets/firestone_standard` и `GET /datasets/firestone_wild`
 
-Возвращает два массива Firestone Standard Legend за `last-patch`:
-`decks[]` и `archetypes[]`. Парсер параллельно делает два прямых CDN GET к
+Каждый источник возвращает массивы Firestone `decks[]` и `archetypes[]`
+для своего формата на Легенде за `last-patch`. Парсер параллельно делает два прямых CDN GET к
 ZeroToHeroes и не использует Scrape.do, Firecrawl, Bright Data, Scrapfly или
 residential proxy. Общие поля строки: `archetype_id`, `archetype_name`,
 `player_class`, `games`, `wins`, `winrate`, `core_cards`, `hero_card_ids`;
@@ -343,12 +343,20 @@ docker exec hs-data-api python -m app.cli refresh \
 docker exec -e HS_FIRESTONE_STANDARD_AUTHORIZED=true hs-data-api \
   python -m app.cli refresh \
   --source firestone_standard --require-all-ok
+docker exec -e HS_FIRESTONE_WILD_AUTHORIZED=true hs-data-api \
+  python -m app.cli refresh \
+  --source firestone_wild --require-all-ok
 ```
 
-> `firestone_standard` нельзя включать в публичном или коммерческом production
+Для автоматического сбора Docker Compose читает эти флаги из
+`/etc/hs-data-api-firestone-constructed.env`. Путь можно задать
+через `HS_FIRESTONE_CONSTRUCTED_ENV_FILE`.
+
+> Источники Firestone для Стандарта и Вольного нельзя включать в публичном или коммерческом production
 > без письменного разрешения Firestone/ZeroToHeroes. См.
 > [Firestone Terms of Service](https://github.com/Zero-to-Heroes/firestone/blob/master/tos.md).
-> По умолчанию `HS_FIRESTONE_STANDARD_AUTHORIZED=false`: сетевой fetch и
+> По умолчанию `HS_FIRESTONE_STANDARD_AUTHORIZED` и
+> `HS_FIRESTONE_WILD_AUTHORIZED` выключены. Сетевой fetch и
 > scheduled refresh заблокированы, старый кэш не выдаётся через dataset/demo/v1,
 > а источник не входит в denominator verified completeness. Флаг `true` —
 > явное подтверждение оператора, что необходимое разрешение получено.
@@ -1842,6 +1850,7 @@ Query parameters:
 ### Firestone
 
 - `firestone_standard`
+- `firestone_wild`
 - `firestone_battlegrounds_comps`
 - `firestone_battlegrounds_cards`
 - `firestone_battlegrounds_spells`
@@ -1877,7 +1886,7 @@ Query parameters:
 | `metastats_decks` | `decks[]` with archetype/deck/card details | MetaStats decks |
 | `metastats_matchups` | `matchups[]`, `archetypes[]` | MetaStats matchups |
 | `hearthstone_decks` | `decks[]`, `standard_count`, `wild_count` | Hearthstone-Decks |
-| `firestone_standard` | `decks[]`, `archetypes[]`, metadata/totals; `winrate` is `0..1` | Firestone Standard Legend last-patch |
+| `firestone_standard`, `firestone_wild` | `decks[]`, `archetypes[]`, metadata/totals; `winrate` is `0..1` | Firestone Standard/Wild Legend last-patch |
 | `bg_card_stats` | `tiers` keyed by tavern tier | Firestone BG cards/spells |
 
 Structured datasets created by API-first parsers include:
@@ -1898,7 +1907,7 @@ If a legacy/generic dataset has no registered schema, `validated` can be `false`
 
 Новые snapshots источников `hsreplay_battlegrounds_minions`,
 `hsreplay_arena_cards_advanced`, `hsreplay_arena_legendaries` и
-`firestone_standard` публикуют проверяемый контракт:
+`firestone_standard` и `firestone_wild` публикуют проверяемый контракт:
 
 ```json
 {
@@ -1986,12 +1995,13 @@ body/header блокируют новый snapshot. Отсутствие target 
 | `hsreplay_arena_cards_advanced` | `deck_winrate`, `winrate_when_drawn`, `winrate_when_played` | `no_games_in_window` |
 | `hsreplay_arena_legendaries` | `winrate`, включая каждый `by_class` bucket | `upstream_unavailable_at_zero_pick_rate` |
 | `hsreplay_arena_legendaries` | `score`, включая каждый `by_class` bucket | `upstream_score_not_reported` |
-| `firestone_standard` | `core_cards` | `generic_class_bucket_without_observed_deck_cluster` |
+| `firestone_standard`, `firestone_wild` | `core_cards` | `generic_class_bucket_without_observed_deck_cluster`, `upstream_explicit_empty_core_cards` |
 
-Пустой `core_cards` у Firestone-архетипа, который не является generic class
-bucket, получает причину
-`empty_core_cards_without_deterministic_explanation`; это необъяснённая потеря
-и quality gate её отклоняет.
+Firestone может передать пустой список базовых карт при наличии колоды и
+статистики архетипа. В этом случае API сохраняет запись и отмечает
+недоступность `core_cards`. Отсутствие поля или неверный тип отклоняются.
+Для нового снимка базовые карты должны быть указаны как минимум у 80% колод
+и 80% архетипов.
 
 В v1 числовые значения проверяются до форматирования. Arena rates должны быть
 конечными числами в диапазоне `0..100`; `false`, `NaN`, бесконечность,

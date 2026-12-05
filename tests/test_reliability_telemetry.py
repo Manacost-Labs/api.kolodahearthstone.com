@@ -15,6 +15,7 @@ import app.sources as sources_module
 from app import reliability_telemetry
 from app.fetcher import _refresh_sources_unlocked, _run_tier_serial_browser
 from app.firestone_bg_sources import FIRESTONE_BG_SOURCE_IDS
+from app.firestone_constructed_sources import FIRESTONE_CONSTRUCTED_FORMATS
 from app.reliability_telemetry import (
     build_reliability_report,
     classify_failure_reason,
@@ -113,7 +114,7 @@ def test_hsreplay_verified_completeness_requires_fresh_upstream_evidence() -> No
 
 def test_disabled_firestone_is_not_in_verified_completeness_catalog() -> None:
     expected_without_firestone = frozenset(SOURCE_BY_ID) - {
-        "firestone_standard", *FIRESTONE_BG_SOURCE_IDS,
+        *FIRESTONE_CONSTRUCTED_FORMATS, *FIRESTONE_BG_SOURCE_IDS,
     }
     with patch.dict("os.environ", {}, clear=True):
         instrumented, catalog_count = (
@@ -130,12 +131,16 @@ def test_disabled_firestone_is_not_in_verified_completeness_catalog() -> None:
         instrumented, catalog_count = (
             reliability_telemetry._completeness_source_catalog()
         )
-        assert instrumented == frozenset(SOURCE_BY_ID) - FIRESTONE_BG_SOURCE_IDS
-        assert catalog_count == len(SOURCE_BY_ID) - len(FIRESTONE_BG_SOURCE_IDS)
+        assert instrumented == expected_without_firestone | {"firestone_standard"}
+        assert catalog_count == len(expected_without_firestone) + 1
 
     with patch.dict(
         "os.environ",
-        {"HS_FIRESTONE_BG_AUTHORIZED": "true", "HS_FIRESTONE_STANDARD_AUTHORIZED": "true"},
+        {
+            "HS_FIRESTONE_BG_AUTHORIZED": "true",
+            "HS_FIRESTONE_STANDARD_AUTHORIZED": "true",
+            "HS_FIRESTONE_WILD_AUTHORIZED": "true",
+        },
         clear=True,
     ):
         instrumented, catalog_count = reliability_telemetry._completeness_source_catalog()
@@ -1282,6 +1287,7 @@ def test_new_attempts_track_every_instrumented_completeness_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("HS_FIRESTONE_STANDARD_AUTHORIZED", "true")
+    monkeypatch.setenv("HS_FIRESTONE_WILD_AUTHORIZED", "true")
     now = datetime(2026, 8, 11, 12, 0, tzinfo=UTC)
     path = tmp_path / f"{source_id}.sqlite3"
 
@@ -1413,6 +1419,7 @@ def test_verified_completeness_window_folds_recovery_and_requires_fresh_data(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("HS_FIRESTONE_STANDARD_AUTHORIZED", "true")
+    monkeypatch.setenv("HS_FIRESTONE_WILD_AUTHORIZED", "true")
     monkeypatch.setenv("HS_FIRESTONE_BG_AUTHORIZED", "true")
     now = datetime(2026, 8, 11, 12, 0, tzinfo=UTC)
     path = tmp_path / "reliability.sqlite3"
@@ -1597,6 +1604,7 @@ def test_verified_completeness_cannot_meet_target_before_catalog_is_observed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("HS_FIRESTONE_STANDARD_AUTHORIZED", "true")
+    monkeypatch.setenv("HS_FIRESTONE_WILD_AUTHORIZED", "true")
     monkeypatch.setenv("HS_FIRESTONE_BG_AUTHORIZED", "true")
     now = datetime(2026, 8, 11, 12, 0, tzinfo=UTC)
     path = tmp_path / "partial-catalog-rollout.sqlite3"
