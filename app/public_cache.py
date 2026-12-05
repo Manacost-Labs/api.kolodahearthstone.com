@@ -239,6 +239,11 @@ def cache_revision(path: str, query_string: bytes) -> str:
         return _dataset_timestamp(source_id) or "not-cached"
     if path.startswith("/v1/arena/cards"):
         return _dataset_timestamp("hsreplay_arena_cards_advanced") or "not-cached"
+    if path.startswith("/v1/battlegrounds/timewarped"):
+        # ``stale`` depends on the request time: the revision changes with it.
+        from .hsreplay_bg_timewarped import cache_revision as timewarped_revision
+
+        return timewarped_revision()
     if path.startswith("/v1/battlegrounds/heroes/compositions"):
         # Tribes come from the composition statistics set.
         return ":".join(

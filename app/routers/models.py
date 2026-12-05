@@ -216,3 +216,45 @@ class BgMinionStatsSlice(BaseModel):
     list_as_of: str | None = None
     has_positions: bool
     minions_total: int
+
+
+class BgTimewarpedRow(BaseModel):
+    """One HSReplay timewarped («хрономальная») card of a slice."""
+
+    dbf_id: int
+    card_id: str | None = None
+    name: str | None = None
+    name_ru: str | None = None
+    card_type: Literal["minion", "spell"] | None = None
+    timewarp: Literal["minor", "major"]
+    tavern_tier: int | None = None
+    chronum_cost: int | None = None
+    minion_types: list[str] = Field(default_factory=list)
+    golden_dbf_id: int | None = None
+    golden_card_id: str | None = None
+    tier: Literal["S", "A", "B", "C", "D", "F"] | None = None
+    avg_placement: float | None = None
+    top1_rate: float | None = None
+    pick_rate: float
+    popularity: float | None = None
+    games: int = Field(ge=0)
+    times_offered: int | None = None
+    times_chosen: int | None = None
+    placement_distribution: list[float] | None = None
+    confidence_interval: float | None = None
+
+
+class BgTimewarpedMeta(ApiMeta):
+    mmr: str
+    period: str
+    stats_level: Literal["premium", "free"] | None = None
+    upstream_at: str | None = None
+
+
+class BgTimewarpedSlice(BaseModel):
+    mmr: str
+    period: str
+    stats_level: Literal["premium", "free"] | None = None
+    fetched_at: str | None = None
+    count: int = Field(ge=0)
+    stale: bool

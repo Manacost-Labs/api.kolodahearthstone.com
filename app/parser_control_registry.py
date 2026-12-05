@@ -172,6 +172,7 @@ SECTIONS: tuple[ParserSection, ...] = (
         source_ids=(
             "hsreplay_battlegrounds_minions",
             "hsreplay_battlegrounds_minion_stats",
+            "hsreplay_battlegrounds_timewarped",
             "firestone_battlegrounds_cards",
             "firestone_battlegrounds_spells",
         ),
@@ -314,6 +315,7 @@ SOURCE_LABELS_RU: dict[str, str] = {
     "vicious_syndicate_live_beta": "Vicious Syndicate Live · Standard",
     "hsreplay_battlegrounds_hero_details": "HSReplay · подробности героев (служебная задача)",
     "hsreplay_battlegrounds_minion_stats": "HSReplay · полная статистика существ по ходам (служебная задача)",
+    "hsreplay_battlegrounds_timewarped": "HSReplay · хрономальные карты: среднее место, выбор и тир",
     "hsreplay_archetypes": "HSReplay · база архетипов (служебная задача)",
 }
 

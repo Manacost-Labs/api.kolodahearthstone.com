@@ -1825,6 +1825,10 @@ async def _run_pipeline_source(source_id: str) -> dict[str, Any]:
         from .hsreplay_bg_minion_stats import refresh_bg_minion_stats
 
         result = await refresh_bg_minion_stats()
+    elif source_id == "hsreplay_battlegrounds_timewarped":
+        from .hsreplay_bg_timewarped import refresh_bg_timewarped
+
+        result = await refresh_bg_timewarped()
     elif source_id == "hsreplay_battlegrounds_minions":
         from .hsreplay_bg_minions_db import refresh_bg_minion_database_sync
 
@@ -1865,6 +1869,7 @@ async def _run_pipeline_source(source_id: str) -> dict[str, Any]:
             "hsreplay_archetypes": ("archetypes_ok",),
             "hsreplay_battlegrounds_hero_details": ("heroes",),
             "hsreplay_battlegrounds_minion_stats": ("minions",),
+            "hsreplay_battlegrounds_timewarped": ("cards",),
             "hsguru_fun_decks": ("fun_retained",),
             "hsguru_archetype_analysis": ("archetypes",),
             "hsguru_mulligan": ("targets_with_data",),

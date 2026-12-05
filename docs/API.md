@@ -88,6 +88,8 @@ Authorization: Bearer khs_v1_<token-id>_<secret>
 | `GET` | `/v1/battlegrounds/minions/stats/slices` | Какие срезы MMR/периода сохранены и когда обновлены. |
 | `GET` | `/v1/battlegrounds/minions/{minion}/stats` | Страница существа как на HSReplay: по ходам, позиции, покупки, медианы. |
 | `GET` | `/v1/battlegrounds/minions/{minion}/stats/history` | История итогов существа по снимкам («как изменилось»). |
+| `GET` | `/v1/battlegrounds/timewarped` | Хрономальные карты HSReplay одного среза MMR/периода: тир, среднее место, распределение мест, топ-1, выбор, популярность. |
+| `GET` | `/v1/battlegrounds/timewarped/slices` | Какие срезы хрономальных карт сохранены, их уровень данных и `stale`. |
 | `GET` | `/v1/arena/classes` | Классы арены из выбранного кешированного источника. |
 | `GET` | `/v1/arena/cards` | Компактные строки карт Арены: только запрошенные поля, признак среза в `meta`. |
 | `GET` | `/v1/sources` | Типизированный каталог источников. |
@@ -1393,6 +1395,74 @@ analytics-запроса HSReplay. Каждый отдаёт сразу все �
 
 GraphQL: `battlegroundMinionStats(minion, mmrPercentile, timeRange, compositionId)`
 возвращает тот же объект, что `data` REST, из зеркала PostgreSQL.
+
+## HSReplay Battlegrounds Timewarped Cards
+
+Источник `hsreplay_battlegrounds_timewarped` (pipeline) — статистика
+хрономальных карт Полей сражений со страницы
+[hsreplay.net/battlegrounds/timewarp](https://hsreplay.net/battlegrounds/timewarp/):
+малые (уровень таверны 3) и большие (уровень 5) хрономалии, существа и
+заклинания. Таймер `hs-data-api-docker-refresh-bg-timewarped.timer` каждые
+6 часов (`02:55`, `08:55`, `14:55`, `20:55 Europe/Warsaw`) читает по одному
+premium JSON HSReplay `/api/v1/battlegrounds/timewarped/` на каждый из 8 срезов:
+`mmr` ∈ `ALL`, `TOP_50_PERCENT`, `TOP_20_PERCENT`, `TOP_5_PERCENT` ×
+`period` ∈ `LAST_7_DAYS`, `CURRENT_BATTLEGROUNDS_PATCH`.
+
+Срез публикуется, если в ответе не меньше 100 карт, есть оба уровня, нет
+дублей, отброшено не больше 5% строк, у 90% строк есть среднее место и карт не
+стало меньше чем 60% прошлого снимка. Иначе остаётся прошлый снимок. Когда
+premium-запрос не удался, а premium-снимок среза моложе 72 часов, он остаётся;
+иначе срез читается из бесплатного `…/timewarped/free/` (только игры и выбор,
+`stats_level: "free"`, статус источника `partial`). Названия, тип, стоимость в
+хрономах, типы существ и золотая версия берутся из HearthstoneJSON при чтении.
+
+### `GET /v1/battlegrounds/timewarped`
+
+Параметры: `mmr` (по умолчанию `TOP_50_PERCENT`), `period` (`LAST_7_DAYS`),
+`timewarp` (`minor`|`major`), `card_type` (`minion`|`spell`), `sort`
+(`avg_placement` — по умолчанию, лучшие первыми; `tier` — S…F, внутри по
+среднему месту; `pick_rate`, `popularity`, `top1_rate`, `games` — по убыванию),
+`limit` (по умолчанию 300 — весь срез одним ответом; ≤ 500), `offset`.
+
+```json
+{
+  "data": [
+    {
+      "dbf_id": 126235, "card_id": "BG34_Giant_001",
+      "name": "Timewarped Busker", "name_ru": "Хрономальный музыкант",
+      "card_type": "minion", "timewarp": "minor", "tavern_tier": 3,
+      "chronum_cost": 1, "minion_types": ["PIRATE"],
+      "golden_dbf_id": 127346, "golden_card_id": "BG34_Giant_001_G",
+      "tier": "D", "avg_placement": 4.4295, "top1_rate": 14.26,
+      "pick_rate": 23.03, "popularity": 0.27, "games": 4137,
+      "times_offered": 17956, "times_chosen": 4137,
+      "placement_distribution": [14.26, 12.4, 11.63, 12.35, 12.35, 12.5, 13.22, 11.29],
+      "confidence_interval": 0.07
+    }
+  ],
+  "meta": {
+    "source_id": "hsreplay_battlegrounds_timewarped",
+    "fetched_at": "2026-12-05T18:00:00+00:00", "stale": false,
+    "count": 203, "limit": 300, "offset": 0,
+    "mmr": "TOP_50_PERCENT", "period": "LAST_7_DAYS",
+    "stats_level": "premium", "upstream_at": null
+  }
+}
+```
+
+`pick_rate` — доля показов, когда карту взяли (%), `popularity` — доля игр с
+картой (%), `placement_distribution` — доли финальных мест 1…8 (%),
+`confidence_interval` — полуширина интервала среднего места. При
+`stats_level: "free"` поля `tier`, `avg_placement`, `top1_rate`, `popularity`,
+`times_*`, `placement_distribution` и `confidence_interval` равны `null`.
+`meta.stale` — снимок среза старше 18 часов. `422`: неверный `mmr`, `period`,
+`timewarp`, `card_type`, `sort` или `limit`. `503`: срез ещё не собран.
+
+### `GET /v1/battlegrounds/timewarped/slices`
+
+Сохранённые срезы: `mmr`, `period`, `stats_level`, `fetched_at`, `count`,
+`stale`. Ручной запуск: `python -m app.cli refresh-bg-timewarped`
+(`--slice TOP_50_PERCENT:LAST_7_DAYS` — один срез для диагностики).
 
 ## HSReplay Battlegrounds Hero Details
 

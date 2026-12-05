@@ -136,6 +136,7 @@ class ParserControlScheduleTest(unittest.TestCase):
                         "app.cli refresh-hsreplay-archetypes",
                         "app.cli refresh-bg-hero-details",
                         "app.cli refresh-bg-minion-stats",
+                        "app.cli refresh-bg-timewarped",
                         "app.cli refresh-bg-minions-db",
                         "app.cli refresh-hsguru-mulligan",
                         "app.cli refresh-hsguru-brawl",

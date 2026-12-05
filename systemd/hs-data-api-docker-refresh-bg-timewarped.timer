@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh HSReplay Battlegrounds timewarped card statistics every 6 hours
+
+[Timer]
+OnCalendar=*-*-* 02/6:55:00 Europe/Warsaw
+AccuracySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -97,6 +97,8 @@ GraphQL pagination возвращает `items` и `pageInfo`. Максимал�
 | GET | `/v1/battlegrounds/minions/stats/slices` | — | Последний снимок и `stale` для каждого среза MMR/периода |
 | GET | `/v1/battlegrounds/minions/{minion}/stats` | `mmr`, `period`, `composition`, `snapshot_id` | Страница существа: по ходам, позиции, покупки копий, медианы |
 | GET | `/v1/battlegrounds/minions/{minion}/stats/history` | `mmr`, `period`, `limit` | История итогов существа по снимкам |
+| GET | `/v1/battlegrounds/timewarped` | `mmr`, `period`, `timewarp`, `card_type`, `sort`, `limit`, `offset` | Хрономальные карты HSReplay: тир, среднее место, распределение мест, топ-1, выбор |
+| GET | `/v1/battlegrounds/timewarped/slices` | — | Сохранённые срезы хрономальных карт, уровень данных и `stale` |
 | GET | `/v1/bg/heroes` | `mode`, `q`, `limit`, `offset` | Deprecated alias BG‑героев |
 | GET | `/v1/bg/minions` | `q`, `tavern_tier`, `limit`, `offset` | Deprecated alias BG‑существ |
 | GET | `/v1/arena/classes` | `source_id`, `limit`, `offset` | Статистика классов Arena |
