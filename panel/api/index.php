@@ -774,6 +774,12 @@ function constructed_card_to_api(
     $wikiFullArt = $card['local_wiki_full_art_url'] !== null && $card['local_wiki_full_art_url'] !== ''
         ? absolute_url($card['local_wiki_full_art_url'], $card['wiki_full_art_fetched_at'] ?? $card['updated_at'] ?? null)
         : ($card['wiki_full_art_url'] !== null && $card['wiki_full_art_url'] !== '' ? (string)$card['wiki_full_art_url'] : null);
+    // Attribute the upstream image even when the API serves a local mirror.
+    $upstreamArt = parse_url((string)($card['wiki_full_art_url'] ?? ''));
+    $artSource = strtolower($upstreamArt['scheme'] ?? '') === 'https'
+        && strtolower($upstreamArt['host'] ?? '') === 'art.hearthstonejson.com'
+        && str_starts_with($upstreamArt['path'] ?? '', '/v1/orig/')
+        ? 'hearthstonejson' : 'hearthstone.wiki.gg';
     $payload = [
         'card_id' => (string)$card['card_id'],
         'dbf' => $card['dbf'] !== null ? (int)$card['dbf'] : null,
@@ -814,7 +820,7 @@ function constructed_card_to_api(
             'card' => $card['local_image_url'] !== null && $card['local_image_url'] !== '' ? absolute_url($card['local_image_url'], $card['updated_at'] ?? null) : ($card['image_url'] !== null && $card['image_url'] !== '' ? (string)$card['image_url'] : null),
             'art' => $wikiFullArt,
             'art_metadata' => $wikiFullArt ? [
-                'source' => 'hearthstone.wiki.gg',
+                'source' => $artSource,
                 'file_title' => $card['wiki_full_art_title'] !== null && $card['wiki_full_art_title'] !== '' ? (string)$card['wiki_full_art_title'] : null,
                 'file_page_url' => $card['wiki_full_art_file_page_url'] !== null && $card['wiki_full_art_file_page_url'] !== '' ? (string)$card['wiki_full_art_file_page_url'] : null,
                 'width' => $card['wiki_full_art_width'] !== null ? (int)$card['wiki_full_art_width'] : null,
