@@ -2,6 +2,27 @@
 
 Список маршрутов, параметров и требований доступа. Для форматов ответов и примеров интеграции см. [справочник API](API.md) и [руководство по подключению](INTEGRATION_GUIDE.md).
 
+## Переводы архетипов
+
+Единый сервис перевода названий архетипов Hearthstone для HearthPulse,
+`archetype.manacost.app`, Deckview, `kolodahs.ru`, WordPress и Balance Radar.
+Подробный контракт: [ARCHETYPE_TRANSLATIONS.md](ARCHETYPE_TRANSLATIONS.md).
+
+| Метод | Path | Доступ | Назначение |
+| --- | --- | --- | --- |
+| GET | `/translate/archetype` | Public | Перевод по `?name=`/`?names=` или список справочника (`search`, `source`, `class_key`, `has_latin`, `only_duplicates`, `sort`, `include_map`, `ETag`) |
+| POST | `/translate/archetype/batch` | Public | Пакетный перевод до 1000 названий архетипов (`names`, `mode`, `disambiguate`) |
+| GET | `/translate/archetype/dictionary` | Public | Полный снимок справочника (`items`, `layered_map`, `table_map`, `stats`, `duplicates`) с сильным `ETag` |
+| GET | `/translate/archetype/coverage` | `admin` | Быстрая сверка таблицы с локальными датасетами HSGuru (матчапы, мета, каталоги Стандарта и Вольного) |
+| GET | `/translate/archetype/deck-code` | `admin` | Подбор кода колоды архетипа (`name`): кэш, локальные каталоги, `hs_parses.db`, HSGuru |
+| POST | `/translate/archetype/items` | `admin` | Создание ручного перевода архетипа |
+| PATCH | `/translate/archetype/items/{item_id}` | `admin` | Обновление перевода архетипа |
+| DELETE | `/translate/archetype/items/{item_id}` | `admin` | Удаление перевода архетипа (с возможностью отката) |
+| POST | `/translate/archetype/bulk-upsert` | `admin` | Атомарное пакетное добавление/обновление переводов (`dry_run`, `overwrite_manual`) |
+| POST | `/translate/archetype/bulk-replace` | `admin` | Массовая замена (строка или regex, `dry_run`-превью, фильтры, атомарный откат) |
+| GET | `/translate/archetype/history` | `admin` | История одиночных и массовых правок переводов |
+| POST | `/translate/archetype/undo/{batch_id}` | `admin` | Атомарный откат правки или массовой операции |
+
 ## Быстрый поиск и MCP
 
 | Метод | Path | Доступ | Назначение |
@@ -31,7 +52,7 @@ Authorization: Bearer khs_v1_<token-id>_<secret>
 | Public | Публичные каталоги, статистика, datasets и typed GraphQL queries |
 | Любой действующий токен | `GET /v1/auth/token` |
 | `database:read` | GraphQL `collections` и `records` |
-| `admin` | `/admin/*`, `/ops/*` и `/health/premium`, кроме управления токенами |
+| `admin` | `/admin/*`, `/ops/*`, `/health/premium` и административные маршруты `/translate/archetype/*`, кроме управления токенами |
 | `tokens:manage` | Выпуск, список и отзыв API‑токенов |
 | `X-Orchestrator-Key` | Только `/admin/orchestrator/*` |
 

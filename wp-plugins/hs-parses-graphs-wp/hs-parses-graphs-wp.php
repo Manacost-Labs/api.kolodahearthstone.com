@@ -73,7 +73,7 @@ function hs_parses_graphs_get_default_api_url() {
 }
 
 function hs_parses_graphs_get_default_archetypes_api_url() {
-	return 'https://api.blizzcore.ru';
+	return 'https://api.kolodahearthstone.com';
 }
 
 function hs_parses_graphs_sanitize_api_url( $url ) {
@@ -91,7 +91,7 @@ function hs_parses_graphs_sanitize_archetypes_api_url( $url ) {
 function hs_parses_graphs_is_allowed_translation_host( $url ) {
 	$host = wp_parse_url( $url, PHP_URL_HOST );
 
-	return in_array( $host, array( 'api.blizzcore.ru', '135.125.171.168' ), true );
+	return in_array( $host, array( 'api.kolodahearthstone.com', 'api.blizzcore.ru', '135.125.171.168' ), true );
 }
 
 function hs_parses_graphs_get_archetype_translations_url( $api_url ) {
@@ -534,13 +534,15 @@ function hs_parses_graphs_rest_archetype_translations( WP_REST_Request $request 
 		$base = hs_parses_graphs_get_default_archetypes_api_url();
 	}
 
-	$cache_key = 'hs_parses_arch_' . md5( $base );
+	$cache_key = 'hs_parses_arch_v2_' . md5( $base );
 	$cached    = get_transient( $cache_key );
 	if ( is_array( $cached ) ) {
 		return rest_ensure_response( $cached );
 	}
 
 	$endpoints = array(
+		$base . '/translate/archetype/dictionary',
+		$base . '/translate/archetype?limit=2000',
 		$base . '/archetypes?limit=500',
 		$base . '/public/archetypes',
 	);
@@ -555,7 +557,8 @@ function hs_parses_graphs_rest_archetype_translations( WP_REST_Request $request 
 			continue;
 		}
 
-		$items = array();
+		$items            = array();
+		$display_by_lower = array();
 		if ( isset( $data['items'] ) && is_array( $data['items'] ) ) {
 			$items = $data['items'];
 		} elseif ( isset( $data[0] ) ) {
@@ -573,7 +576,21 @@ function hs_parses_graphs_rest_archetype_translations( WP_REST_Request $request 
 			$ru = trim( wp_strip_all_tags( (string) $ru ) );
 
 			if ( '' !== $en && '' !== $ru ) {
-				$map[ $en ] = $ru;
+				$map[ $en ]                       = $ru;
+				$display_by_lower[ strtolower( $en ) ] = $en;
+			}
+		}
+
+		if ( isset( $data['layered_map'] ) && is_array( $data['layered_map'] ) ) {
+			foreach ( $data['layered_map'] as $raw_en => $raw_ru ) {
+				$en = trim( wp_strip_all_tags( (string) $raw_en ) );
+				$ru = trim( wp_strip_all_tags( (string) $raw_ru ) );
+				if ( '' === $en || '' === $ru ) {
+					continue;
+				}
+				$lower      = strtolower( $en );
+				$target_key = isset( $display_by_lower[ $lower ] ) ? $display_by_lower[ $lower ] : $en;
+				$map[ $target_key ] = $ru;
 			}
 		}
 

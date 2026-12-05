@@ -181,12 +181,26 @@ def transliterate(english: str) -> str:
 
 
 @lru_cache(maxsize=1)
-def site_labels() -> dict[str, str]:
+def _bundled_labels() -> dict[str, str]:
     try:
         return dict(json.loads(LABELS_PATH.read_text(encoding="utf-8"))["labels"])
     except (OSError, ValueError, KeyError) as exc:  # pragma: no cover - packaged file
         logger.warning("archetype labels unavailable: %s", type(exc).__name__)
         return {}
+
+
+def site_labels() -> dict[str, str]:
+    """Return Russian archetype labels: live ``/translate/archetype`` store over bundled fallback."""
+    bundled = _bundled_labels()
+    try:
+        from ..archetype_translations import get_dictionary_snapshot
+
+        snapshot = get_dictionary_snapshot()
+        if snapshot.items:
+            return {**bundled, **snapshot.layered_map}
+    except Exception as exc:  # noqa: BLE001 - fallback to packaged labels when store unavailable
+        logger.warning("live archetype translations unavailable: %s", type(exc).__name__)
+    return dict(bundled)
 
 
 def _key(name: str) -> str:
