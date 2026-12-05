@@ -384,3 +384,18 @@ def test_null_placement_candidate_passes_gate_without_fabricating_metrics() -> N
     assert report['critical_fields']['avg_placement']['filled'] == 75
     gate = validate_candidate_for_publish(source, {'structured': structured}, backend='hsreplay_trinkets_api')
     assert gate.ok, gate
+
+
+def test_aberration_variant_is_not_the_untyped_trinket() -> None:
+    from app.hsreplay_extract import parse_bg_trinkets_api_payload
+
+    ordinary = {**_raw_trinket(1001, "lesser"), "avg_final_placement": None}
+    aberration = {**_raw_trinket(1001, "lesser"), "extra_data": 126}
+    with (
+        patch("app.hsreplay_extract.cards_by_dbfid", return_value={1001: _card(1001)}),
+        patch("app.structured.cards_by_id", return_value={}),
+    ):
+        rows = parse_bg_trinkets_api_payload([ordinary, aberration], trinket_type="Lesser")
+    assert len({r["variant_key"] for r in rows}) == 2
+    assert rows[0]["avg_placement"] is None and rows[0]["tribe"] is None
+    assert rows[1]["tribe"] == "Aberration" and rows[1]["extra_data"] == 126

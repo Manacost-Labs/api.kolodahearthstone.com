@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from app.firestone_bg_sources import FIRESTONE_BG_SOURCE_IDS
+from app.firestone_bg_sources import FIRESTONE_BG_HERO_SOURCE_IDS, FIRESTONE_BG_SOURCE_IDS
 from app.hsreplay_card_periods import HSREPLAY_CARD_PERIOD_SOURCE_IDS
 from app.parser_control import ParserControlStore
 from app.parser_control_registry import SECTION_BY_ID, SOURCE_TO_SECTION
@@ -85,6 +85,10 @@ def test_schedule_inventory_adds_firestone_bg_after_authorized_opt_in(monkeypatc
     )
     scheduled_sources = set(_schedule(inventory, "refresh-api-daily")["sourceIds"])
     assert FIRESTONE_BG_SOURCE_IDS <= scheduled_sources
+    extra = _schedule(inventory, "refresh-firestone-bg-heroes")
+    assert set(extra["sourceIds"]) == FIRESTONE_BG_HERO_SOURCE_IDS
+    assert len(extra["sourceIds"]) == 40
+    assert extra["onCalendar"] == ["*-*-* 00,06,12:35:00 Europe/Warsaw"]
 
 
 def test_schedule_inventory_calculates_nominal_next_runs_in_utc() -> None:

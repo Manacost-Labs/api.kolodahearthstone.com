@@ -7,6 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Path, Query, Response
 
+from ..sources import SOURCE_BY_ID
 from .models import (
     ApiMeta,
     BgHeroCompositionsMeta,
@@ -24,6 +25,8 @@ from .models import (
     timestamp_is_stale,
 )
 
+HERO_DETAILS_SOURCE_ID = "hsreplay_battlegrounds_hero_details"
+MINION_CATALOG_MAX_AGE_HOURS = 30  # daily full SQLite rebuild plus delivery margin
 MINION_STATS_SOURCE_ID = "hsreplay_battlegrounds_minion_stats"
 MMR_QUERY = Query(
     "TOP_50_PERCENT",
@@ -69,18 +72,24 @@ def heroes(
     all_rows = list(payload.get("heroes") or [])
     rows = all_rows[offset : offset + limit]
     fetched_at = payload.get("fetched_at") or freshest_timestamp(rows, "fetched_at")
+    list_source_id = payload.get("list_source_id") or HERO_DETAILS_SOURCE_ID
+    details_fetched_at = payload.get("details_fetched_at")
+    details_max_age = SOURCE_BY_ID[HERO_DETAILS_SOURCE_ID].stale_hours or 24
+    list_source = SOURCE_BY_ID.get(list_source_id)
+    list_max_age = (list_source.stale_hours if list_source else None) or 24
     return HeroListEnvelope(
         data=[BgHeroRow.model_validate(row) for row in rows],
         meta=BgHeroListMeta(
-            source_id="hsreplay_battlegrounds_hero_details",
+            source_id=HERO_DETAILS_SOURCE_ID,
             fetched_at=fetched_at,
-            stale=timestamp_is_stale(fetched_at),
+            stale=timestamp_is_stale(fetched_at, max_age_hours=list_max_age),
             count=int(payload.get("count") or len(all_rows)),
             limit=limit,
             offset=offset,
             list_fetched_at=payload.get("list_fetched_at"),
-            details_fetched_at=payload.get("details_fetched_at"),
-            list_source_id=payload.get("list_source_id"),
+            details_fetched_at=details_fetched_at,
+            details_stale=timestamp_is_stale(details_fetched_at, max_age_hours=details_max_age),
+            list_source_id=list_source_id,
         ),
     )
 
@@ -174,7 +183,7 @@ def minions(
         meta=ApiMeta(
             source_id="hsreplay_battlegrounds_minions",
             fetched_at=fetched_at,
-            stale=timestamp_is_stale(fetched_at),
+            stale=timestamp_is_stale(fetched_at, max_age_hours=MINION_CATALOG_MAX_AGE_HOURS),
             count=int(payload.get("total") or 0),
             limit=limit,
             offset=offset,
@@ -198,11 +207,20 @@ canonical_router.add_api_route(
 )
 
 
-def _stats_meta(fetched_at: str | None, *, count: int, limit: int | None = None, offset: int | None = None) -> ApiMeta:
+def _stats_stale(fetched_at: str | None, upstream_at: str | None = None) -> bool:
+    return timestamp_is_stale(fetched_at, max_age_hours=48) or (
+        upstream_at is not None and timestamp_is_stale(upstream_at, max_age_hours=48)
+    )
+
+
+def _stats_meta(
+    fetched_at: str | None, *, count: int, limit: int | None = None,
+    offset: int | None = None, upstream_at: str | None = None,
+) -> ApiMeta:
     return ApiMeta(
         source_id=MINION_STATS_SOURCE_ID,
         fetched_at=fetched_at,
-        stale=timestamp_is_stale(fetched_at, max_age_hours=48),
+        stale=_stats_stale(fetched_at, upstream_at),
         count=count,
         limit=limit,
         offset=offset,
@@ -265,7 +283,10 @@ async def minion_stats_list(
     snapshot = payload["snapshot"] or {}
     return Envelope(
         data=data,
-        meta=_stats_meta(snapshot.get("fetched_at"), count=payload["total"], limit=limit, offset=offset),
+        meta=_stats_meta(
+            snapshot.get("fetched_at"), count=payload["total"], limit=limit, offset=offset,
+            upstream_at=snapshot.get("list_as_of"),
+        ),
     )
 
 
@@ -278,10 +299,15 @@ async def minion_stats_slices() -> Envelope[list[BgMinionStatsSlice]]:
     from ..hsreplay_bg_minion_stats import available_slices
 
     rows = await asyncio.to_thread(available_slices)
-    return Envelope(
-        data=[BgMinionStatsSlice.model_validate(row) for row in rows],
-        meta=_stats_meta(freshest_timestamp(rows, "fetched_at"), count=len(rows)),
-    )
+    data = [
+        BgMinionStatsSlice.model_validate(
+            {**row, "stale": _stats_stale(row.get("fetched_at"), row.get("list_as_of"))}
+        )
+        for row in rows
+    ]
+    meta = _stats_meta(freshest_timestamp(rows, "fetched_at"), count=len(rows))
+    meta.stale = not data or any(row.stale for row in data)
+    return Envelope(data=data, meta=meta)
 
 
 @canonical_router.get(
@@ -324,7 +350,10 @@ async def minion_stats_detail(
         raise HTTPException(status_code=404, detail="No statistics stored for this minion and slice")
     return Envelope(
         data=BgMinionStatsDetail.model_validate(payload),
-        meta=_stats_meta(payload["slice"]["fetched_at"], count=1),
+        meta=_stats_meta(
+            payload["slice"]["fetched_at"], count=1,
+            upstream_at=payload["slice"].get("list_as_of"),
+        ),
     )
 
 

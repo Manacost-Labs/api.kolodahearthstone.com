@@ -94,7 +94,7 @@ GraphQL pagination возвращает `items` и `pageInfo`. Максимал�
 | GET | `/v1/battlegrounds/heroes/compositions` | `mmr` | Композиции всех BG‑героев одним ответом: игры, среднее место, распределение мест, трайбы |
 | GET | `/v1/battlegrounds/minions` | `q`, `tavern_tier`, `limit`, `offset` | BG‑существа |
 | GET | `/v1/battlegrounds/minions/stats` | `mmr`, `period`, `tavern_tier`, `sort`, `limit`, `offset` | Полная статистика всех BG‑существ: итоги обычной и золотой версии |
-| GET | `/v1/battlegrounds/minions/stats/slices` | — | Сохранённые срезы MMR/периода и их последний снимок |
+| GET | `/v1/battlegrounds/minions/stats/slices` | — | Последний снимок и `stale` для каждого среза MMR/периода |
 | GET | `/v1/battlegrounds/minions/{minion}/stats` | `mmr`, `period`, `composition`, `snapshot_id` | Страница существа: по ходам, позиции, покупки копий, медианы |
 | GET | `/v1/battlegrounds/minions/{minion}/stats/history` | `mmr`, `period`, `limit` | История итогов существа по снимкам |
 | GET | `/v1/bg/heroes` | `mode`, `q`, `limit`, `offset` | Deprecated alias BG‑героев |
@@ -295,7 +295,9 @@ health и stale-monitor также не считают такой источни
 `hub.game_stat_latest` содержит нормализованные строки в доменах
 `bg_heroes`, `bg_cards`, `bg_compositions`, `bg_trinkets`, `bg_quests` и `bg_mmr`.
 Вложенные показатели остаются в `metrics`, а время обновления Firestone
-сохраняется в метаданных снимка, если провайдер его передал.
+сохраняется в `meta.updated_at`, если провайдер его передал. Это не время
+скачивания `meta.fetched_at`. Помимо общего ежедневного сбора, 40 срезов
+героев Solo/Duos обновляются в 00:35, 06:35 и 12:35 по Варшаве.
 
 Оператор включает новые источники через `HS_FIRESTONE_BG_AUTHORIZED=true`
 после получения разрешения Zero to Heroes на сбор и публикацию этих данных.
@@ -306,11 +308,16 @@ health и stale-monitor также не считают такой источни
 
 ### Библиотека матчей Полей сражений
 
+`complete` означает наличие реплея и послематчевых данных. В деталях
+`board_history_coverage` отдельно показывает сохранённые и пропущенные ходы.
+Пропущенный ход не означает пустую доску. Если длительность в ходах или сама
+история неизвестна, признак полноты истории равен `null`.
+
 | Метод | Path | Назначение |
 | --- | --- | --- |
 | GET | `/v1/battlegrounds/matches` | Список партий с фильтрами `hero`, `build`, `complete`, `day`, `patch`, `tribe`, `archetype`, `limit`, `offset` |
 | GET | `/v1/battlegrounds/matches/groups` | Количество партий по дню, патчу, сборке и преобладающему типу существ |
-| GET | `/v1/battlegrounds/matches/{review_id}` | Карточка партии, состав, послематчевая статистика и доступные ссылки |
+| GET | `/v1/battlegrounds/matches/{review_id}` | Карточка партии, финальная доска, реплей и покрытие ходов `board_history_coverage` |
 | GET | `/v1/battlegrounds/matches/{review_id}/replay` | Скачивание оригинального ZIP с `replay.xml` |
 
 Firestone публикует отобранные игры в каталоге Perfect Games. Для каждого

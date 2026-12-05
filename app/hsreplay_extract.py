@@ -29,6 +29,7 @@ TRINKET_EXTRA_DATA_TRIBES = {
     24: "Dragon",
     43: "Quilboar",
     92: "Naga",
+    126: "Aberration",
 }
 
 ARENA_CLASS_MARKERS = {

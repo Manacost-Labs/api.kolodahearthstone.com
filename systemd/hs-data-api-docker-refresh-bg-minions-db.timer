@@ -1,8 +1,8 @@
 [Unit]
-Description=Refresh HSReplay Battlegrounds minion SQLite database twice per week
+Description=Refresh HSReplay Battlegrounds minion SQLite database daily
 
 [Timer]
-OnCalendar=Mon,Thu *-*-* 03:45:00 Europe/Warsaw
+OnCalendar=*-*-* 03:45:00 Europe/Warsaw
 AccuracySec=10min
 Persistent=true
 

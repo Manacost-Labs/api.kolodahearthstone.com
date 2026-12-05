@@ -476,3 +476,37 @@ def test_degraded_and_invalid_requests(client, monkeypatch) -> None:
     snapshot_id = good.json()["data"]["slice"]["snapshot_id"]
     assert client.get(f"/v1/battlegrounds/minions/104551/stats?snapshot_id={snapshot_id}").status_code == 200
     assert client.get("/v1/battlegrounds/minions/104551/stats?snapshot_id=999").status_code == 404
+
+
+def test_weekly_minions_with_only_golden_rounds_do_not_lower_normal_fill(isolated) -> None:
+    payloads = _payloads()
+    rows = payloads["minion_list"]["series"]["data"]
+    for row in rows[-40:]:
+        assert row["premium_aggregates"]
+        row["normal_aggregates"] = []
+    result = _refresh(payloads)
+    assert result["slices"][0]["state"] == "stored"
+
+    for row in rows:
+        row["normal_aggregates"] = []
+    rejected = _refresh(payloads)
+    assert rejected["slices"][0]["state"] == "quality_rejected"
+
+
+def test_minion_stats_slice_freshness_is_not_inferred_from_the_newest_slice(client, monkeypatch) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC)
+    fresh = now.isoformat()
+    old = (now - timedelta(hours=60)).isoformat()
+    row = {
+        "mmr_percentile": "TOP_50_PERCENT", "snapshot_id": 1, "minions_total": 150,
+        "has_positions": False, "fetched_at": fresh,
+    }
+    monkeypatch.setattr(stats, "available_slices", lambda: [
+        {**row, "time_range": "LAST_7_DAYS", "list_as_of": old},
+        {**row, "time_range": "CURRENT_BATTLEGROUNDS_PATCH", "list_as_of": fresh},
+    ])
+    result = client.get("/v1/battlegrounds/minions/stats/slices").json()
+    assert [r["stale"] for r in result["data"]] == [True, False]
+    assert result["meta"]["stale"] is True
