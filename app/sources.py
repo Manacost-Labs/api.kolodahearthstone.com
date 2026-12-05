@@ -690,6 +690,24 @@ SOURCES: tuple[Source, ...] = (
         kind="pipeline",
     ),
     Source(
+        id="hsreplay_streamer_decks",
+        url="https://hsreplay.net/decks/streamers/",
+        site="hsreplay",
+        category="streamer_decks",
+        description=(
+            "HSReplay Streamer Decks: decks Twitch streamers played on stream with "
+            "deckstring, archetype, wins/games, peak/latest/floor Legend rank and VOD. "
+            "One /api/v1/streamer-decks/ JSON read per format (Standard, Wild, Tavern "
+            "Brawl) through the local FlareSolverr (no proxy, no Scrape.do); Standard and Wild keep ranked decks that peaked in Legend top 1000, "
+            "Brawl keeps every deck, all limited to the last 72 h. A format whose read "
+            "fails keeps its rows from the last good snapshot. Refreshed by "
+            "hs-data-api-docker-refresh-hsreplay-streamer-decks.timer every 15 min; "
+            "stale_hours = cadence + slack."
+        ),
+        stale_hours=3,
+        kind="pipeline",
+    ),
+    Source(
         id="hsreplay_battlegrounds_compositions_screenshot",
         url="https://hsreplay.net/battlegrounds/compositions/",
         site="hsreplay",

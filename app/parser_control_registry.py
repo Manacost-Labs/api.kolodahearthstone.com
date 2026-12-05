@@ -95,6 +95,7 @@ SECTIONS: tuple[ParserSection, ...] = (
         source_ids=(
             "hsguru_streamer_decks_legend_1000",
             "hsguru_streamers",
+            "hsreplay_streamer_decks",
             "hsguru_fun_decks",
             "hsreplay_decks_trending",
             "hearthstone_decks",
@@ -267,6 +268,9 @@ SOURCE_LABELS_RU: dict[str, str] = {
     "hsreplay_mulligan": "HSReplay · муллиган колод (v2) по рангам, монетке и классу соперника",
     "hsreplay_card_choices": "HSReplay · что берут из Раскопки и Адаптации (по картам и рангам)",
     "hsreplay_assemble": "HSReplay · механика «Собирает»: базы, доноры и выбор половин",
+    "hsreplay_streamer_decks": (
+        "HSReplay · колоды стримеров: Стандарт и Вольный топ-1000 Легенды, Потасовка"
+    ),
     "hsreplay_battlegrounds_comps": "HSReplay · составы Полей Сражений",
     "hsreplay_battlegrounds_heroes": "HSReplay · герои Полей Сражений",
     "hsreplay_battlegrounds_minions": "HSReplay · существа Полей Сражений",

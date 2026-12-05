@@ -252,6 +252,14 @@ Production refresh schedule:
   `docker compose -f /srv/hs-data-api/docker-compose.yml run --rm api python -m app.cli refresh-hsreplay-assemble --max-requests 2`;
   stop with `systemctl disable --now hs-data-api-docker-refresh-hsreplay-assemble.timer`.
   Details: `docs/HSREPLAY_ASSEMBLE.md`.
+- `hs-data-api-docker-refresh-hsreplay-streamer-decks.timer`: HSReplay streamer
+  decks every 15 minutes (`:07`, `:22`, `:37`, `:52 Europe/Warsaw`); one
+  `/api/v1/streamer-decks/` JSON read per format (Standard, Wild, Tavern Brawl)
+  through the local FlareSolverr only (no proxy, no Scrape.do credits), publishing `/datasets/hsreplay_streamer_decks`
+  (Legend top 1000 ranked decks and every Brawl deck of the last 72 h) for the
+  Deckview site feed. First run after deploy:
+  `docker compose -f /srv/hs-data-api/docker-compose.yml run --rm api python -m app.cli refresh-hsreplay-streamer-decks`;
+  stop with `systemctl disable --now hs-data-api-docker-refresh-hsreplay-streamer-decks.timer`.
 - `hs-data-api-docker-rebuild-hsreplay-index.timer`: daily derived-index rebuild at
   `19:15 Europe/Warsaw` from current cached datasets, without spending Firecrawl
   credits or waiting for the weekly URL map.

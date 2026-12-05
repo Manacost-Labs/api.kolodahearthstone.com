@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Новый pipeline-источник `hsreplay_streamer_decks`: колоды стримеров HSReplay
+  (`/decks/streamers/`). Каждые 15 минут
+  (`hs-data-api-docker-refresh-hsreplay-streamer-decks.timer`,
+  `refresh-hsreplay-streamer-decks`) читается `/api/v1/streamer-decks/` для
+  Стандарта, Вольного и Потасовки — один JSON-запрос на формат через локальный
+  FlareSolverr (без прокси и без платного Scrape.do). В датасет попадают колоды, сыгранные за последние 72 часа:
+  рейтинговые колоды Стандарта и Вольного с пиком в топ-1000 Легенды и все
+  колоды Потасовки, с кодом, архетипом, стримером, играми и победами, рангами
+  Легенды, VOD и ссылкой на колоду HSReplay. Если формат не прочитался, его строки
+  берутся из последнего удачного снимка. Датасет `/datasets/hsreplay_streamer_decks`
+  читает Deckview для ленты hs-manacost.ru.
 - Хрономальные карты Полей сражений (HSReplay Timewarp): новый pipeline
   `hsreplay_battlegrounds_timewarped` и `GET /v1/battlegrounds/timewarped`
   (`mmr`, `period`, `timewarp`, `card_type`, `sort`, весь срез одним ответом) и

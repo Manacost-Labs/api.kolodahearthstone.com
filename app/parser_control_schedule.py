@@ -235,6 +235,17 @@ _SCHEDULES: tuple[_ScheduleSpec, ...] = (
         ),
     ),
     _ScheduleSpec(
+        id="refresh-hsreplay-streamer-decks",
+        label="Каждые 15 минут — колоды стримеров HSReplay",
+        systemd_unit="hs-data-api-docker-refresh-hsreplay-streamer-decks.timer",
+        on_calendar=("*-*-* *:07/15:00 Europe/Warsaw",),
+        source_ids=frozenset({"hsreplay_streamer_decks"}),
+        recurrence="daily",
+        local_times=_times(
+            *((hour, minute) for hour in range(24) for minute in range(7, 60, 15))
+        ),
+    ),
+    _ScheduleSpec(
         id="refresh-hsreplay-card-choices",
         label="Ежедневно в 04:35 — что берут из Раскопки (HSReplay)",
         systemd_unit="hs-data-api-docker-refresh-hsreplay-card-choices.timer",
