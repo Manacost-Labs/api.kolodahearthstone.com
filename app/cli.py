@@ -854,6 +854,25 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     api_token_commands.add_parser("list", help="List token metadata without secrets.")
     token_revoke = api_token_commands.add_parser("revoke", help="Revoke a token by id.")
     token_revoke.add_argument("token_id")
+    arch_tr = sub.add_parser(
+        "archetype-translations",
+        help="Manage unified archetype translations store.",
+    )
+    arch_tr_commands = arch_tr.add_subparsers(dest="arch_tr_command", required=True)
+    arch_tr_import = arch_tr_commands.add_parser(
+        "import-sqlite",
+        help="Import archetype_translations and archetype_deck_codes from HearthPulse SQLite.",
+    )
+    arch_tr_import.add_argument("source_sqlite", help="Path to HearthPulse users.sqlite.")
+    arch_tr_import.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Overwrite existing entries when importing.",
+    )
+    arch_tr_commands.add_parser(
+        "stats",
+        help="Print counts and current revision of archetype translations.",
+    )
     return parser.parse_args(argv)
 
 
@@ -964,6 +983,42 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return int(ExitCode.ERROR)
+    if args.command == "archetype-translations":
+        from pathlib import Path as _Path
+
+        from .archetype_translations import (
+            get_dictionary_snapshot,
+            import_from_hearthpulse_sqlite,
+        )
+
+        if args.arch_tr_command == "import-sqlite":
+            try:
+                result = import_from_hearthpulse_sqlite(
+                    _Path(args.source_sqlite),
+                    overwrite_existing=bool(args.overwrite),
+                )
+            except FileNotFoundError as exc:
+                print(str(exc), file=sys.stderr)
+                return int(ExitCode.ERROR)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return int(ExitCode.OK)
+        if args.arch_tr_command == "stats":
+            snapshot = get_dictionary_snapshot()
+            print(
+                json.dumps(
+                    {
+                        "revision": snapshot.revision,
+                        "updated_at": snapshot.updated_at,
+                        "stats": snapshot.stats,
+                        "duplicates": len(snapshot.duplicates),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            return int(ExitCode.OK)
+        return 2
+
     if args.command == "api-token":
         from .api_tokens import ApiTokenError, get_api_token_store
 

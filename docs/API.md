@@ -37,6 +37,9 @@ Authorization: Bearer khs_v1_<token-id>_<secret>
 
 | Method | Path | Назначение |
 | --- | --- | --- |
+| `GET` | `/translate/archetype` | Единый перевод названий архетипов (`?name=`/`?names=`) и публичный справочник (`ETag`). Контракт: [ARCHETYPE_TRANSLATIONS.md](ARCHETYPE_TRANSLATIONS.md). |
+| `POST` | `/translate/archetype/batch` | Пакетный перевод до 1000 названий архетипов. |
+| `GET` | `/translate/archetype/dictionary` | Полный снимок словаря архетипов (`items`, `layered_map`, `stats`, `duplicates`, `ETag`). |
 | `GET` | `/health` | Лёгкий liveness API. Не раскрывает список источников, пути и premium auth детали. |
 | `GET` | `/sources` | Список источников с URL, категорией, статусом и наличием dataset. |
 | `GET` | `/sources/{source_id}` | Метаданные одного источника. |

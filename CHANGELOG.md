@@ -16,6 +16,18 @@
   ответ оставляет прошлый снимок; одинаковые ответы разных MMR одного периода
   (истёкшая premium-сессия) не публикуются. `/v1/battlegrounds/heroes` и
   `/api/bg/heroes` не меняются. Только добавления.
+- Единый сервис переводов архетипов `/translate/archetype`
+  ([docs/ARCHETYPE_TRANSLATIONS.md](docs/ARCHETYPE_TRANSLATIONS.md)):
+  выделенная WAL-база `data/archetype-translations.sqlite3`, публичные
+  `GET /translate/archetype` (перевод по `name`/`names` или справочник),
+  `POST /translate/archetype/batch` и `GET /translate/archetype/dictionary`
+  (с сильным `ETag` по ревизии), а также админские маршруты (`admin` scope)
+  для быстрой локальной сверки покрытия `/coverage`, подбора колоды
+  `/deck-code`, CRUD `/items`, массового импорта `/bulk-upsert`, массовой
+  замены с предпросмотром `/bulk-replace`, журнала `/history` и атомарного
+  отката `/undo/{batch_id}`. Balance Radar и плагин `hs-parses-graphs-wp`
+  переведены на этот источник; добавлена CLI-миграция
+  `python -m app.cli archetype-translations import-sqlite`.
 - `GET /v1/battlegrounds/timewarped`: у строк новые поля `mechanics`
   (объединение `mechanics` и `referencedTags` HearthstoneJSON enUS,
   отсортировано, без повторов, `[]` для неизвестной карты) и `text_ru` (текст
