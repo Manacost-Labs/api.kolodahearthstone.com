@@ -1109,25 +1109,44 @@ same slice, including turn history for cards and tribe splits for heroes.
 Both routes use already published snapshots and never fetch Firestone live.
 Existing HSReplay routes and `/datasets/{source_id}` are unchanged.
 
-| Feed | Item ID | Available filters |
-| --- | --- | --- |
-| `heroes` | Firestone hero card ID | `mode`, `period`, `mmr` |
-| `cards`, `timewarped-cards` | Card ID | `period`, `mmr`, `turn` |
-| `timewarped-catalog` | Card ID | None |
-| `compositions` | Firestone archetype ID | `period`, `mmr` |
-| `trinkets` | Trinket card ID | `period`, `mmr` |
-| `quests`, `rewards` | Quest or reward card ID | `period`, `mmr` |
-| `mmr` | Percentile as a string | `mode`, `period` |
-| `leaderboards` | Region (`AP`, `CN`, `EU`, `US`) | `mode`; item route also supports `entry_limit` and `entry_offset` |
-| `anomalies` | Anomaly card ID | None |
-| `perfect-games` | Public `reviewId` | None |
-| `composition-strategies`, `hero-strategies`, `hero-curves`, `trinket-strategies` | Composition ID, hero card ID, curve ID, or trinket card ID | None |
+Each row below is a list endpoint. To fetch one item, append the URL-encoded
+`data[].id` to that list path and keep the same slice filters. For example, take
+an ID from the `compositions?mmr=10` response and request
+`/v1/battlegrounds/firestone/compositions/{item_id}?mmr=10`.
 
-Defaults are Solo and `last-patch` where applicable. Percentiles are
-`1`, `10`, `25`, `50`, and `100`. The hero, card, and quest feeds
+| GET path | Item ID | Slice filters | Production example |
+| --- | --- | --- | --- |
+| `/v1/battlegrounds/firestone/heroes` | Hero card ID | `mode`, `period`, `mmr` | [Solo](https://api.kolodahearthstone.com/v1/battlegrounds/firestone/heroes?mode=solo&limit=1), [Duos](https://api.kolodahearthstone.com/v1/battlegrounds/firestone/heroes?mode=duos&mmr=10&limit=1) |
+| `/v1/battlegrounds/firestone/cards` | Card ID | `period`, `mmr`, `turn` | [Cards on turn 8](https://api.kolodahearthstone.com/v1/battlegrounds/firestone/cards?mmr=25&turn=8&limit=1) |
+| `/v1/battlegrounds/firestone/timewarped-cards` | Card ID | `period`, `mmr`, `turn` | [Timewarped on turn 6](https://api.kolodahearthstone.com/v1/battlegrounds/firestone/timewarped-cards?mmr=25&turn=6&limit=1) |
+| `/v1/battlegrounds/firestone/timewarped-catalog` | Card ID | None | [Timewarped catalogue](https://api.kolodahearthstone.com/v1/battlegrounds/firestone/timewarped-catalog?limit=1) |
+| `/v1/battlegrounds/firestone/compositions` | Firestone archetype ID | `period`, `mmr` | [Compositions at top 10% MMR](https://api.kolodahearthstone.com/v1/battlegrounds/firestone/compositions?mmr=10&limit=1) |
+| `/v1/battlegrounds/firestone/trinkets` | Trinket card ID | `period`, `mmr` | [Trinket stats](https://api.kolodahearthstone.com/v1/battlegrounds/firestone/trinkets?limit=1) |
+| `/v1/battlegrounds/firestone/quests` | Quest card ID | `period`, `mmr` | [Quests](https://api.kolodahearthstone.com/v1/battlegrounds/firestone/quests?limit=1) |
+| `/v1/battlegrounds/firestone/rewards` | Reward card ID | `period`, `mmr` | [Quest rewards](https://api.kolodahearthstone.com/v1/battlegrounds/firestone/rewards?limit=1) |
+| `/v1/battlegrounds/firestone/mmr` | Percentile as a string | `mode`, `period` | [Solo cutoffs](https://api.kolodahearthstone.com/v1/battlegrounds/firestone/mmr?mode=solo), [Duos cutoffs](https://api.kolodahearthstone.com/v1/battlegrounds/firestone/mmr?mode=duos) |
+| `/v1/battlegrounds/firestone/leaderboards` | Region (`AP`, `CN`, `EU`, `US`) | `mode` | [Duos regions](https://api.kolodahearthstone.com/v1/battlegrounds/firestone/leaderboards?mode=duos), [Top 5 in EU Solo](https://api.kolodahearthstone.com/v1/battlegrounds/firestone/leaderboards/EU?mode=solo&entry_limit=5) |
+| `/v1/battlegrounds/firestone/anomalies` | Anomaly card ID | None | [Anomalies](https://api.kolodahearthstone.com/v1/battlegrounds/firestone/anomalies?limit=1) |
+| `/v1/battlegrounds/firestone/perfect-games` | Public `reviewId` | None | [Perfect Games catalogue](https://api.kolodahearthstone.com/v1/battlegrounds/firestone/perfect-games?limit=1) |
+| `/v1/battlegrounds/firestone/composition-strategies` | Composition ID | None | [Composition strategies](https://api.kolodahearthstone.com/v1/battlegrounds/firestone/composition-strategies?limit=1) |
+| `/v1/battlegrounds/firestone/hero-strategies` | Hero card ID | None | [Hero strategies](https://api.kolodahearthstone.com/v1/battlegrounds/firestone/hero-strategies?limit=1) |
+| `/v1/battlegrounds/firestone/hero-curves` | Curve ID | None | [Tavern curves](https://api.kolodahearthstone.com/v1/battlegrounds/firestone/hero-curves?limit=1) |
+| `/v1/battlegrounds/firestone/trinket-strategies` | Trinket card ID | None | [Trinket strategies](https://api.kolodahearthstone.com/v1/battlegrounds/firestone/trinket-strategies?limit=1) |
+
+Defaults are `mode=solo` and `period=last-patch` where applicable.
+`mode=duos` is available only for heroes, MMR cutoffs, and leaderboards.
+Supported periods are `last-patch`, `past-three`, `past-seven`, and `all-time`.
+`mmr` accepts `1`, `10`, `25`, `50`, or `100` (all ratings).
+The hero, card, and quest feeds
 default to the `100` slice. Composition and trinket MMR filters select the
 matching breakdown in the same snapshot. Missing buckets do not fall back
-to all ratings. List pagination uses `limit` (1–200) and `offset`.
+to all ratings. Use `turn` for one exact turn, or omit it and open a card
+detail to get its full turn history.
+
+Lists use `limit` (1–200, default 50) and `offset` (0–20,000, default 0).
+`meta.count` is the number of matching rows before pagination. Leaderboard
+details use `entry_limit` (1–200, default 100) and `entry_offset`
+(0–20,000, default 0) to page through entries in a single region.
 
 Rows have an `id`, optional `sample_size` and `average_placement`, and
 feed-specific `metrics` with snake_case keys. Meta carries the source ID,
@@ -1153,8 +1172,13 @@ the `BACON_TIMEWARPED` marker. The Timewarped statistics view intersects that
 catalogue with the chosen card-statistics slice. The catalogue itself is not
 proof that a card was played or is active on the selected patch.
 Examples in the match archive are selected games, not observations used to
-compute the aggregation. Individual match, post-match data, and replay ZIP
-remain under `/v1/battlegrounds/matches/{review_id}`.
+compute the aggregation. Use the composition ID as `archetype` to find examples.
+
+| GET path | What it returns |
+| --- | --- |
+| `/v1/battlegrounds/matches?archetype={comp_id}` | Public archive matches for an exact Firestone composition. Add `patch` to pin the patch or `complete=true` to require both match stats and a replay. |
+| `/v1/battlegrounds/matches/{review_id}` | One archived match with the final board and available post-match data. |
+| `/v1/battlegrounds/matches/{review_id}/replay` | The archived ZIP containing `replay.xml`. |
 
 ## HSReplay Battlegrounds Minion Database
 
