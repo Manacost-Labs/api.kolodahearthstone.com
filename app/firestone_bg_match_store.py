@@ -190,6 +190,19 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
+def queue_catalogue_matches(records: list[dict[str, Any]], *, now: int) -> int:
+    if not records:
+        return 0
+    with connect(write=True) as conn:
+        return conn.executemany("""
+            INSERT INTO bg_matches (review_id, replay_key, hero_card_id, build, played_at_ms,
+                duration_seconds, turns, rating, catalogue, next_attempt_at, updated_at)
+            VALUES (:review_id, :replay_key, :hero_card_id, :build, :played_at_ms,
+                :duration_seconds, :turns, :rating, :catalogue, 0, :now)
+            ON CONFLICT(review_id) DO NOTHING
+        """, ({**row, "now": now, "catalogue": _json(row["catalogue"])} for row in records)).rowcount
+
+
 def history_file_seen(digest: str) -> bool:
     if not library_path().exists():
         return False
@@ -200,14 +213,15 @@ def history_file_seen(digest: str) -> bool:
         return bool(exists and conn.execute("SELECT 1 FROM bg_history_files WHERE digest=?", (digest,)).fetchone())
 
 
-def history_pending(*, now: int, limit: int) -> list[dict[str, Any]]:
+def pending_matches(*, now: int, limit: int, history_only: bool) -> list[dict[str, Any]]:
     if not library_path().exists():
         return []
+    visibility = f"NOT ({_PUBLIC})" if history_only else _PUBLIC
     with connect() as conn:
         rows = conn.execute(f"""
             SELECT review_id, replay_key, hero_card_id, build, played_at_ms,
                    duration_seconds, turns, rating, catalogue
-            FROM bg_matches m WHERE NOT ({_PUBLIC}) AND (m.post_match IS NULL OR m.replay_sha256 IS NULL)
+            FROM bg_matches m WHERE {visibility} AND (m.post_match IS NULL OR m.replay_sha256 IS NULL)
               AND next_attempt_at <= ?
             ORDER BY next_attempt_at, played_at_ms DESC, review_id LIMIT ?
         """, (now, limit))
