@@ -10,6 +10,10 @@ from .completeness import (
     COMPLETENESS_SCHEMA_VERSION,
     HSREPLAY_ARENA_ACCEPTED_PARAM_SETS,
 )
+from .firestone_bg_sources import (
+    STRUCTURED_TYPE as FIRESTONE_BG_TYPE,
+    snapshot_rows as firestone_bg_snapshot_rows,
+)
 from .source_contracts import uses_completeness_schema
 
 
@@ -885,7 +889,15 @@ def _validate_firestone_standard(data: dict[str, Any]) -> None:
             )
 
 
+def _validate_firestone_bg_snapshot(data: dict[str, Any]) -> None:
+    try:
+        firestone_bg_snapshot_rows(data)
+    except ValueError as exc:
+        raise StructuredSchemaError(str(exc)) from exc
+
+
 _VALIDATORS = {
+    FIRESTONE_BG_TYPE: _validate_firestone_bg_snapshot,
     "arena_class_pages": _validate_arena_class_pages,
     "arena_card_tiers": _validate_arena_card_tiers,
     "arena_legendary_groups": _validate_arena_legendary_groups,

@@ -119,7 +119,15 @@ def write_json(path: Path, payload: dict[str, Any]) -> None:
     _assert_not_test_prod_write(path)
     _backup_existing_json(path)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    from .firestone_bg_sources import STRUCTURED_TYPE
+
+    data = payload.get("data")
+    structured = data.get("structured") if isinstance(data, dict) else None
+    if isinstance(structured, dict) and structured.get("type") == STRUCTURED_TYPE:
+        with tmp.open("w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
+    else:
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     _match_parent_permissions(tmp)
     written = tmp.stat()
     tmp.replace(path)

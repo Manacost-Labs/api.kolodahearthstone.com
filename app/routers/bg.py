@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import date
 from typing import Any
+from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Path, Query, Response
+from fastapi import APIRouter, Header, HTTPException, Path, Query, Response
 
 from .models import (
     ApiMeta,
@@ -349,3 +351,78 @@ async def minion_stats_history(
         data=BgMinionStatsHistory.model_validate(payload),
         meta=_stats_meta(points[-1]["fetched_at"] if points else None, count=len(points), limit=limit),
     )
+
+
+def _require_match_library() -> None:
+    from ..config import source_operationally_enabled
+
+    if not source_operationally_enabled("firestone_bg_perfect_games"):
+        raise HTTPException(status_code=404, detail="Match library is unavailable")
+
+
+@canonical_router.get("/matches", summary="Search public Battlegrounds match archives")
+def battlegrounds_matches(
+    hero: str | None = Query(None, pattern=r"^[A-Za-z0-9_]{1,80}$"),
+    build: int | None = Query(None, ge=0),
+    complete: bool | None = Query(None),
+    day: date | None = Query(None),
+    patch: str | None = Query(None, min_length=1, max_length=30),
+    tribe: str | None = Query(None, pattern=r"^[A-Za-z_]{1,30}$"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0, le=20_000),
+) -> dict[str, Any]:
+    from ..firestone_bg_match_store import list_matches
+
+    _require_match_library()
+    data, total = list_matches(
+        hero=hero, build=build, complete=complete, limit=limit, offset=offset,
+        day=day.isoformat() if day else None, patch=patch, tribe=tribe.upper() if tribe else None,
+    )
+    return {
+        "data": data,
+        "meta": {"source_id": "firestone_bg_perfect_games", "count": total, "limit": limit, "offset": offset},
+    }
+
+
+@canonical_router.get("/matches/groups", summary="Count Battlegrounds matches by day, patch and final minion type")
+def battlegrounds_match_groups(
+    day: date | None = Query(None),
+    patch: str | None = Query(None, min_length=1, max_length=30),
+    tribe: str | None = Query(None, pattern=r"^[A-Za-z_]{1,30}$"),
+) -> dict[str, Any]:
+    from ..firestone_bg_match_store import group_matches
+
+    _require_match_library()
+    data = group_matches(day=day.isoformat() if day else None, patch=patch, tribe=tribe.upper() if tribe else None)
+    return {"data": data, "meta": {"count": len(data), "timezone": "Europe/Warsaw"}}
+
+
+@canonical_router.get("/matches/{review_id}", summary="Get a recorded Battlegrounds match")
+def battlegrounds_match(review_id: UUID) -> dict[str, Any]:
+    from ..firestone_bg_match_store import get_match
+
+    _require_match_library()
+    data = get_match(str(review_id))
+    if data is None:
+        raise HTTPException(status_code=404, detail="Match is not in the library")
+    if data["has_replay"]:
+        data["replay_url"] = f"/v1/battlegrounds/matches/{review_id}/replay"
+    return {"data": data}
+
+
+@canonical_router.get("/matches/{review_id}/replay", summary="Download the archived HSReplay ZIP")
+def battlegrounds_match_replay(
+    review_id: UUID, if_none_match: str | None = Header(None)
+) -> Response:
+    from ..firestone_bg_match_store import get_replay
+
+    _require_match_library()
+    replay = get_replay(str(review_id))
+    if replay is None:
+        raise HTTPException(status_code=404, detail="Replay is not in the library")
+    content, sha256 = replay
+    headers = {"ETag": f'"{sha256}"', "Cache-Control": "public, max-age=3600"}
+    if if_none_match == headers["ETag"]:
+        return Response(status_code=304, headers=headers)
+    headers["Content-Disposition"] = f'attachment; filename="firestone-{review_id}.zip"'
+    return Response(content, media_type="application/zip", headers=headers)

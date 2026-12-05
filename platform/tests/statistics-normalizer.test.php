@@ -123,4 +123,60 @@ expect($snapshots[0]['domain'] === 'bg_heroes', 'hero domain is preserved');
 expect($snapshots[0]['rating_bracket'] === 'TOP_10_PERCENT', 'hero rating bracket is explicit');
 expect($snapshots[0]['rows'][0]['avg_placement'] === 3.72, 'hero placement is numeric');
 
+function firestone_fixture(string $feed, array $raw, array $filters = []): array
+{
+    return [
+        'fetched_at' => '2026-12-05T05:30:00+00:00',
+        'data' => ['structured' => [
+            'type' => 'firestone_bg_snapshot',
+            'feed' => $feed,
+            'filters' => $filters,
+            'payload' => $raw,
+        ]],
+    ];
+}
+
+$rawHeroes = firestone_fixture('heroes', [
+    'lastUpdateDate' => '2026-12-05T04:30:00Z',
+    'heroStats' => [[
+        'heroCardId' => 'BG37_HERO_301',
+        'averagePosition' => 2.4,
+        'dataPoints' => 100,
+        'totalOffered' => 200,
+        'totalPicked' => 100,
+        'warbandStats' => [['turn' => 7, 'averageStats' => 55]],
+    ]],
+], ['mode' => 'duos', 'time_period' => 'last-patch', 'mmr_percentile' => 25]);
+$cards = ['BG37_HERO_301' => ['dbfId' => 136236, 'name' => 'Eternus']];
+[$snapshot] = normalize_statistics_dataset('firestone_bg_heroes_duos_mmr_25_last_patch', 'dv', $rawHeroes, $cards);
+expect($snapshot['mode'] === 'duos' && $snapshot['period'] === 'last-patch', 'hero source dimensions');
+expect($snapshot['rating_bracket'] === 'TOP_25_PERCENT', 'hero percentile');
+expect($snapshot['metadata']['upstream_updated_at'] === '2026-12-05T04:30:00Z', 'upstream date kept');
+expect($snapshot['rows'][0]['name'] === 'Eternus', 'hero enriched from local catalogue');
+expect($snapshot['rows'][0]['pick_rate'] === 50.0, 'hero pick rate expressed in percent');
+expect($snapshot['rows'][0]['metrics']['warbandStats'][0]['averageStats'] === 55, 'nested metrics kept');
+
+$rawCards = firestone_fixture('cards', ['cardStats' => [[
+    'cardId' => 'BG_CARD', 'totalPlayed' => 42, 'averagePlacement' => 3.1,
+    'averagePlacementOther' => 3.9, 'turnStats' => [['turn' => 9, 'totalPlayed' => 17]],
+]]]);
+[$snapshot] = normalize_statistics_dataset('firestone_bg_cards_mmr_100_last_patch', 'dv', $rawCards);
+expect($snapshot['domain'] === 'bg_cards', 'cards domain');
+expect($snapshot['rows'][0]['metrics']['impact'] === 0.8, 'placement difference retained');
+expect($snapshot['rows'][0]['metrics']['turnStats'][0]['totalPlayed'] === 17, 'combat turn data retained');
+
+$rawQuests = firestone_fixture('quests', [
+    'questStats' => [['questCardId' => 'BG_QUEST', 'dataPoints' => 34, 'completionRate' => 0.78]],
+    'rewardStats' => [['rewardCardId' => 'BG_REWARD', 'dataPoints' => 34, 'averagePlacement' => 3.1]],
+]);
+[$quests, $rewards] = normalize_statistics_dataset('firestone_bg_quests_mmr_100_last_patch', 'dv', $rawQuests);
+expect($quests['domain'] === 'bg_quests' && $rewards['domain'] === 'bg_quests', 'shared quest domain');
+expect($quests['entity_type'] === 'quest' && $rewards['entity_type'] === 'reward', 'quests and rewards separate');
+expect($quests['rows'][0]['metrics']['completionRate'] === 0.78, 'quest completion retained');
+
+$rawMmr = firestone_fixture('mmr', [['percentile' => 10, 'mmr' => 7250]], ['mode' => 'solo']);
+[$snapshot] = normalize_statistics_dataset('firestone_bg_mmr_solo_last_patch', 'dv', $rawMmr);
+expect($snapshot['domain'] === 'bg_mmr', 'MMR domain');
+expect($snapshot['rows'][0]['score'] === 7250.0 && $snapshot['rows'][0]['card_id'] === null, 'MMR cutoff');
+
 fwrite(STDOUT, "OK: statistics normalizer contract\n");

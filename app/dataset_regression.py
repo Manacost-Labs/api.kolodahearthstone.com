@@ -5,6 +5,10 @@ from math import ceil
 from typing import Any
 
 from .config import dataset_regression_drop_ratio
+from .firestone_bg_sources import (
+    STRUCTURED_TYPE as FIRESTONE_BG_TYPE,
+    snapshot_rows as firestone_bg_snapshot_rows,
+)
 from .post_patch_policy import policy_for
 from .source_contracts import regression_drop_ratio_for_source
 from .sources import Source
@@ -19,6 +23,11 @@ def estimate_metric_count(source: Source, data: dict[str, Any]) -> int:
     structured = data.get("structured") or data.get("hsreplay_extracted") or {}
     stype = structured.get("type")
 
+    if stype == FIRESTONE_BG_TYPE:
+        try:
+            return len(firestone_bg_snapshot_rows(structured))
+        except ValueError:
+            return 0
     if stype == "card_stats":
         return len(structured.get("cards") or [])
     if stype == "hsreplay_meta_archetypes":

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .firestone_bg_sources import FIRESTONE_BG_SLICES
 from .hsreplay_card_periods import HSREPLAY_CARD_PERIOD_SOURCE_IDS
 from .post_patch_policy import EARLY_SOURCE_IDS
 from .sources import SOURCE_BY_ID
@@ -144,6 +145,13 @@ SECTIONS: tuple[ParserSection, ...] = (
         group="Арена",
         description="Сборки колод с успешных забегов Арены.",
         source_ids=("hsreplay_arena_winning_decks",),
+    ),
+    ParserSection(
+        id="battlegrounds-firestone",
+        label="Статистика Полей Сражений Firestone",
+        group="Поля Сражений",
+        description="Срезы Firestone по режиму, периоду и MMR.",
+        source_ids=tuple(FIRESTONE_BG_SLICES),
     ),
     ParserSection(
         id="battlegrounds-heroes",

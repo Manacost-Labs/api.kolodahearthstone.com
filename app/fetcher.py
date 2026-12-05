@@ -56,6 +56,7 @@ from .config import (
 )
 from .dataset_regression import check_dataset_regression, estimate_metric_count
 from .fetch_routes import source_can_run_without_residential_proxy
+from .firestone_bg_sources import FIRESTONE_BG_SOURCE_IDS, STRUCTURED_TYPE as FIRESTONE_BG_TYPE
 from .hsreplay_client import HsReplayQueryProcessingError
 from .parser import parse_html
 from .parsesunix_contracts import (
@@ -2004,7 +2005,12 @@ def _dataset_from_structured(
 
         candidate_transport = consume_hsreplay_json_transport_backend(source.id)
     transport_backend = _sanitize_transport_backend(candidate_transport)
-    body = json_mod.dumps(public_structured, ensure_ascii=False)
+    is_firestone_bg = public_structured.get("type") == FIRESTONE_BG_TYPE
+    body = json_mod.dumps(
+        public_structured,
+        ensure_ascii=False,
+        separators=(",", ":") if is_firestone_bg else None,
+    )
     parsesunix_observation: dict[str, object] | None = None
     if source.id in SPECIALIZED_API_SOURCE_IDS:
         evidence = validate_acquired_response(
@@ -2032,7 +2038,8 @@ def _dataset_from_structured(
         "json_scripts": [],
         "hsreplay_bootstrap": None,
         "structured": public_structured,
-        "hsreplay_extracted": public_structured,
+        # Firestone includes large complete board histories. Its readers use structured.
+        "hsreplay_extracted": None if is_firestone_bg else public_structured,
         "schema_validation": schema_validation,
         "deck_codes": [],
         "links": [],
@@ -2753,6 +2760,11 @@ async def _fetch_hsreplay_api_source(source: Source) -> dict[str, Any] | None:
         structured = await fetch_arena_card_tiers(source_id=source.id)
         backend = structured.get("source", {}).get("backend", "hsreplay_api")
         return _dataset_from_structured(source, structured, backend=backend)
+    if source.id in FIRESTONE_BG_SOURCE_IDS:
+        from .firestone_bg import fetch_firestone_bg_snapshot
+
+        structured = await fetch_firestone_bg_snapshot(source)
+        return _dataset_from_structured(source, structured, backend="firestone_api")
     if source.id == "firestone_battlegrounds_comps":
         from .firestone_comps import fetch_firestone_comps
 

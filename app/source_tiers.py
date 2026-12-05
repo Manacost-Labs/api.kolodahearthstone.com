@@ -3,6 +3,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import NamedTuple
 
+from .firestone_bg_sources import FIRESTONE_BG_SOURCE_IDS
 from .hsreplay_card_periods import HSREPLAY_CARD_PERIOD_SOURCE_IDS
 from .sources import SOURCES, Source
 from .trinket_slices import (
@@ -33,6 +34,7 @@ API_FIRST_SOURCE_IDS: frozenset[str] = frozenset({"hsreplay_decks_trending"})
 
 LIGHT_API_IDS: frozenset[str] = frozenset(
     {
+        *FIRESTONE_BG_SOURCE_IDS,
         "firestone_standard",
         "firestone_battlegrounds_comps",
         "firestone_battlegrounds_cards",

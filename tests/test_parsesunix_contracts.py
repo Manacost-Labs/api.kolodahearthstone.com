@@ -6,6 +6,7 @@ import pytest
 from web_scraper import ContentKind, validate_response
 from web_scraper.fetchers import RawResponse
 
+from app.firestone_bg_sources import FIRESTONE_BG_SOURCE_IDS
 from app.parsesunix_contracts import (
     SPECIALIZED_API_SOURCE_IDS,
     STRICT_HSREPLAY_HERO_SOURCE_IDS,
@@ -136,7 +137,7 @@ def test_strict_hsreplay_rollout_validates_hero_index_wire_shape() -> None:
     assert rejected.transport_validated is False
 
 
-def test_specialized_api_contract_registry_covers_all_eighty_one_sources() -> None:
+def test_specialized_api_contract_registry_covers_all_api_sources() -> None:
     expected = (
         LIGHT_API_IDS
         | MEDIUM_API_IDS
@@ -145,7 +146,7 @@ def test_specialized_api_contract_registry_covers_all_eighty_one_sources() -> No
     )
 
     assert SPECIALIZED_API_SOURCE_IDS == expected
-    assert len(SPECIALIZED_API_SOURCE_IDS) == 81
+    assert len(SPECIALIZED_API_SOURCE_IDS) == 81 + len(FIRESTONE_BG_SOURCE_IDS)
     assert all(
         specialized_api_response_contract(SOURCE_BY_ID[source_id]).required_json_paths
         for source_id in SPECIALIZED_API_SOURCE_IDS

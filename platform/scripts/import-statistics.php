@@ -64,6 +64,7 @@ function statistics_dataset_files(): array
             || $sourceId === 'hsreplay_battlegrounds_heroes'
             || $sourceId === 'hsreplay_battlegrounds_hero_details'
             || $sourceId === 'hsreplay_arena_cards_advanced'
+            || str_starts_with($sourceId, 'firestone_bg_')
             || strpos($sourceId, 'firestone_arena_cards_') === 0
             || preg_match('/^hsreplay_cards_(?:wild_)?(?:platinum|diamond|diamond_4_1|legend)_/', $sourceId)
         ) {
@@ -228,6 +229,8 @@ try {
     $sourceCount = 0;
     statistics_log('info', 'statistics_import_started', $runId);
 
+    $cards = statistics_cards_index();
+    $normalizedSources = [];
     foreach (statistics_dataset_files() as $path) {
         $body = file_get_contents($path);
         if (!is_string($body)) {
@@ -236,9 +239,10 @@ try {
         $payload = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
         $sourceId = pathinfo($path, PATHINFO_FILENAME);
         $version = statistics_text($payload['dataset_version'] ?? null) ?? hash('sha256', $body);
-        $snapshots = normalize_statistics_dataset($sourceId, $version, $payload);
+        $snapshots = normalize_statistics_dataset($sourceId, $version, $payload, $cards);
         if ($snapshots !== []) {
             $sourceCount++;
+            $normalizedSources[$sourceId] = true;
         }
         foreach ($snapshots as $snapshot) {
             [$snapshotsAdded, $rowsAdded] = statistics_emit_snapshot($snapshotCsv, $rowCsv, $snapshot);
@@ -247,8 +251,11 @@ try {
         }
     }
 
-    $cards = statistics_cards_index();
     foreach ([100, 50, 25, 10, 1] as $percentile) {
+        $sourceId = 'firestone_bg_heroes_mmr_' . $percentile;
+        if (isset($normalizedSources[$sourceId])) {
+            continue;
+        }
         try {
             $source = statistics_fetch_firestone_heroes($percentile, $cards);
             $snapshots = normalize_statistics_dataset($source['source_id'], $source['version'], $source['payload']);
@@ -260,7 +267,7 @@ try {
             $sourceCount++;
         } catch (Throwable $exception) {
             statistics_log('warning', 'statistics_source_skipped', $runId, [
-                'source_id' => 'firestone_bg_heroes_mmr_' . $percentile,
+                'source_id' => $sourceId,
                 'reason' => $exception->getMessage(),
             ]);
         }
