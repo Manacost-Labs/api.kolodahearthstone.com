@@ -7,6 +7,7 @@ from web_scraper import ContentKind, validate_response
 from web_scraper.fetchers import RawResponse
 
 from app.firestone_bg_sources import FIRESTONE_BG_SOURCE_IDS
+from app.firestone_constructed_sources import FIRESTONE_CONSTRUCTED_FORMATS
 from app.parsesunix_contracts import (
     SPECIALIZED_API_SOURCE_IDS,
     STRICT_HSREPLAY_HERO_SOURCE_IDS,
@@ -146,7 +147,10 @@ def test_specialized_api_contract_registry_covers_all_api_sources() -> None:
     )
 
     assert SPECIALIZED_API_SOURCE_IDS == expected
-    assert len(SPECIALIZED_API_SOURCE_IDS) == 81 + len(FIRESTONE_BG_SOURCE_IDS)
+    assert len(SPECIALIZED_API_SOURCE_IDS) == (
+        80 + len(FIRESTONE_BG_SOURCE_IDS) + len(FIRESTONE_CONSTRUCTED_FORMATS)
+    )
+    assert FIRESTONE_CONSTRUCTED_FORMATS.keys() <= SPECIALIZED_API_SOURCE_IDS
     assert all(
         specialized_api_response_contract(SOURCE_BY_ID[source_id]).required_json_paths
         for source_id in SPECIALIZED_API_SOURCE_IDS
