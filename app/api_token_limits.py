@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 
 def _protected_surface(path: str) -> bool:
-    return path.startswith(("/v1", "/api", "/datasets", "/admin"))
+    return path.startswith(("/v1", "/api", "/datasets", "/admin", "/translate/archetype"))
 
 
 async def _send_limit_error(
