@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Хрономальные карты Полей сражений (HSReplay Timewarp): новый pipeline
+  `hsreplay_battlegrounds_timewarped` и `GET /v1/battlegrounds/timewarped`
+  (`mmr`, `period`, `timewarp`, `card_type`, `sort`, весь срез одним ответом) и
+  `GET /v1/battlegrounds/timewarped/slices`. Тир, среднее место, распределение
+  мест, топ-1, выбор и популярность из premium JSON HSReplay для 4 MMR × 2
+  периодов; таймер `hs-data-api-docker-refresh-bg-timewarped.timer` каждые
+  6 часов, команда `refresh-bg-timewarped`. Неудачный или подозрительный ответ
+  оставляет прошлый снимок; без premium срез заполняется бесплатными данными
+  (`stats_level: "free"`). Только добавления.
 - Частые Docker-задачи (#163): `run-convergence` (раз в минуту), `plan-convergence`,
   `reconcile-schedule-ledger` и `refresh-hsguru-streamers` (раз в 5 минут)
   выполняются через `docker exec` в работающем контейнере `hs-data-api`, а не

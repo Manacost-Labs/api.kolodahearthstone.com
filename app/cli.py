@@ -481,6 +481,26 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Skip this scheduled pipeline when its admin section is disabled.",
     )
     bg_minion_stats.add_argument("--schedule-id")
+    bg_timewarped = sub.add_parser(
+        "refresh-bg-timewarped",
+        help=(
+            "Refresh HSReplay Battlegrounds timewarped card statistics (one premium JSON "
+            "read per MMR/time-range slice)."
+        ),
+    )
+    bg_timewarped.add_argument(
+        "--slice",
+        action="append",
+        default=None,
+        metavar="MMR:TIME_RANGE",
+        help="Diagnostic: refresh only this slice (repeatable), e.g. TOP_50_PERCENT:LAST_7_DAYS.",
+    )
+    bg_timewarped.add_argument(
+        "--scheduled",
+        action="store_true",
+        help="Skip this scheduled pipeline when its admin section is disabled.",
+    )
+    bg_timewarped.add_argument("--schedule-id")
     bg_hero_details = sub.add_parser(
         "refresh-bg-hero-details",
         help="Refresh HSReplay Battlegrounds hero detail statistics and duos hero tier list.",
@@ -860,6 +880,7 @@ def main(argv: list[str] | None = None) -> int:
         "refresh-bg-minion-stats": frozenset(
             {"hsreplay_battlegrounds_minion_stats"}
         ),
+        "refresh-bg-timewarped": frozenset({"hsreplay_battlegrounds_timewarped"}),
         "refresh-hsguru-meta-matrix": frozenset({"hsguru_meta_matrix"}),
         "refresh-fun-decks": frozenset({"hsguru_fun_decks"}),
         "refresh-hsguru-archetype-analysis": frozenset(
@@ -1447,6 +1468,42 @@ def main(argv: list[str] | None = None) -> int:
             return int(ExitCode.DEGRADED)
         if result.get("ok") and result.get("published"):
             return int(ExitCode.OK)
+        return int(ExitCode.ERROR)
+    if args.command == "refresh-bg-timewarped":
+        source_id = "hsreplay_battlegrounds_timewarped"
+        if args.scheduled:
+            from .parser_control import is_source_scheduled_enabled
+
+            if not is_source_scheduled_enabled(source_id):
+                result = _run_pipeline_command_with_telemetry(
+                    source_id,
+                    lambda: {
+                        "ok": True,
+                        "skipped": True,
+                        "reason": "section_disabled",
+                        "source_id": source_id,
+                    },
+                    refresh_window_id=dedicated_refresh_window_id,
+                )
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+                return 0
+        from .hsreplay_bg_timewarped import refresh_bg_timewarped
+        from .hsreplay_bg_timewarped import slices_from_cli as timewarped_slices
+
+        selected_timewarped = timewarped_slices(args.slice)
+        result = _run_pipeline_command_with_telemetry(
+            source_id,
+            lambda: asyncio.run(refresh_bg_timewarped(slices=selected_timewarped)),
+            diagnostic=args.slice is not None,
+            refresh_window_id=dedicated_refresh_window_id,
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+        if args.scheduled and result.get("state") == "locked":
+            return int(ExitCode.DEGRADED)
+        if result.get("ok"):
+            return int(ExitCode.OK)
+        if result.get("published") or result.get("serving_cached_dataset"):
+            return int(ExitCode.DEGRADED)
         return int(ExitCode.ERROR)
     if args.command == "refresh-bg-hero-details":
         if args.scheduled:

@@ -660,6 +660,13 @@ minion и `combat_rounds`.
 - `/v1/battlegrounds/minions/{minion}/stats/history` — итоги по снимкам;
 - `/v1/battlegrounds/minions/stats/slices` — сохранённые срезы.
 
+Хрономальные карты (малые — уровень 3, большие — уровень 5) — pipeline
+`hsreplay_battlegrounds_timewarped` (dataset `bg_timewarped`, 8 срезов MMR ×
+период, см. [API.md](API.md#hsreplay-battlegrounds-timewarped-cards)):
+
+- `/v1/battlegrounds/timewarped` — тир HSReplay, среднее место, распределение мест, топ-1, выбор, популярность и игры;
+- `/v1/battlegrounds/timewarped/slices` — сохранённые срезы и уровень данных (`premium`/`free`).
+
 Исторические endpoints:
 
 - `/api/db/bg/minions/{dbfId}` — последний snapshot и combat-round stats;

@@ -239,6 +239,12 @@ Production refresh schedule:
 - `kolodahs-card-renders.timer` (installed by hand, not by `deploy-server.sh`): hourly download of localized card renders, at most 6000 requests per run; runbook in `docs/card-renders.md`.
 - `hs-data-api-freshness-check.timer`: audit at `07:45` and `18:45 Europe/Warsaw`.
 - `hs-data-api-docker-firecrawl-hsreplay-map.timer`: weekly HSReplay crawl-map/index refresh at `02:35 Europe/Warsaw` on Mondays.
+- `hs-data-api-docker-refresh-bg-timewarped.timer`: HSReplay Battlegrounds
+  timewarped cards every six hours (`02:55`, `08:55`, `14:55`, `20:55 Europe/Warsaw`);
+  one premium JSON read per slice (8 slices), the free endpoint only when a
+  slice has no premium snapshot younger than 72 h. First run after deploy:
+  `docker compose -f /srv/hs-data-api/docker-compose.yml run --rm api python -m app.cli refresh-bg-timewarped`;
+  stop with `systemctl disable --now hs-data-api-docker-refresh-bg-timewarped.timer`.
 - `hs-data-api-docker-refresh-hsreplay-assemble.timer`: HSReplay Assemble
   statistics every six hours (`00:50`, `06:50`, `12:50`, `18:50 Europe/Warsaw`);
   a format is read (one plain Scrape.do request) when its last good read is older

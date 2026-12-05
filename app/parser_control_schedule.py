@@ -363,6 +363,15 @@ _SCHEDULES: tuple[_ScheduleSpec, ...] = (
         local_times=_times((16, 20)),
     ),
     _ScheduleSpec(
+        id="refresh-bg-timewarped",
+        label="Каждые 6 часов — хрономальные карты (HSReplay)",
+        systemd_unit="hs-data-api-docker-refresh-bg-timewarped.timer",
+        on_calendar=("*-*-* 02/6:55:00 Europe/Warsaw",),
+        source_ids=frozenset({"hsreplay_battlegrounds_timewarped"}),
+        recurrence="daily",
+        local_times=_times(*((hour, 55) for hour in range(2, 24, 6))),
+    ),
+    _ScheduleSpec(
         id="refresh-bg-hero-details",
         label="По понедельникам и четвергам в 04:35",
         systemd_unit="hs-data-api-docker-refresh-bg-hero-details.timer",

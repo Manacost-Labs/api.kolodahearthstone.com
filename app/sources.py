@@ -449,6 +449,23 @@ SOURCES: tuple[Source, ...] = (
         kind="pipeline",
     ),
     Source(
+        id="hsreplay_battlegrounds_timewarped",
+        url="https://hsreplay.net/battlegrounds/timewarp/",
+        site="hsreplay",
+        category="battlegrounds",
+        description=(
+            "HSReplay Battlegrounds timewarped cards (minor tier 3 and major tier 5): "
+            "average final placement, placement distribution, first-place rate, pick rate, "
+            "popularity and HSReplay tier for 4 MMR x 2 time-range slices. One premium "
+            "/api/v1/battlegrounds/timewarped/ JSON read per slice (free endpoint only when "
+            "no premium snapshot younger than 72 h exists) every 6 h through "
+            "hs-data-api-docker-refresh-bg-timewarped.timer; a slice that fails a "
+            "publication check keeps its last good snapshot. stale_hours = 6h cadence x2 + 6h slack."
+        ),
+        stale_hours=18,
+        kind="pipeline",
+    ),
+    Source(
         id="hsreplay_archetypes",
         url="https://hsreplay.net/meta/",
         site="hsreplay",
