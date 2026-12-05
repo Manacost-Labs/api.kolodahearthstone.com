@@ -307,11 +307,15 @@ def test_list_returns_the_whole_slice_best_first(client) -> None:
         "name_ru": next(
             card["name"] for card in CARDS["ruRU"] if card["dbfId"] == BUSKER
         ),
+        "text_ru": next(
+            card["text"] for card in CARDS["ruRU"] if card["dbfId"] == BUSKER
+        ),
         "card_type": "minion",
         "timewarp": "minor",
         "tavern_tier": 3,
         "chronum_cost": 1,
         "minion_types": ["PIRATE"],
+        "mechanics": ["BATTLECRY", "DEATHRATTLE"],
         "golden_dbf_id": 127346,
         "golden_card_id": "BG34_Giant_001_G",
         "tier": "D",
@@ -346,6 +350,7 @@ def test_list_returns_the_whole_slice_best_first(client) -> None:
         if row["dbf_id"] not in {BUSKER, MOLTEN_ROCK, EVOLVING_TAVERN}
     )
     assert unknown["name"] is None and unknown["timewarp"] in {"minor", "major"}
+    assert (unknown["mechanics"], unknown["text_ru"]) == ([], None)
 
 
 def test_filters_sorting_and_paging(client) -> None:
@@ -455,6 +460,41 @@ def test_without_the_card_base_the_statistics_stay_but_are_not_cached(
     response = client.get("/v1/battlegrounds/timewarped", params={"limit": 1})
 
     assert response.status_code == 200
-    assert response.json()["data"][0]["name"] is None
+    row = response.json()["data"][0]
+    assert (row["name"], row["mechanics"], row["text_ru"]) == (None, [], None)
     assert response.headers["cache-control"] == "no-store"
+    assert "etag" not in response.headers
+
+
+def test_mechanics_join_mechanics_and_referenced_tags_without_duplicates(
+    client, monkeypatch
+) -> None:
+    en = {card["dbfId"]: dict(card) for card in CARDS["enUS"]}
+    en[BUSKER]["mechanics"] = ["DEATHRATTLE", "BATTLECRY", "DEATHRATTLE"]
+    en[BUSKER]["referencedTags"] = ["TAUNT", "BATTLECRY", None]
+    en[MOLTEN_ROCK]["mechanics"] = "TRIGGER_VISUAL"  # not a list: ignored
+    monkeypatch.setattr(tw, "cards_by_dbfid", lambda: en)
+
+    rows = client.get("/v1/battlegrounds/timewarped").json()["data"]
+
+    assert _row(rows, BUSKER)["mechanics"] == ["BATTLECRY", "DEATHRATTLE", "TAUNT"]
+    assert _row(rows, MOLTEN_ROCK)["mechanics"] == []
+    spell = _row(rows, EVOLVING_TAVERN)
+    assert spell["mechanics"] == []
+    assert spell["text_ru"].startswith("Вы получаете «Эволюцию таверны»")
+
+
+def test_russian_text_is_null_without_the_localized_card_base(
+    client, monkeypatch
+) -> None:
+    def unavailable(locale="enUS"):
+        raise OSError("ruRU unavailable")
+
+    monkeypatch.setattr(tw, "cards_by_id", unavailable)
+
+    response = client.get("/v1/battlegrounds/timewarped")
+    busker = _row(response.json()["data"], BUSKER)
+
+    assert (busker["name_ru"], busker["text_ru"]) == (None, None)
+    assert busker["mechanics"] == ["BATTLECRY", "DEATHRATTLE"]
     assert "etag" not in response.headers

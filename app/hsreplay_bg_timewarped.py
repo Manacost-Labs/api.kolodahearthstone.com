@@ -580,6 +580,17 @@ def slice_is_stale(snapshot: Mapping[str, Any], now: datetime | None = None) -> 
     return age is None or age > STALE_HOURS
 
 
+def _tags(card: Mapping[str, Any]) -> list[str]:
+    """Sorted unique HearthstoneJSON ``mechanics`` and ``referencedTags``."""
+
+    tags: set[str] = set()
+    for field in ("mechanics", "referencedTags"):
+        values = card.get(field)
+        if isinstance(values, list):
+            tags.update(str(value) for value in values if value)
+    return sorted(tags)
+
+
 def _card_lookup() -> tuple[Callable[[int], dict[str, Any]], bool]:
     """Card identity by dbf id and whether the card base was available."""
 
@@ -609,6 +620,7 @@ def _card_lookup() -> tuple[Callable[[int], dict[str, Any]], bool]:
             "card_id": card_id,
             "name": card.get("name"),
             "name_ru": (localized or {}).get("name"),
+            "text_ru": (localized or {}).get("text"),
             "card_type": (
                 "minion"
                 if card_type == "MINION"
@@ -619,6 +631,7 @@ def _card_lookup() -> tuple[Callable[[int], dict[str, Any]], bool]:
             "tavern_tier": card.get("techLevel"),
             "chronum_cost": card.get("cost"),
             "minion_types": list(races),
+            "mechanics": _tags(card),
             "golden_dbf_id": golden.get("dbfId") if golden else None,
             "golden_card_id": golden.get("id") if golden else None,
         }
@@ -633,11 +646,13 @@ def public_row(row: Mapping[str, Any], card: Mapping[str, Any]) -> dict[str, Any
         "card_id": card.get("card_id"),
         "name": card.get("name"),
         "name_ru": card.get("name_ru"),
+        "text_ru": card.get("text_ru"),
         "card_type": card.get("card_type"),
         "timewarp": TIMEWARP_BY_TECH_LEVEL[tech_level],
         "tavern_tier": card.get("tavern_tier") or tech_level,
         "chronum_cost": card.get("chronum_cost"),
         "minion_types": card.get("minion_types") or [],
+        "mechanics": card.get("mechanics") or [],
         "golden_dbf_id": card.get("golden_dbf_id"),
         "golden_card_id": card.get("golden_card_id"),
         "tier": row.get("tier"),

@@ -1430,8 +1430,10 @@ premium-запрос не удался, а premium-снимок среза мо�
     {
       "dbf_id": 126235, "card_id": "BG34_Giant_001",
       "name": "Timewarped Busker", "name_ru": "Хрономальный музыкант",
+      "text_ru": "[x]<b>Боевой клич\nи  предсмертный хрип:</b>\nвы получаете 1 |4(золотой,золотых,золотых)\nна следующем ходу.",
       "card_type": "minion", "timewarp": "minor", "tavern_tier": 3,
       "chronum_cost": 1, "minion_types": ["PIRATE"],
+      "mechanics": ["BATTLECRY", "DEATHRATTLE"],
       "golden_dbf_id": 127346, "golden_card_id": "BG34_Giant_001_G",
       "tier": "D", "avg_placement": 4.4295, "top1_rate": 14.26,
       "pick_rate": 23.03, "popularity": 0.27, "games": 4137,
@@ -1450,6 +1452,12 @@ premium-запрос не удался, а premium-снимок среза мо�
 }
 ```
 
+`mechanics` — отсортированный список без повторов: объединение `mechanics` и
+`referencedTags` карты из HearthstoneJSON enUS в исходном виде (`DEATHRATTLE`,
+`TAUNT`, `BACON_RALLY`, `BACON_BLOOD_GEM_TOOLTIP`, …); `[]`, если карта
+неизвестна. `text_ru` — `text` карты из HearthstoneJSON ruRU как есть (может
+содержать `<b>`, `<i>`, `[x]`, `$`, `#`, `\n`); `null`, если карта или русская
+база недоступны. Без базы карт ответ не кешируется.
 `pick_rate` — доля показов, когда карту взяли (%), `popularity` — доля игр с
 картой (%), `placement_distribution` — доли финальных мест 1…8 (%),
 `confidence_interval` — полуширина интервала среднего места. При
