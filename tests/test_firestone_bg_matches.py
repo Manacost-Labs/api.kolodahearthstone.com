@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import subprocess
+from argparse import Namespace
 from datetime import datetime
 from pathlib import Path
 from zipfile import ZipFile
@@ -14,7 +15,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.firestone_bg_match_facts import enrich_library
-from app.firestone_bg_match_store import connect, group_matches, library_path, list_matches
+from app.firestone_bg_match_store import (
+    connect,
+    get_match,
+    group_matches,
+    library_path,
+    list_matches,
+)
 from app.firestone_bg_matches import (
     CATALOGUE_URL,
     DETAIL_ORIGIN,
@@ -22,8 +29,10 @@ from app.firestone_bg_matches import (
     VIEWER_METADATA,
     _catalogue_record,
     _replay_archive,
+    _run,
     collect_history,
     collect_matches,
+    collect_shared_matches,
     import_history,
 )
 from app.main import app
@@ -63,6 +72,196 @@ def _collect(handler, *, share_urls=(), limit=1000):
             return await collect_matches(client, limit=limit, interval=0, share_urls=share_urls)
 
     return asyncio.run(run())
+
+
+def _bulk(handler, paths, *, limit=100, timeout=90):
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await collect_shared_matches(client, paths=paths, limit=limit, interval=0, timeout=timeout)
+
+    return asyncio.run(run())
+
+
+def _share_url(review_id):
+    return f"https://replays.firestoneapp.com/?reviewId={review_id}"
+
+
+def _public_metadata(review_id):
+    result = {k: v for k, v in MATCH.items() if k not in {"bgsAvailableTribes", "finalComp"}}
+    return {**result, "reviewId": review_id, "gameMode": "battlegrounds", "additionalResult": "8"}
+
+
+def test_bulk_share_file_resumes_unprocessed_links_and_accepts_losses(monkeypatch, tmp_path):
+    monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HS_FIRESTONE_BG_AUTHORIZED", "true")
+    other = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    share_file = tmp_path / "shares.txt"
+    share_file.write_text(f"# Shared by players\n{_share_url(REVIEW)}\n{_share_url(other)}\n")
+    more = tmp_path / "more.txt"
+    more.write_text(f"\n{_share_url(REVIEW)}\nhttps://replays.firestoneapp.com@other.test/\n")
+    link = tmp_path / "link.txt"
+    link.symlink_to(share_file)
+    calls = []
+
+    def serve(request):
+        url = str(request.url)
+        calls.append(url)
+        for review in (REVIEW, other):
+            if url == f"{VIEWER_METADATA}/{review}":
+                metadata = _public_metadata(review)
+                if review == other:
+                    del metadata["gameMode"]
+                return httpx.Response(200, json=metadata)
+            if url == f"{DETAIL_ORIGIN}/{review}.gz.json":
+                return httpx.Response(200, json=STATS)
+        if url == f"{REPLAY_ORIGIN}/{REPLAY_KEY}":
+            return httpx.Response(200, content=_zip())
+        raise AssertionError(f"Unexpected source {url}")
+
+    first = _bulk(serve, [share_file, more, link], limit=1)
+    assert first["links_seen"] == 4 and first["invalid_links"] == 1
+    assert first["invalid_files"] == 1
+    assert first["unique_links"] == first["newly_queued_links"] == 2
+    assert first["selected_links"] == first["public_matches_queued"] == 1
+    assert first["components"] == {"post_match_downloaded": 1, "replay_downloaded": 1}
+    second = _bulk(serve, [])
+    assert second["public_matches_queued"] == 1
+    assert second["metadata_outcomes"] == {"verified_by_combat_detail": 1}
+    assert second["components"] == {"replay_downloaded": 1}
+    assert _bulk(serve, [share_file])["selected_links"] == 0
+    assert len(calls) == 6 and not any(call.startswith(CATALOGUE_URL) for call in calls)
+    for review in (REVIEW, other):
+        saved = get_match(review)
+        assert saved["complete"]
+        assert saved["catalogue"]["placement"] == 8
+        assert saved["catalogue"]["discovery"] == "shared_replay"
+
+
+def test_bulk_share_does_not_publish_previously_private_history(monkeypatch, tmp_path):
+    monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HS_FIRESTONE_BG_AUTHORIZED", "true")
+    export = tmp_path / "private.json"
+    export.write_text(json.dumps({"results": [{**MATCH, "gameMode": "battlegrounds"}]}))
+    assert import_history([export], now=10)["matches_written"] == 1
+    with connect(write=True) as db:
+        # Simulate the library schema used before the bulk queue was added.
+        db.execute("DROP TABLE bg_shared_review_queue")
+    shares = tmp_path / "shares.txt"
+    shares.write_text(_share_url(REVIEW))
+
+    def deny_network(request):
+        raise AssertionError(f"Unexpected source {request.url}")
+
+    result = _bulk(deny_network, [shares])
+    assert result["newly_queued_links"] == result["selected_links"] == 0
+    assert get_match(REVIEW) is None
+    assert group_matches(day=None, patch=None, tribe=None, history_only=True)[0]["total"] == 1
+
+
+def test_bulk_share_retries_unavailable_metadata_without_rereading_file(monkeypatch, tmp_path):
+    monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HS_FIRESTONE_BG_AUTHORIZED", "true")
+    clock = 2_000_000_000
+    monkeypatch.setattr("app.firestone_bg_matches.time.time", lambda: clock)
+    paths = tmp_path / "shares.txt"
+    paths.write_text(_share_url(REVIEW))
+    calls = []
+
+    def serve(request):
+        url = str(request.url)
+        calls.append(url)
+        if url == f"{VIEWER_METADATA}/{REVIEW}":
+            if len(calls) == 1:
+                return httpx.Response(503)
+            return httpx.Response(200, json=_public_metadata(REVIEW))
+        if url == f"{DETAIL_ORIGIN}/{REVIEW}.gz.json":
+            return httpx.Response(200, json=STATS)
+        if url == f"{REPLAY_ORIGIN}/{REPLAY_KEY}":
+            return httpx.Response(200, content=_zip())
+        raise AssertionError(f"Unexpected source {url}")
+
+    assert _bulk(serve, [paths])["metadata_outcomes"] == {"metadata_http_503": 1}
+    assert get_match(REVIEW) is None
+    clock += 3599
+    assert _bulk(serve, [])["selected_links"] == 0 and len(calls) == 1
+    clock += 1
+    assert _bulk(serve, [])["public_matches_queued"] == 1
+    assert get_match(REVIEW)["complete"]
+
+
+def test_bulk_share_keeps_link_after_time_budget_expires(monkeypatch, tmp_path):
+    monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HS_FIRESTONE_BG_AUTHORIZED", "true")
+    shares = tmp_path / "shares.txt"
+    shares.write_text(_share_url(REVIEW))
+
+    async def hang(_request):
+        await asyncio.Future()
+
+    first = _bulk(hang, [shares], timeout=0.01)
+    assert first["resumes_next_run"] is True
+    assert first["newly_queued_links"] == first["selected_links"] == 1
+    assert get_match(REVIEW) is None
+
+    def serve(request):
+        url = str(request.url)
+        if url == f"{VIEWER_METADATA}/{REVIEW}":
+            return httpx.Response(200, json=_public_metadata(REVIEW))
+        if url == f"{DETAIL_ORIGIN}/{REVIEW}.gz.json":
+            return httpx.Response(200, json=STATS)
+        if url == f"{REPLAY_ORIGIN}/{REPLAY_KEY}":
+            return httpx.Response(200, content=_zip())
+        raise AssertionError(f"Unexpected source {url}")
+
+    assert _bulk(serve, [])["public_matches_queued"] == 1
+    assert get_match(REVIEW)["complete"]
+
+
+def test_bulk_share_obeys_firestone_authorization(monkeypatch, tmp_path):
+    monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("HS_FIRESTONE_BG_AUTHORIZED", raising=False)
+
+    def deny_network(request):
+        raise AssertionError(f"Unexpected source {request.url}")
+
+    with pytest.raises(PermissionError):
+        _bulk(deny_network, [])
+    assert not library_path().exists()
+
+
+def test_scheduled_share_import_works_when_perfect_games_is_down(monkeypatch, tmp_path):
+    monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HS_FIRESTONE_BG_AUTHORIZED", "true")
+    inbox = tmp_path / "firestone-share-inbox"
+    inbox.mkdir()
+    (inbox / "batch.txt").write_text(_share_url(REVIEW))
+
+    def serve(request):
+        url = str(request.url)
+        if url == f"{VIEWER_METADATA}/{REVIEW}":
+            return httpx.Response(200, json=_public_metadata(REVIEW))
+        if url == f"{DETAIL_ORIGIN}/{REVIEW}.gz.json":
+            return httpx.Response(200, json=STATS)
+        if url == f"{REPLAY_ORIGIN}/{REPLAY_KEY}":
+            return httpx.Response(200, content=_zip())
+        if url.startswith(CATALOGUE_URL + "?"):
+            return httpx.Response(503)
+        raise AssertionError(f"Unexpected source {url}")
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(
+        "app.firestone_bg_matches.httpx.AsyncClient",
+        lambda **kw: client(**kw, transport=httpx.MockTransport(serve)),
+    )
+    args = Namespace(
+        share_file=[], share_inbox=True, share_limit=100,
+        share=[], limit=1000, history_file=[], history_inbox=True, history_limit=250,
+    )
+    result = asyncio.run(_run(args))
+    assert result["catalogue_failed"] == "HTTPStatusError"
+    assert result["shared"]["public_matches_queued"] == 1
+    assert result["history"]["attempted"] == 0
+    assert get_match(REVIEW)["complete"]
 
 
 def test_catalogue_rejects_noncanonical_archive_urls_and_invalid_identity():
