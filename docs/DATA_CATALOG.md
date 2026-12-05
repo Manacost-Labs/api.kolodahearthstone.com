@@ -217,7 +217,7 @@ GET /v1/constructed/archetypes
 | --- | --- |
 | `hsreplay_decks_trending` | `decks[]`: name, winrate, games, duration, deck URL/ID. |
 | `hearthstone_decks` | 20 Standard + 20 Wild Legend posts: WordPress post ID, player, rank, score, published/modified timestamps, deck code, статус и provenance его извлечения. |
-| `firestone_standard` | Firestone Standard Legend `last-patch`: `decks[]`, `archetypes[]`, выборки, core cards, games, wins и `winrate` как доля `0..1`. |
+| `firestone_standard`, `firestone_wild` | Firestone Standard/Wild Legend `last-patch`: `decks[]`, `archetypes[]`, выборки, core cards, games, wins и `winrate` как доля `0..1`. |
 | `metastats_decks` | Архетип, класс, winrate, games, cards, deck code. |
 | `hsguru_streamer_decks_legend_1000` | Streamer, peak/latest rank, win-loss, format, last played, links и deck code. |
 | `hsguru_deck_radar` | SQLite история точных deckstring из опубликованных streamer snapshots: baseline без событий, затем `candidate` и `confirmed` после второго независимого наблюдения. Контракт: [HSGURU_DECK_RADAR.md](HSGURU_DECK_RADAR.md). |
@@ -364,8 +364,9 @@ LKG или точечно из detail page. Если REST-набор невал�
 ровно 40 строк и не менее 95% deck codes; иначе остаётся предыдущий
 LKG.
 
-`firestone_standard` параллельно делает два прямых CDN GET к ZeroToHeroes:
-обзор колод и обзор архетипов Standard, Legend, `last-patch`. Набор
+Каждый источник, `firestone_standard` и `firestone_wild`, параллельно
+запрашивает у ZeroToHeroes обзор колод и обзор архетипов своего формата
+на Легенде за `last-patch`. Набор
 не расходует Scrape.do, Firecrawl, Bright Data, Scrapfly или residential proxy.
 Перед публикацией требуются оба среза, минимум 20 строк суммарно,
 минимум 10 колод и 10 архетипов, а также schema, semantic, contract и
@@ -376,13 +377,14 @@ regression gates. Проверка свежести отклоняет upstream 
 ```http
 GET /datasets/hearthstone_decks
 GET /datasets/firestone_standard
+GET /datasets/firestone_wild
 ```
 
-> `firestone_standard` нельзя включать в публичном или коммерческом production
+> Эти источники нельзя включать в публичном или коммерческом production
 > без письменного разрешения Firestone/ZeroToHeroes. См.
 > [Firestone Terms of Service](https://github.com/Zero-to-Heroes/firestone/blob/master/tos.md).
-> Интеграция fail-closed: `HS_FIRESTONE_STANDARD_AUTHORIZED` по умолчанию равен
-> `false`. До явного `true` источник не запускается вручную или по расписанию,
+> Флаги `HS_FIRESTONE_STANDARD_AUTHORIZED` и `HS_FIRESTONE_WILD_AUTHORIZED`
+> по умолчанию равны `false`. До явного `true` нужный источник не запускается вручную или по расписанию,
 > сохранённый ранее snapshot не публикуется через dataset/demo/v1, а источник
 > исключён из denominator verified completeness.
 
@@ -866,7 +868,7 @@ Source ID: `vicious_syndicate_radars`, тип `vicious_syndicate_radars`.
 snapshot содержит `completeness_schema_version=1`. К ним относятся, в
 частности, `hsreplay_battlegrounds_minions`,
 `hsreplay_battlegrounds_compositions`, `hsreplay_arena_cards_advanced`,
-`hsreplay_arena_legendaries`, `firestone_standard` и перечисленные ниже
+`hsreplay_arena_legendaries`, `firestone_standard`, `firestone_wild` и перечисленные ниже
 семейства. Схема включает два независимых доказательства:
 
 - `field_availability` у критичных полей отличает реальное значение,

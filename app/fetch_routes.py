@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from .firestone_constructed_sources import FIRESTONE_CONSTRUCTED_FORMATS
 from .config import (
     fetch_backends,
     fetch_direct_enabled,
@@ -20,7 +21,7 @@ from .sources import Source
 _PROXYLESS_API_SOURCE_IDS: frozenset[str] = frozenset(
     {
         *FIRESTONE_BG_SOURCE_IDS,
-        "firestone_standard",
+        *FIRESTONE_CONSTRUCTED_FORMATS,
         "firestone_battlegrounds_comps",
         "firestone_battlegrounds_cards",
         "firestone_battlegrounds_spells",

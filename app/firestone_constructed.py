@@ -11,18 +11,12 @@ import httpx
 from .completeness import COMPLETENESS_SCHEMA_VERSION, row_retrieval_evidence
 from .config import source_operationally_enabled
 from .firestone_comps import _get_static_json
+from .firestone_constructed_sources import (
+    FIRESTONE_CONSTRUCTED_FORMATS,
+    constructed_authorization_flag,
+    constructed_overview_url,
+)
 from .sources import Source
-
-# Firestone's own client loads these two public static snapshots together.
-# Source: https://github.com/Zero-to-Heroes/firestone/blob/master/libs/constructed/common/src/lib/services/constructed-meta-decks-state-builder.service.ts
-FIRESTONE_STANDARD_DECKS_URL = (
-    "https://static.zerotoheroes.com/api/constructed/stats/decks/"
-    "standard/legend/last-patch/overview-from-hourly.gz.json"
-)
-FIRESTONE_STANDARD_ARCHETYPES_URL = (
-    "https://static.zerotoheroes.com/api/constructed/stats/archetypes/"
-    "standard/legend/last-patch/overview-from-hourly.gz.json"
-)
 
 
 def _decode_static_payload(response: httpx.Response, *, label: str) -> dict[str, Any]:
@@ -165,7 +159,7 @@ def _annotate_core_card_availability(
                 "reason": (
                     None
                     if has_core_cards
-                    else "empty_core_cards_without_deterministic_explanation"
+                    else "upstream_explicit_empty_core_cards"
                 ),
             }
         }
@@ -187,19 +181,20 @@ def _annotate_core_card_availability(
                     else (
                         "generic_class_bucket_without_observed_deck_cluster"
                         if explained_empty
-                        else "empty_core_cards_without_deterministic_explanation"
+                        else "upstream_explicit_empty_core_cards"
                     )
                 ),
             }
         }
 
 
-async def fetch_firestone_standard(source: Source) -> dict[str, Any]:
-    """Fetch the Standard Legend last-patch deck and archetype overviews."""
+async def fetch_firestone_constructed(source: Source) -> dict[str, Any]:
+    """Fetch the Legend last-patch deck and archetype overviews for one format."""
+    game_format = FIRESTONE_CONSTRUCTED_FORMATS[source.id]
     if not source_operationally_enabled(source.id):
         raise PermissionError(
-            "Firestone Standard requires written authorization and explicit "
-            "HS_FIRESTONE_STANDARD_AUTHORIZED=true opt-in"
+            f"Firestone {game_format.title()} requires written authorization and explicit "
+            f"{constructed_authorization_flag(source.id)}=true opt-in"
         )
     headers = {
         "accept": "application/json,text/plain,*/*",
@@ -207,12 +202,12 @@ async def fetch_firestone_standard(source: Source) -> dict[str, Any]:
     }
     decks_response, archetypes_response = await asyncio.gather(
         _get_static_json(
-            FIRESTONE_STANDARD_DECKS_URL,
+            constructed_overview_url(source.id, "decks"),
             headers=headers,
             source_id=source.id,
         ),
         _get_static_json(
-            FIRESTONE_STANDARD_ARCHETYPES_URL,
+            constructed_overview_url(source.id, "archetypes"),
             headers=headers,
             source_id=source.id,
         ),
@@ -241,7 +236,7 @@ async def fetch_firestone_standard(source: Source) -> dict[str, Any]:
     )
     _annotate_core_card_availability(decks, archetypes)
     return {
-        "type": "firestone_standard",
+        "type": source.id,
         "completeness_schema_version": COMPLETENESS_SCHEMA_VERSION,
         "row_retrieval": row_retrieval_evidence(
             raw_rows=len(raw_decks) + len(raw_archetypes),
@@ -249,7 +244,7 @@ async def fetch_firestone_standard(source: Source) -> dict[str, Any]:
             normalized_rows=len(decks) + len(archetypes),
             scope="decks+archetypes",
         ),
-        "format": "standard",
+        "format": game_format,
         "rank_bracket": "legend",
         "time_period": "last-patch",
         "metadata": {

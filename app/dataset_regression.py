@@ -4,6 +4,7 @@ from datetime import datetime
 from math import ceil
 from typing import Any
 
+from .firestone_constructed_sources import FIRESTONE_CONSTRUCTED_FORMATS
 from .config import dataset_regression_drop_ratio
 from .firestone_bg_sources import (
     STRUCTURED_TYPE as FIRESTONE_BG_TYPE,
@@ -84,7 +85,7 @@ def estimate_metric_count(source: Source, data: dict[str, Any]) -> int:
         return len(structured.get("decks") or [])
     if stype == "metastats_decks":
         return len(structured.get("decks") or [])
-    if stype == "firestone_standard":
+    if stype in FIRESTONE_CONSTRUCTED_FORMATS:
         return len(structured.get("decks") or []) + len(
             structured.get("archetypes") or []
         )
@@ -167,7 +168,7 @@ def estimate_filled_metric_count(source: Source, data: dict[str, Any]) -> int:
         )
     if stype == "hearthstone_decks":
         return sum(1 for deck in (structured.get("decks") or []) if deck.get("deck_code"))
-    if stype == "firestone_standard":
+    if stype in FIRESTONE_CONSTRUCTED_FORMATS:
         return sum(
             1
             for collection in ("decks", "archetypes")
@@ -344,8 +345,8 @@ def check_dataset_regression(
         extra.update(pool_reset)
         return False, None, extra
     if (
-        previous_structured.get("type") == "firestone_standard"
-        and new_structured.get("type") == "firestone_standard"
+        source.id in FIRESTONE_CONSTRUCTED_FORMATS
+        and previous_structured.get("type") == new_structured.get("type") == source.id
     ):
         collection_counts: dict[str, dict[str, int]] = {}
         for collection in ("decks", "archetypes"):
@@ -361,7 +362,7 @@ def check_dataset_regression(
                 extra["collections"] = collection_counts
                 pct = round(100.0 * (before - after) / before, 1)
                 msg = (
-                    "Dataset regression: Firestone Standard "
+                    f"Dataset regression: Firestone {FIRESTONE_CONSTRUCTED_FORMATS[source.id].title()} "
                     f"{collection} count dropped {before} -> {after} "
                     f"({pct}% decrease, threshold {int(ratio * 100)}%)"
                 )

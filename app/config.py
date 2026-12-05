@@ -344,29 +344,24 @@ def fetch_direct_enabled() -> bool:
     }
 
 
-def firestone_standard_authorized() -> bool:
-    """Require an explicit operator assertion before using Firestone Standard."""
-
-    return os.environ.get(
-        "HS_FIRESTONE_STANDARD_AUTHORIZED", "false"
-    ).strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
-
-
 def source_operationally_enabled(source_id: str) -> bool:
     """Apply fail-closed source-specific authorization policy."""
 
     from .firestone_bg_sources import FIRESTONE_BG_SOURCE_IDS
+    from .firestone_constructed_sources import (
+        FIRESTONE_CONSTRUCTED_FORMATS,
+        constructed_authorization_flag,
+    )
 
     if source_id in FIRESTONE_BG_SOURCE_IDS:
         return os.environ.get(
             "HS_FIRESTONE_BG_AUTHORIZED", "false"
         ).strip().lower() in {"1", "true", "yes", "on"}
-    return source_id != "firestone_standard" or firestone_standard_authorized()
+    if source_id in FIRESTONE_CONSTRUCTED_FORMATS:
+        return os.environ.get(
+            constructed_authorization_flag(source_id), "false"
+        ).strip().lower() in {"1", "true", "yes", "on"}
+    return True
 
 
 def fetch_backends() -> list[str]:

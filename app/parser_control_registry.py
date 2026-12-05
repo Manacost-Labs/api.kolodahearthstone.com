@@ -54,6 +54,7 @@ SECTIONS: tuple[ParserSection, ...] = (
             "hsguru_meta_wild_diamond_4to1",
             "hsguru_meta_wild_top_legend",
             "hsguru_meta_wild_top_5k",
+            "firestone_wild",
         ),
     ),
     ParserSection(
@@ -297,6 +298,7 @@ SOURCE_LABELS_RU: dict[str, str] = {
     "hsreplay_meta_diamond_4to1_1d_firecrawl": "HSReplay · мета Алмаза 4–1",
     "hsreplay_arena_class_pages_firecrawl": "HSReplay · страницы классов Арены",
     "firestone_standard": "Firestone · мета Standard, Легенда, последний патч",
+    "firestone_wild": "Firestone · мета Wild, Легенда, последний патч",
     "firestone_battlegrounds_comps": "Firestone · составы Полей Сражений",
     "firestone_battlegrounds_cards": "Firestone · существа Полей Сражений",
     "firestone_battlegrounds_spells": "Firestone · заклинания Полей Сражений",

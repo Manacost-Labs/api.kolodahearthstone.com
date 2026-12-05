@@ -33,6 +33,8 @@ class TechStackTest(unittest.TestCase):
             api for api in firestone["apis"] if api["name"] == "Standard meta overviews"
         )
         self.assertIn("static.zerotoheroes.com", standard_api["url_pattern"])
+        wild_api = next(api for api in firestone["apis"] if api["name"] == "Wild meta overviews")
+        self.assertIn("/wild/legend/last-patch/", wild_api["url_pattern"])
         self.assertTrue(any("0..1" in strategy for strategy in standard_api.values()))
         self.assertTrue(
             any(

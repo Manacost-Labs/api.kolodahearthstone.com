@@ -39,7 +39,7 @@ class CliTest(unittest.TestCase):
         active_source_ids = [
             source.id
             for source in SOURCES
-            if source.kind == "scrape" and source.id != "firestone_standard"
+            if source.kind == "scrape" and source.id not in {"firestone_standard", "firestone_wild"}
         ]
         results = [
             {"source_id": source_id, "state": "ok"}

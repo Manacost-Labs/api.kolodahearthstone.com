@@ -266,9 +266,11 @@ coverage помечается как `unverifiable`. Реально отсутс
 | GET | `/firecrawl/hsreplay/map` | — | Public | Сохранённая карта HSReplay URLs |
 | GET | `/firecrawl/hsreplay/index` | — | Public | Производный HSReplay index |
 
-`firestone_standard` отключён по умолчанию. Только после получения письменного
-разрешения Firestone/ZeroToHeroes оператор может явно установить
-`HS_FIRESTONE_STANDARD_AUTHORIZED=true`. Пока флаг выключен, источник не делает
+`firestone_standard` и `firestone_wild` собирают колоды и архетипы
+Легенды за `last-patch`. Для каждого формата действует отдельный флаг
+`HS_FIRESTONE_STANDARD_AUTHORIZED` или `HS_FIRESTONE_WILD_AUTHORIZED`.
+По умолчанию оба выключены. Оператор включает нужный формат после получения
+письменного разрешения Firestone/ZeroToHeroes. Пока флаг выключен, источник не делает
 сетевых запросов, исключён из scheduled refresh и denominator проверки 99%, а
 ранее сохранённый snapshot скрыт из raw dataset, demo и REST v1. Операционный
 health и stale-monitor также не считают такой источник неисправным.

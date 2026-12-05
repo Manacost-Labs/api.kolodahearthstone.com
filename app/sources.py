@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from urllib.parse import urldefrag
 
 from .firestone_bg_sources import FIRESTONE_BG_SLICES
+from .firestone_constructed_sources import FIRESTONE_CONSTRUCTED_FORMATS, constructed_overview_url
 from .hsreplay_card_periods import HSREPLAY_CARD_PERIOD_SOURCE_SPECS
 from .trinket_slices import TRINKET_SLICE_PARAMETERS, trinket_slice_source_id
 
@@ -287,16 +288,19 @@ SOURCES: tuple[Source, ...] = (
         "battlegrounds",
         description="Firestone Battlegrounds compositions.",
     ),
-    Source(
-        "firestone_standard",
-        "https://static.zerotoheroes.com/api/constructed/stats/decks/standard/legend/last-patch/overview-from-hourly.gz.json",
-        "firestone",
-        "ranked",
-        description=(
-            "Firestone Standard meta decks and archetypes, Legend, last patch; "
-            "two direct ZeroToHeroes CDN snapshots."
-        ),
-        stale_hours=36,
+    *(
+        Source(
+            source_id,
+            constructed_overview_url(source_id, "decks"),
+            "firestone",
+            "ranked",
+            description=(
+                f"Firestone {game_format.title()} meta decks and archetypes, Legend, last patch; "
+                "two direct ZeroToHeroes CDN snapshots."
+            ),
+            stale_hours=36,
+        )
+        for source_id, game_format in FIRESTONE_CONSTRUCTED_FORMATS.items()
     ),
     Source(
         "firestone_battlegrounds_cards",

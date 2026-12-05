@@ -28,6 +28,7 @@ def _schedule(inventory: dict[str, object], schedule_id: str) -> dict[str, objec
 def test_schedule_inventory_is_versioned_and_covers_every_parser_source_and_section(monkeypatch) -> None:
     monkeypatch.delenv("HS_FIRESTONE_BG_AUTHORIZED", raising=False)
     monkeypatch.delenv("HS_FIRESTONE_STANDARD_AUTHORIZED", raising=False)
+    monkeypatch.delenv("HS_FIRESTONE_WILD_AUTHORIZED", raising=False)
     inventory = build_schedule_inventory(
         at=datetime(2026, 7, 21, 0, 0, tzinfo=UTC),
         include_runtime=False,
@@ -51,7 +52,9 @@ def test_schedule_inventory_is_versioned_and_covers_every_parser_source_and_sect
         for section_id in schedule["sectionIds"]
     }
 
-    assert scheduled_sources == set(SOURCE_BY_ID) - {"firestone_standard", *FIRESTONE_BG_SOURCE_IDS}
+    assert scheduled_sources == set(SOURCE_BY_ID) - {
+        "firestone_standard", "firestone_wild", *FIRESTONE_BG_SOURCE_IDS
+    }
     assert scheduled_sections == set(SECTION_BY_ID) - {"battlegrounds-firestone"}
     assert set(inventory["sources"]) == set(SOURCE_TO_SECTION)
     assert set(inventory["sections"]) == set(SECTION_BY_ID)

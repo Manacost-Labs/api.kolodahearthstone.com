@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
+from .firestone_constructed_sources import FIRESTONE_CONSTRUCTED_FORMATS
 from .completeness import (
     ARENA_LEGENDARY_EXPECTED_BUCKETS,
     COMPLETENESS_SCHEMA_VERSION,
@@ -74,10 +75,14 @@ FIELD_UNAVAILABLE_REASONS: dict[str, dict[str, frozenset[str]]] = {
         "winrate": frozenset({"upstream_unavailable_at_zero_pick_rate"}),
         "score": frozenset({"upstream_score_not_reported"}),
     },
-    "firestone_standard": {
-        "core_cards": frozenset(
-            {"generic_class_bucket_without_observed_deck_cluster"}
-        ),
+    **{
+        source_id: {
+            "core_cards": frozenset({
+                "generic_class_bucket_without_observed_deck_cluster",
+                "upstream_explicit_empty_core_cards",
+            }),
+        }
+        for source_id in FIRESTONE_CONSTRUCTED_FORMATS
     },
 }
 # Preserve upstream rows even when HSReplay explicitly withholds placement metrics.
@@ -90,11 +95,12 @@ for _trinket_source in (*TRINKET_SLICE_SOURCE_IDS,
     }
 
 FIELD_UNEXPLAINED_REASONS: dict[str, dict[str, frozenset[str]]] = {
-    "firestone_standard": {
+    source_id: {
         "core_cards": frozenset(
             {"empty_core_cards_without_deterministic_explanation"}
         ),
-    },
+    }
+    for source_id in FIRESTONE_CONSTRUCTED_FORMATS
 }
 EXPLAINED_ROW_DROP_REASONS: dict[str, frozenset[str]] = {
     source_id: frozenset()
@@ -103,7 +109,7 @@ EXPLAINED_ROW_DROP_REASONS: dict[str, frozenset[str]] = {
         "hsreplay_battlegrounds_compositions",
         "hsreplay_arena_cards_advanced",
         "hsreplay_arena_legendaries",
-        "firestone_standard",
+        *FIRESTONE_CONSTRUCTED_FORMATS,
     )
 }
 for _hsguru_matchups_source_id in (
@@ -441,30 +447,33 @@ CONTRACTS: dict[str, SourceContract] = {
         regression_drop_ratio=0.85,
         fallback_policy="api_only",
     ),
-    "firestone_standard": SourceContract(
-        source_id="firestone_standard",
-        structured_type="firestone_standard",
-        allow_browser_fallback=False,
-        min_rows=20,
-        min_collection_rows=(("decks", 10), ("archetypes", 10)),
-        critical_fields=(
-            "archetype_id",
-            "archetype_name",
-            "player_class",
-            "games",
-            "wins",
-            "winrate",
-            "core_cards",
-        ),
-        min_field_fill_rate=0.80,
-        regression_drop_ratio=0.50,
-        volatility="patch",
-        fallback_policy="api_only",
-        recommendation=(
-            "Use the two direct ZeroToHeroes Standard overview snapshots; "
-            "preserve the previous valid dataset if either collection regresses."
-        ),
-    ),
+    **{
+        source_id: SourceContract(
+            source_id=source_id,
+            structured_type=source_id,
+            allow_browser_fallback=False,
+            min_rows=20,
+            min_collection_rows=(("decks", 10), ("archetypes", 10)),
+            critical_fields=(
+                "archetype_id",
+                "archetype_name",
+                "player_class",
+                "games",
+                "wins",
+                "winrate",
+                "core_cards",
+            ),
+            min_field_fill_rate=0.80,
+            regression_drop_ratio=0.50,
+            volatility="patch",
+            fallback_policy="api_only",
+            recommendation=(
+                "Use the two direct ZeroToHeroes overview snapshots for the selected format; "
+                "preserve the previous valid dataset if either collection regresses."
+            ),
+        )
+        for source_id in FIRESTONE_CONSTRUCTED_FORMATS
+    },
     "firestone_battlegrounds_cards": SourceContract(
         source_id="firestone_battlegrounds_cards",
         structured_type="bg_card_stats",
@@ -813,7 +822,7 @@ def _rows_for_structured(structured: dict[str, Any]) -> list[dict[str, Any]]:
         ]
     if stype == "metastats_decks":
         return [row for row in (structured.get("decks") or []) if isinstance(row, dict)]
-    if stype == "firestone_standard":
+    if stype in FIRESTONE_CONSTRUCTED_FORMATS:
         return [
             row
             for collection in ("decks", "archetypes")
@@ -1682,7 +1691,7 @@ def contract_quality_report(
             identity_specs.append(("compositions", rows, "composition_id"))
         elif source_id == "hsreplay_arena_legendaries":
             identity_specs.append(("groups", rows, "key_card.card_id"))
-        elif source_id == "firestone_standard":
+        elif source_id in FIRESTONE_CONSTRUCTED_FORMATS:
             identity_specs.extend(
                 (
                     (

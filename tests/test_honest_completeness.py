@@ -6,7 +6,7 @@ from app.completeness import (
     ARENA_LEGENDARY_EXPECTED_BUCKETS,
     row_retrieval_evidence,
 )
-from app.firestone_standard import (
+from app.firestone_constructed import (
     _annotate_core_card_availability,
     _normalize_archetype,
 )
@@ -414,7 +414,7 @@ def test_firestone_empty_unclustered_archetype_has_explicit_reason() -> None:
     }
 
 
-def test_firestone_non_generic_empty_core_cards_remain_unexplained() -> None:
+def test_firestone_non_generic_empty_core_cards_are_explicitly_unavailable() -> None:
     archetypes = [
         _normalize_archetype(
             {
@@ -435,14 +435,14 @@ def test_firestone_non_generic_empty_core_cards_remain_unexplained() -> None:
 
     assert archetypes[0]["field_availability"]["core_cards"] == {
         "available": False,
-        "reason": "empty_core_cards_without_deterministic_explanation",
+        "reason": "upstream_explicit_empty_core_cards",
     }
     assert field_availability_status(
         "firestone_standard",
         archetypes[0],
         "core_cards",
         require_descriptor=True,
-    )[0] == "unexplained_missing"
+    )[0] == "explained_unavailable"
 
 
 def test_contract_separates_metric_availability_from_retrieval_completeness() -> None:

@@ -315,26 +315,35 @@ def _site_cards() -> list[dict[str, Any]]:
             "firestone",
             "Firestone",
             "https://www.firestoneapp.com/",
-            "Battlegrounds, Arena и Standard-статистика из JSON/CDN источников Firestone.",
+            "Battlegrounds, Arena и мета Standard/Wild из JSON/CDN источников Firestone.",
             frontend=[
                 "Modern SPA на firestoneapp.com.",
                 "UI фильтры соответствуют query parameters: tavern tiers, turns, arena mode/time filters.",
             ],
             backend=[
                 "Используются JSON/API endpoints и static.zerotoheroes.com CDN snapshots.",
-                "Данные уже агрегированы: Standard decks/archetypes, cards, comps, Arena и BG.",
+                "Данные уже агрегированы: Standard/Wild decks/archetypes, cards, comps, Arena и BG.",
             ],
             hosting=[
                 "HTTPS/API не требует premium session; это не заменяет разрешение на использование данных.",
-                "В parser tier это light_api/firestone_api; Standard делает два direct CDN GET без платных scrape-провайдеров и residential proxy.",
+                "В parser tier это light_api/firestone_api; каждый ранговый формат делает два прямых запроса к CDN без платных scrape-провайдеров и residential proxy.",
             ],
             apis=[
-                {
-                    "name": "Standard meta overviews",
-                    "url_pattern": "https://static.zerotoheroes.com/api/constructed/stats/{decks|archetypes}/standard/legend/last-patch/overview-from-hourly.gz.json",
-                    "type": "gzip/json CDN",
-                    "used_for": "Колоды и архетипы Standard Legend за последний патч; winrate — доля 0..1.",
-                },
+                *(
+                    {
+                        "name": f"{game_format.title()} meta overviews",
+                        "url_pattern": (
+                            "https://static.zerotoheroes.com/api/constructed/stats/"
+                            f"{{decks|archetypes}}/{game_format}/legend/last-patch/overview-from-hourly.gz.json"
+                        ),
+                        "type": "gzip/json CDN",
+                        "used_for": (
+                            f"Колоды и архетипы {game_format.title()} на Легенде за последний патч. "
+                            "Винрейт указан как доля 0..1."
+                        ),
+                    }
+                    for game_format in ("standard", "wild")
+                ),
                 {
                     "name": "Battlegrounds cards/spells",
                     "url_pattern": "https://www.firestoneapp.com/battlegrounds/cards?time=past-three&tavernTiers=...&turns=10&type={spell?}",
@@ -356,15 +365,15 @@ def _site_cards() -> list[dict[str, Any]]:
             ],
             parser_strategy=[
                 "API-first через firestone_api.",
-                "Standard-набор параллельно загружает два CDN-среза и требует минимум 10 decks + 10 archetypes.",
+                "Набор каждого формата параллельно загружает два CDN-среза и требует минимум 10 decks + 10 archetypes.",
                 "Нормализация карт через HearthstoneJSON.",
                 "Quality gates проверяют схему, семантику, объём, deck codes и регрессию до публикации; при отказе остаётся LKG.",
             ],
-            auth="Серверная сессия не требуется. Публичное/коммерческое включение firestone_standard требует письменного разрешения Firestone/ZeroToHeroes.",
+            auth="Серверная сессия не требуется. Публичное/коммерческое включение firestone_standard или firestone_wild требует письменного разрешения Firestone/ZeroToHeroes.",
             risks=[
                 "Изменение query parameters или структуры app JSON.",
                 "Семантика period filters может отличаться от HSReplay.",
-                "Firestone Terms of Service: https://github.com/Zero-to-Heroes/firestone/blob/master/tos.md; не включать firestone_standard публично/коммерчески без письменного разрешения.",
+                "Firestone Terms of Service: https://github.com/Zero-to-Heroes/firestone/blob/master/tos.md; публичное или коммерческое использование меты требует письменного разрешения.",
             ],
         ),
         site(
