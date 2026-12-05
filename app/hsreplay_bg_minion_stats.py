@@ -154,10 +154,20 @@ def slice_quality_errors(
     allow_drop = os.environ.get("HS_BG_MINION_STATS_ALLOW_POOL_DROP", "").strip() == "1"
     if previous_total and not allow_drop and len(dbf_ids) < previous_total * (1 - MAX_MINION_DROP_RATIO):
         errors.append(f"minion list regressed ({len(dbf_ids)} vs previous {previous_total})")
-    normal = [row for row in summaries if row["variant"] == "normal"]
-    fill = sum(row["popularity"] is not None for row in normal) / max(len(normal), 1)
-    if fill < MIN_POPULARITY_FILL:
-        errors.append(f"normal popularity fill too low ({fill:.1%})")
+    # Rolling periods can contain cards retired earlier in the window. HSReplay
+    # supplies an explicit empty round series for some rows. Those cards are
+    # still valid catalog rows but have no denominator for popularity.
+    with_rounds = {m["dbf_id"] for m in minions if m["rounds"]["normal"]}
+    covered = sum(
+        row["popularity"] is not None
+        for row in summaries
+        if row["variant"] == "normal" and row["dbf_id"] in with_rounds
+    )
+    fill = covered / max(len(with_rounds), 1)
+    if fill < MIN_POPULARITY_FILL or covered < MIN_MINIONS * MIN_POPULARITY_FILL:
+        errors.append(
+            f"normal popularity fill too low ({covered}/{len(with_rounds)} with rounds; {fill:.1%})"
+        )
     checks = [("purchases", purchases, MIN_PURCHASE_COVERAGE), ("medians", medians, MIN_MEDIAN_COVERAGE)]
     if slice_.positions:
         overall = [row for row in positions if row["composition_id"] == ALL_COMPOSITIONS]
@@ -356,12 +366,13 @@ async def _refresh_unlocked(
         }
         for snapshot in current.values()
     ]
+    primary_fetched_at = primary["fetched_at"] if primary else None
     if primary_ok and compact:
         save_dataset(
             SOURCE_ID,
             {
                 "state": SourceState.OK,
-                "fetched_at": fetched_at,
+                "fetched_at": primary_fetched_at,
                 "http_status": 200,
                 "final_url": PAGE_URL,
                 "content_length": None,
@@ -369,7 +380,7 @@ async def _refresh_unlocked(
                 "data": {
                     "structured": {
                         "type": "bg_minion_stats",
-                        "fetched_at": fetched_at,
+                        "fetched_at": primary_fetched_at,
                         "filters": {"mmr_percentile": DEFAULT_MMR, "time_range": DEFAULT_TIME_RANGE},
                         "slices": published_slices,
                         "minions": compact,
@@ -379,7 +390,7 @@ async def _refresh_unlocked(
             },
         )
     previous_dataset = load_dataset(SOURCE_ID) or {}
-    status_fetched_at = fetched_at if primary_ok else previous_dataset.get("fetched_at") or fetched_at
+    status_fetched_at = primary_fetched_at or previous_dataset.get("fetched_at") or fetched_at
     detail = ", ".join(f"{row['mmr_percentile']}/{row['time_range']}={row['state']}" for row in results)
     status: dict[str, Any] = {
         "source_id": SOURCE_ID,

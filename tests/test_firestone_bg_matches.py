@@ -512,3 +512,18 @@ def test_catalogue_persists_unattempted_matches_before_the_window_rotates(monkey
     assert second["catalogue_newly_queued"] == second["catalogue_rows"] == second["library_partial"] == 0
     assert second["outside_catalogue_attempted"] == 1 and second["library_complete"] == 2
     assert _collect(serve)["attempted"] == 0
+
+
+def test_board_history_coverage_reports_missing_turns_without_faking_boards():
+    from app.firestone_bg_match_store import _board_history_coverage
+
+    history = {"boardHistory": [
+        {"turn": 1, "board": []}, {"turn": 3, "board": [{"cardID": "TEST"}]},
+        {"turn": 3, "board": []}, {"turn": 4}, {"turn": True, "board": []},
+    ]}
+    assert _board_history_coverage(history, 4) == {
+        "expected_turns": 4, "recorded_turns": [1, 3], "missing_turns": [2, 4], "complete": False,
+    }
+    assert _board_history_coverage(history, 2**31)["complete"] is None
+    assert _board_history_coverage(None, 4)["complete"] is None
+    assert _board_history_coverage({"boardHistory": [{"turn": 1, "board": []}]}, 1)["complete"] is True

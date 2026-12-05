@@ -416,6 +416,7 @@ _TRINKET_SKIP = {
 }
 
 TRINKET_TRIBE_RU_TO_EN = {
+    "Аберрация": "Aberration",
     "Зверь": "Beast",
     "Демон": "Demon",
     "Дракон": "Dragon",
@@ -430,6 +431,7 @@ TRINKET_TRIBE_RU_TO_EN = {
     "Нежить": "Undead",
 }
 TRINKET_TRIBE_EN_TO_RU = {
+    "Aberration": "Аберрация",
     "Beast": "Зверь",
     "Demon": "Демон",
     "Dragon": "Дракон",
@@ -442,6 +444,7 @@ TRINKET_TRIBE_EN_TO_RU = {
     "Undead": "Нежить",
 }
 TRINKET_TRIBE_EN_PLURAL = {
+    "Aberration": "Aberrations",
     "Beast": "Beasts",
     "Demon": "Demons",
     "Dragon": "Dragons",

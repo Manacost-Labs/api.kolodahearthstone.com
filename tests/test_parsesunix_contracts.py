@@ -64,7 +64,7 @@ def test_hsreplay_trinkets_contract_requires_real_metric_shape() -> None:
                 "trinket_dbf_id": 123,
                 "group": "lesser",
                 "pick_rate": 0.2,
-                "avg_final_placement": 4.1,
+                "avg_final_placement": None,
             }
         ]
     ).ljust(120)

@@ -1,0 +1,14 @@
+[Unit]
+Description=Refresh Firestone Battlegrounds Solo and Duos heroes in Docker
+Requires=hs-data-api-docker.service
+After=hs-data-api-docker.service network-online.target
+
+[Service]
+Type=oneshot
+SuccessExitStatus=10
+TimeoutStartSec=10min
+WorkingDirectory=/srv/hs-data-api
+ExecStartPre=-/usr/bin/docker rm -f %N
+ExecStart=/usr/bin/docker compose -f /srv/hs-data-api/docker-compose.yml run --rm --name %N api python -m app.cli refresh --firestone-bg-heroes --scheduled --require-all-ok --schedule-id refresh-firestone-bg-heroes
+ExecStopPost=-/usr/bin/docker stop --time 20 %N
+ExecStopPost=-/usr/bin/docker rm -f %N

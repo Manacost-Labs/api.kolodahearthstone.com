@@ -147,6 +147,9 @@ def _slices() -> list[FirestoneBgSlice]:
 
 FIRESTONE_BG_SLICES = {item.source_id: item for item in _slices()}
 FIRESTONE_BG_SOURCE_IDS = frozenset(FIRESTONE_BG_SLICES)
+FIRESTONE_BG_HERO_SOURCE_IDS = frozenset(
+    source_id for source_id, spec in FIRESTONE_BG_SLICES.items() if spec.feed == "heroes"
+)
 
 
 def snapshot_from_payload(source_id: str, payload: Any) -> dict[str, Any]:

@@ -13,6 +13,7 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from .config import data_dir, source_operationally_enabled
+from .firestone_bg_sources import FIRESTONE_BG_HERO_SOURCE_IDS
 from .hsreplay_card_periods import HSREPLAY_CARD_PERIOD_SOURCE_IDS
 from .parser_control_registry import SOURCE_TO_SECTION
 from .post_patch_policy import EARLY_SOURCE_IDS
@@ -20,7 +21,7 @@ from .source_tiers import LIGHT_API_IDS, MEDIUM_API_IDS
 from .sources import SOURCE_BY_ID
 
 SCHEDULE_INVENTORY_SCHEMA_VERSION = 2
-SCHEDULE_INVENTORY_VERSION = "2026-10-25.7"
+SCHEDULE_INVENTORY_VERSION = "2026-12-05.1"
 SCHEDULE_TIMEZONE = "Europe/Warsaw"
 
 _SYSTEMCTL_SEARCH_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
@@ -92,6 +93,15 @@ _SCHEDULES: tuple[_ScheduleSpec, ...] = (
         source_ids=frozenset(LIGHT_API_IDS | MEDIUM_API_IDS),
         recurrence="daily",
         local_times=_times((18, 0)),
+    ),
+    _ScheduleSpec(
+        id="refresh-firestone-bg-heroes",
+        label="Дополнительные обновления героев Firestone в 00:35, 06:35 и 12:35",
+        systemd_unit="hs-data-api-docker-refresh-firestone-bg-heroes.timer",
+        on_calendar=("*-*-* 00,06,12:35:00 Europe/Warsaw",),
+        source_ids=FIRESTONE_BG_HERO_SOURCE_IDS,
+        recurrence="daily",
+        local_times=_times((0, 35), (6, 35), (12, 35)),
     ),
     _ScheduleSpec(
         id="refresh-fun-decks-standard",
@@ -336,13 +346,12 @@ _SCHEDULES: tuple[_ScheduleSpec, ...] = (
     ),
     _ScheduleSpec(
         id="refresh-bg-minions-db",
-        label="По понедельникам и четвергам в 03:45",
+        label="Ежедневно в 03:45 — каталог существ",
         systemd_unit="hs-data-api-docker-refresh-bg-minions-db.timer",
-        on_calendar=("Mon,Thu *-*-* 03:45:00 Europe/Warsaw",),
+        on_calendar=("*-*-* 03:45:00 Europe/Warsaw",),
         source_ids=frozenset({"hsreplay_battlegrounds_minions"}),
-        recurrence="weekly",
+        recurrence="daily",
         local_times=_times((3, 45)),
-        weekdays=(0, 3),
     ),
     _ScheduleSpec(
         id="refresh-bg-minion-stats",
@@ -964,6 +973,8 @@ def build_schedule_inventory(
             for source_id in spec.source_ids
             if source_operationally_enabled(source_id)
         )
+        if not source_ids:
+            continue
         nominal_next_run = _next_run(spec, at=moment) if condition_met else None
         runtime = runtime_units.get(spec.systemd_unit)
         if not isinstance(runtime, dict):

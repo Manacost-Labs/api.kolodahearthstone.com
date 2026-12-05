@@ -86,6 +86,7 @@ class MetaEnvelope(BaseModel, Generic[T, M]):
 class BgHeroListMeta(ApiMeta):
     list_fetched_at: str | None = None
     details_fetched_at: str | None = None
+    details_stale: bool = False
     list_source_id: str | None = None
 
 
@@ -207,6 +208,7 @@ class BgMinionStatsHistory(BaseModel):
 
 
 class BgMinionStatsSlice(BaseModel):
+    stale: bool
     mmr_percentile: str
     time_range: str
     snapshot_id: int

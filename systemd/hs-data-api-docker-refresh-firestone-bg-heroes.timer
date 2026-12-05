@@ -1,0 +1,10 @@
+[Unit]
+Description=Additional Firestone Battlegrounds hero refreshes between daily API runs
+
+[Timer]
+OnCalendar=*-*-* 00,06,12:35:00 Europe/Warsaw
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

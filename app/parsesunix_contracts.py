@@ -87,7 +87,8 @@ def hsreplay_json_response_contract(url: str) -> ResponseContract:
                 "0.trinket_dbf_id",
                 "0.group",
                 "0.pick_rate",
-                "0.avg_final_placement",
+                # Placement may be explicitly null; the dedicated row
+                # parser validates key presence and the full distribution.
             ),
             min_body_bytes=100,
         )

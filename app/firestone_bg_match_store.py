@@ -367,6 +367,27 @@ def group_matches(*, day: str | None, patch: str | None, tribe: str | None,
         return [dict(row) for row in rows]
 
 
+def _board_history_coverage(post_match: dict[str, Any] | None, turns: int | None) -> dict[str, Any]:
+    history = post_match.get("boardHistory") if isinstance(post_match, dict) else None
+    recorded = sorted({
+        entry["turn"]
+        for entry in history
+        if isinstance(entry, dict)
+        and isinstance(entry.get("board"), list)
+        and type(entry.get("turn")) is int
+        and entry["turn"] > 0
+    }) if isinstance(history, list) else []
+    # Missing entries are unknown, not empty boards. The archive's ordinary
+    # "complete" flag still only describes the presence of its two artifacts.
+    missing = sorted(set(range(1, turns + 1)) - set(recorded)) if turns and 1 <= turns <= 100 else None
+    return {
+        "expected_turns": turns if missing is not None else None,
+        "recorded_turns": recorded,
+        "missing_turns": missing,
+        "complete": not missing if missing is not None and isinstance(history, list) else None,
+    }
+
+
 def get_match(review_id: str) -> dict[str, Any] | None:
     if not library_path().exists():
         return None
@@ -378,10 +399,12 @@ def get_match(review_id: str) -> dict[str, Any] | None:
         ).fetchone()
     if record is None:
         return None
+    post_match = json.loads(record["post_match"]) if record["post_match"] else None
     return {
         **_summary(record),
         "catalogue": json.loads(record["catalogue"]),
-        "post_match": json.loads(record["post_match"]) if record["post_match"] else None,
+        "post_match": post_match,
+        "board_history_coverage": _board_history_coverage(post_match, record["turns"]),
         "final_board": json.loads(record["final_board"]) if record["final_board"] else None,
     }
 

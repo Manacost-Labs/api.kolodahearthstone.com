@@ -319,6 +319,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Honor per-section enable/disable controls for a scheduled run.",
     )
     refresh.add_argument(
+        "--firestone-bg-heroes",
+        action="store_true",
+        help="Select the configured Firestone Solo and Duos hero snapshots.",
+    )
+    refresh.add_argument(
         "--schedule-id",
         help="Bind a scheduled run to an existing durable ledger occurrence.",
     )
@@ -2280,6 +2285,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         return exit_code
     if args.command == "refresh":
+        if args.firestone_bg_heroes:
+            from .firestone_bg_sources import FIRESTONE_BG_HERO_SOURCE_IDS
+
+            args.source = sorted(set(args.source) | FIRESTONE_BG_HERO_SOURCE_IDS)
         if not args.all and not args.source and not args.tier:
             print("Use --all, --tier TIER, or --source SOURCE_ID", file=sys.stderr)
             return 2

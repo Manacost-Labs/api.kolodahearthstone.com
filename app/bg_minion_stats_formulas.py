@@ -197,7 +197,7 @@ def parse_minion_list(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
             raise MinionStatsPayloadError(f"{query}: composition_ids must be integers")
         variants: dict[str, list[dict[str, Any]]] = {}
         for variant, field in (("normal", "normal_aggregates"), ("golden", "premium_aggregates")):
-            aggregates = row.get(field) or []
+            aggregates = row.get(field)
             if not isinstance(aggregates, list):
                 raise MinionStatsPayloadError(f"{query}: {field} must be a list")
             parsed = [_parse_aggregate(item, query) for item in aggregates]
