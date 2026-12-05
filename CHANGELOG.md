@@ -13,7 +13,8 @@
   состава или самый частый тип ключевых существ). Таймер
   `hs-data-api-docker-refresh-bg-hero-stats.timer` каждые 6 часов (03:25, 09:25,
   15:25, 21:25), команда `refresh-bg-hero-stats`. Неудачный или подозрительный
-  ответ оставляет прошлый снимок. `/v1/battlegrounds/heroes` и
+  ответ оставляет прошлый снимок; одинаковые ответы разных MMR одного периода
+  (истёкшая premium-сессия) не публикуются. `/v1/battlegrounds/heroes` и
   `/api/bg/heroes` не меняются. Только добавления.
 - `GET /v1/battlegrounds/timewarped`: у строк новые поля `mechanics`
   (объединение `mechanics` и `referencedTags` HearthstoneJSON enUS,

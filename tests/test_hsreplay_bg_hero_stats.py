@@ -22,6 +22,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures/hsreplay_bg_hero_stats"
 TOP50_LAST7 = json.loads(
     gzip.decompress((FIXTURES / "top50_last7.json.gz").read_bytes())
 )
+ALL_LAST7 = json.loads(gzip.decompress((FIXTURES / "all_last7.json.gz").read_bytes()))
 # A narrow slice: 19 heroes without placement statistics, 86 without composition.
 TOP5_PATCH = json.loads(
     gzip.decompress((FIXTURES / "top5_current_patch.json.gz").read_bytes())
@@ -38,6 +39,8 @@ RAYNOR = 118509  # BG31_HERO_801, no statistics in TOP_5 / current patch
 KNOWN_HEROES = {DREST, HOGGARR, LOH, RAYNOR, 101345, 105314}
 DEFAULT = hs.HeroStatsSlice(hs.DEFAULT_MMR, hs.DEFAULT_TIME_RANGE)
 TOP5 = hs.HeroStatsSlice("TOP_5_PERCENT", "CURRENT_BATTLEGROUNDS_PATCH")
+ALL7 = hs.HeroStatsSlice("ALL", "LAST_7_DAYS")
+REAL_ANSWERS = {DEFAULT.key: TOP50_LAST7, ALL7.key: ALL_LAST7, TOP5.key: TOP5_PATCH}
 URL = "/v1/battlegrounds/heroes/stats"
 
 
@@ -122,10 +125,24 @@ def isolated(tmp_path, monkeypatch):
     hero_details._hero_compositions_cache.clear()
 
 
+def _slice_answer(key: str) -> dict[str, Any]:
+    """The live answer of a slice, or a Top-50% variant: MMR slices never match."""
+
+    if key in REAL_ANSWERS:
+        return REAL_ANSWERS[key]
+    salt = [slice_.key for slice_ in hs.DEFAULT_SLICES].index(key) + 1
+    return {
+        "data": [
+            {**row, "pick_rate": round(min(100.0, row["pick_rate"] + salt / 100), 2)}
+            for row in TOP50_LAST7["data"]
+        ]
+    }
+
+
 def _fetcher(
     *,
     answers: dict[str, Any] | None = None,
-    default: Any = TOP50_LAST7,
+    default: Any = None,
     calls: list[str] | None = None,
 ):
     async def fetch(url: str, cache_key: str) -> Any:
@@ -136,7 +153,12 @@ def _fetcher(
             f"{query['BattlegroundsMMRPercentile'][0]}:"
             f"{query['BattlegroundsTimeRange'][0]}"
         )
-        answer = (answers or {}).get(key, default)
+        if answers and key in answers:
+            answer = answers[key]
+        elif default is not None:
+            answer = default
+        else:
+            answer = _slice_answer(key)
         if isinstance(answer, BaseException):
             raise answer
         return copy.deepcopy(answer)
@@ -388,14 +410,114 @@ def test_a_failure_is_never_stored_as_data(isolated) -> None:
     assert load_status(hs.SOURCE_ID)["state"] == "fetch_error"
 
 
+def test_the_live_all_players_slice_differs_from_top_50() -> None:
+    all_rows, all_bad = hs.parse_payload(ALL_LAST7)
+    top50_rows, _ = hs.parse_payload(TOP50_LAST7)
+
+    assert (len(all_rows), all_bad) == (118, 0)
+    assert hs.content_hash(all_rows) != hs.content_hash(top50_rows)
+    assert _row(all_rows, HOGGARR)["avg_placement"] == 4.402
+    assert hs.check_slice(all_rows, bad=0) == []
+
+
+def test_one_answer_for_every_mmr_is_not_published(isolated) -> None:
+    # A lapsed premium session that HSReplay answers with its default list.
+    result = _refresh(slices=hs.DEFAULT_SLICES, default=TOP50_LAST7)
+
+    assert not result["published"] and result["state"] == "fetch_error"
+    assert {row["state"] for row in result["slices"]} == {"quality_rejected"}
+    assert all(
+        "premium session may have lapsed" in row["error"] for row in result["slices"]
+    )
+    assert load_dataset(hs.SOURCE_ID) is None
+    status = load_status(hs.SOURCE_ID)
+    assert status["state"] == "fetch_error"
+    assert "identical to the" in status["last_refresh_error"]
+
+
+def test_only_the_identical_mmr_pair_is_rejected(isolated) -> None:
+    result = _refresh(
+        slices=(DEFAULT, ALL7, TOP5),
+        answers={ALL7.key: TOP50_LAST7},
+    )
+
+    states = {f"{row['mmr']}:{row['period']}": row for row in result["slices"]}
+    assert {key: row["state"] for key, row in states.items()} == {
+        DEFAULT.key: "quality_rejected",
+        ALL7.key: "quality_rejected",
+        TOP5.key: "stored",
+    }
+    assert states[DEFAULT.key]["error"].startswith(
+        "identical to the ALL slice of LAST_7_DAYS"
+    )
+    assert states[ALL7.key]["error"].startswith(
+        "identical to the TOP_50_PERCENT slice of LAST_7_DAYS"
+    )
+    assert result["published_slices"] == [TOP5.key]
+    assert result["state"] == "partial"
+
+
+def test_a_slice_identical_to_another_stored_mmr_is_rejected(isolated) -> None:
+    _refresh()  # the live TOP_50_PERCENT / LAST_7_DAYS answer
+    before = load_dataset(hs.SOURCE_ID)
+
+    result = _refresh(slices=(ALL7,), answers={ALL7.key: TOP50_LAST7})
+
+    assert result["slices"][0]["state"] == "quality_rejected"
+    assert "TOP_50_PERCENT" in result["slices"][0]["error"]
+    assert load_dataset(hs.SOURCE_ID) == before
+
+
+def test_rereading_an_unchanged_slice_still_publishes(isolated) -> None:
+    _refresh()
+
+    result = _refresh()
+
+    assert result["published"]
+    assert (result["slices"][0]["state"], result["slices"][0]["changed"]) == (
+        "stored",
+        False,
+    )
+
+
+def test_identical_mmr_slices_compare_only_other_mmrs_of_one_period() -> None:
+    patch = hs.HeroStatsSlice("ALL", "CURRENT_BATTLEGROUNDS_PATCH")
+    stored_top50 = {
+        DEFAULT.key: {
+            "mmr": "TOP_50_PERCENT",
+            "period": "LAST_7_DAYS",
+            "content_hash": "h1",
+        }
+    }
+
+    # The same numbers in two periods of one MMR are not suspicious.
+    assert (
+        hs.identical_mmr_slices({ALL7.key: (ALL7, "h1"), patch.key: (patch, "h1")}, {})
+        == {}
+    )
+    assert hs.identical_mmr_slices(
+        {ALL7.key: (ALL7, "h1"), DEFAULT.key: (DEFAULT, "h1")}, {}
+    ) == {ALL7.key: "TOP_50_PERCENT", DEFAULT.key: "ALL"}
+    # A slice compared with its own stored snapshot is an unchanged re-read.
+    assert hs.identical_mmr_slices({DEFAULT.key: (DEFAULT, "h1")}, stored_top50) == {}
+    # A stored MMR read again in this run counts with its new content only.
+    assert (
+        hs.identical_mmr_slices(
+            {ALL7.key: (ALL7, "h1"), DEFAULT.key: (DEFAULT, "h2")}, stored_top50
+        )
+        == {}
+    )
+    assert hs.identical_mmr_slices({ALL7.key: (ALL7, "h1")}, stored_top50) == {
+        ALL7.key: "TOP_50_PERCENT"
+    }
+
+
 # --- read API -------------------------------------------------------------------------
 
 
 @pytest.fixture()
 def client(isolated):
-    _refresh(
-        slices=hs.DEFAULT_SLICES, answers={TOP5.key: TOP5_PATCH}, default=TOP50_LAST7
-    )
+    _refresh(slices=hs.DEFAULT_SLICES)
     from app.main import app
 
     return TestClient(app)
@@ -728,6 +850,21 @@ def test_without_the_card_base_the_statistics_stay_but_are_not_cached(
     assert "etag" not in response.headers
 
 
+def test_a_corrupt_stored_slice_is_a_server_error_not_a_422(
+    client, monkeypatch
+) -> None:
+    from app.main import app
+
+    def corrupt(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise ValueError("could not convert string to float: 'x'")
+
+    monkeypatch.setattr(hs, "public_row", corrupt)
+
+    response = TestClient(app, raise_server_exceptions=False).get(URL)
+
+    assert response.status_code == 500
+
+
 # --- composition catalog --------------------------------------------------------------
 
 
@@ -863,6 +1000,107 @@ def test_real_key_minions_agree_with_catalog_tribes(client) -> None:
             checked += 1
 
     assert checked >= 2  # Cap'n Hoggarr (Pirates) and Loh (Murlocs) in the fixture
+
+
+def test_a_placeholder_catalog_name_keeps_its_tribes(isolated, monkeypatch) -> None:
+    def catalog() -> dict[str, Any]:
+        return {
+            "heroes": [
+                {
+                    "compositions": [
+                        {
+                            "composition_id": 77,
+                            "name": "Composition 77",
+                            "tribes": ["BEAST"],
+                        },
+                        {
+                            "composition_id": 78,
+                            "name": "Composition 78",
+                            "tribes": ["mech"],
+                        },
+                    ]
+                },
+                # A later real name fills the names; the first tribes stay.
+                {
+                    "compositions": [
+                        {"composition_id": 77, "name": "Звери", "tribes": []}
+                    ]
+                },
+            ]
+        }
+
+    monkeypatch.setattr(hero_details, "list_bg_hero_compositions", catalog)
+
+    entries, complete = hs._composition_catalog()
+
+    assert complete
+    assert entries[77] == {
+        "name": "Звери",
+        "name_en": "Beasts",
+        "name_ru": "Звери",
+        "tribes": ["BEAST"],
+    }
+    assert entries[78] == {
+        "name": None,
+        "name_en": None,
+        "name_ru": None,
+        "tribes": ["MECHANICAL"],
+    }
+    pirates = [_minion("PIRATE")] * 3
+    assert hs.resolve_tribes(entries[78], pirates) == (["MECHANICAL"], "catalog")
+    # The reviewer's case: a placeholder name with tribes beats key minions.
+    monkeypatch.setattr(
+        hero_details,
+        "list_bg_hero_compositions",
+        lambda: {
+            "heroes": [
+                {
+                    "compositions": [
+                        {
+                            "composition_id": 77,
+                            "name": "Composition 77",
+                            "tribes": ["BEAST"],
+                        }
+                    ]
+                }
+            ]
+        },
+    )
+    only_placeholder, _ = hs._composition_catalog()
+    assert hs.resolve_tribes(only_placeholder[77], pirates) == (["BEAST"], "catalog")
+
+
+def test_a_placeholder_entry_with_tribes_reaches_the_response(
+    client, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        hero_details,
+        "list_bg_hero_compositions",
+        lambda: {
+            "heroes": [
+                {
+                    "compositions": [
+                        {
+                            "composition_id": 36,
+                            "name": "Composition 36",
+                            "tribes": ["BEAST"],
+                        }
+                    ]
+                }
+            ]
+        },
+    )
+
+    rows = client.get(URL).json()["data"]
+
+    # Cap'n Hoggarr's key minions are Pirates, but the catalog tribe wins.
+    assert _row(rows, HOGGARR)["best_composition"] == {
+        "id": 36,
+        "name_en": None,
+        "name_ru": None,
+        "tribes": ["BEAST"],
+        "tribes_source": "catalog",
+    }
 
 
 def test_catalog_tribes_win_and_mech_becomes_mechanical(client, monkeypatch) -> None:

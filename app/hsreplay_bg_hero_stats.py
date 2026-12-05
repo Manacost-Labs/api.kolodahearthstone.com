@@ -40,7 +40,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal, get_args
 from urllib.parse import urlencode
 
 from .cards_index import cards_by_dbfid, cards_by_id
@@ -78,7 +78,10 @@ DISTRIBUTION_SUM_RANGE = (95.0, 105.0)
 # A slice is stale for readers after this (6 h timer, one missed run + slack).
 STALE_HOURS = 18
 
-SORT_FIELDS = ("avg_placement", "pick_rate", "top1_rate", "top4_rate", "armor", "tier")
+SortField = Literal[
+    "avg_placement", "pick_rate", "top1_rate", "top4_rate", "armor", "tier"
+]
+SORT_FIELDS: tuple[str, ...] = get_args(SortField)
 DEFAULT_LIMIT = 300
 MAX_LIMIT = 500
 
@@ -143,6 +146,10 @@ DEFAULT_SLICES: tuple[HeroStatsSlice, ...] = tuple(
 
 class PayloadRejected(ValueError):
     """The body is JSON but not a hero statistics answer (contract drift or an error page)."""
+
+
+class InvalidQuery(ValueError):
+    """A reader asked for an unsupported mmr, period or sort (HTTP 422)."""
 
 
 def normalize_mmr(value: str | None) -> str:
@@ -367,13 +374,12 @@ def _failure_state(exc: BaseException) -> str:
     return str(SourceState.FETCH_ERROR)
 
 
-async def _refresh_slice(
+async def _read_slice(
     fetch: Fetcher,
     slice_: HeroStatsSlice,
     previous: Mapping[str, Any] | None,
-    now: datetime,
-) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-    """(new snapshot or None, outcome row for the status)."""
+) -> tuple[list[dict[str, Any]] | None, int, dict[str, Any]]:
+    """(publishable rows or None, rejected row count, outcome row for the status)."""
 
     outcome: dict[str, Any] = {"mmr": slice_.mmr, "period": slice_.period}
     previous_count = int(previous.get("count") or 0) if previous else None
@@ -382,38 +388,66 @@ async def _refresh_slice(
         payload = await fetch(query_url(slice_), f"bg:hero-stats:{slice_.key}")
         rows, bad = parse_payload(payload)
     except Exception as exc:  # noqa: BLE001 - one slice must not abort the others
-        return None, {
-            **outcome,
-            "state": _failure_state(exc),
-            "error": _error_text(exc),
-            **serving,
-        }
+        return (
+            None,
+            0,
+            {
+                **outcome,
+                "state": _failure_state(exc),
+                "error": _error_text(exc),
+                **serving,
+            },
+        )
     reasons = check_slice(rows, bad=bad, previous_count=previous_count)
     if reasons:
-        return None, {
-            **outcome,
-            "state": "quality_rejected",
-            "error": "; ".join(reasons)[:500],
-            **serving,
-        }
-    snapshot = {
-        "mmr": slice_.mmr,
-        "period": slice_.period,
-        "stats_level": STATS_LEVEL,
-        "checked_at": now.isoformat(),
-        "count": len(rows),
-        "rejected_rows": bad,
-        "content_hash": content_hash(rows),
-        "rows": sorted(rows, key=lambda row: row["dbf_id"]),
-    }
-    changed = not previous or previous.get("content_hash") != snapshot["content_hash"]
-    return snapshot, {
-        **outcome,
-        "state": "stored",
-        "rows": len(rows),
-        "rejected_rows": bad,
-        "changed": changed,
-    }
+        return (
+            None,
+            bad,
+            {
+                **outcome,
+                "state": "quality_rejected",
+                "error": "; ".join(reasons)[:500],
+                **serving,
+            },
+        )
+    return rows, bad, outcome
+
+
+def identical_mmr_slices(
+    candidates: Mapping[str, tuple[HeroStatsSlice, str]],
+    stored: Mapping[str, Mapping[str, Any]],
+) -> dict[str, str]:
+    """Candidate key → the other MMR of the same period with the same content.
+
+    Different MMR percentiles never share every number. Identical answers mean
+    HSReplay served one default list to every slice (a lapsed premium session
+    answered with data instead of 403), so none of them may be published. A
+    candidate is compared with this run's other candidates and with the stored
+    snapshots of MMRs not read again in this run.
+    """
+
+    effective: dict[str, dict[str, str]] = {}
+    for snapshot in stored.values():
+        digest = snapshot.get("content_hash")
+        if digest and snapshot.get("mmr") and snapshot.get("period"):
+            effective.setdefault(str(snapshot["period"]), {})[str(snapshot["mmr"])] = (
+                str(digest)
+            )
+    for slice_, digest in candidates.values():
+        effective.setdefault(slice_.period, {})[slice_.mmr] = digest
+    duplicates: dict[str, str] = {}
+    for key, (slice_, digest) in candidates.items():
+        other = next(
+            (
+                mmr
+                for mmr, other_digest in sorted(effective[slice_.period].items())
+                if mmr != slice_.mmr and other_digest == digest
+            ),
+            None,
+        )
+        if other:
+            duplicates[key] = other
+    return duplicates
 
 
 def _stored_slices(dataset: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
@@ -432,16 +466,51 @@ async def _refresh_unlocked(
     *, slices: tuple[HeroStatsSlice, ...], fetch: Fetcher, now: datetime | None
 ) -> dict[str, Any]:
     snapshots = _stored_slices(load_dataset(SOURCE_ID))
+    checked_at = (now or _now()).isoformat()
     results: list[dict[str, Any]] = []
-    published: list[str] = []
+    candidates: dict[
+        str, tuple[HeroStatsSlice, list[dict[str, Any]], int, dict[str, Any]]
+    ] = {}
     for slice_ in slices:
-        snapshot, outcome = await _refresh_slice(
-            fetch, slice_, snapshots.get(slice_.key), now or _now()
-        )
+        rows, bad, outcome = await _read_slice(fetch, slice_, snapshots.get(slice_.key))
         results.append(outcome)
-        if snapshot is not None:
-            snapshots[slice_.key] = snapshot
-            published.append(slice_.key)
+        if rows is not None:
+            candidates[slice_.key] = (slice_, rows, bad, outcome)
+
+    hashes = {key: content_hash(item[1]) for key, item in candidates.items()}
+    duplicates = identical_mmr_slices(
+        {key: (item[0], hashes[key]) for key, item in candidates.items()}, snapshots
+    )
+    published: list[str] = []
+    for key, (slice_, rows, bad, outcome) in candidates.items():
+        previous = snapshots.get(key)
+        if key in duplicates:
+            outcome.update(
+                state="quality_rejected",
+                error=(
+                    f"identical to the {duplicates[key]} slice of {slice_.period}; "
+                    "the premium session may have lapsed"
+                ),
+                serving_checked_at=(previous or {}).get("checked_at"),
+            )
+            continue
+        snapshots[key] = {
+            "mmr": slice_.mmr,
+            "period": slice_.period,
+            "stats_level": STATS_LEVEL,
+            "checked_at": checked_at,
+            "count": len(rows),
+            "rejected_rows": bad,
+            "content_hash": hashes[key],
+            "rows": sorted(rows, key=lambda row: row["dbf_id"]),
+        }
+        outcome.update(
+            state="stored",
+            rows=len(rows),
+            rejected_rows=bad,
+            changed=not previous or previous.get("content_hash") != hashes[key],
+        )
+        published.append(key)
 
     finished_at = (now or _now()).isoformat()
     newest = max(
@@ -746,17 +815,18 @@ def _composition_catalog() -> tuple[dict[int, dict[str, Any]], bool]:
             if not isinstance(comp, Mapping):
                 continue
             comp_id = _int_or_none(comp.get("composition_id"))
-            if comp_id is None or comp_id in catalog:
+            if comp_id is None:
                 continue
+            entry = catalog.setdefault(
+                comp_id, {"name": None, "name_en": None, "name_ru": None, "tribes": []}
+            )
+            # The first real name and the first non-empty tribes win; a
+            # placeholder name ("Composition 77") keeps its tribes, not its name.
             name_en, name_ru = composition_names(comp.get("name"))
-            if name_en is None and name_ru is None:
-                continue
-            catalog[comp_id] = {
-                "name": comp.get("name"),
-                "name_en": name_en,
-                "name_ru": name_ru,
-                "tribes": normalize_tribes(comp.get("tribes")),
-            }
+            if entry["name"] is None and (name_en or name_ru):
+                entry.update(name=comp.get("name"), name_en=name_en, name_ru=name_ru)
+            if not entry["tribes"]:
+                entry["tribes"] = normalize_tribes(comp.get("tribes"))
     return catalog, True
 
 
@@ -844,9 +914,14 @@ def list_hero_stats(
     offset: int = 0,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    slice_ = HeroStatsSlice(normalize_mmr(mmr), normalize_period(period))
+    try:
+        slice_ = HeroStatsSlice(normalize_mmr(mmr), normalize_period(period))
+    except ValueError as exc:
+        raise InvalidQuery(str(exc)) from exc
     if sort not in SORT_FIELDS:
-        raise ValueError(f"Unsupported sort: expected one of {', '.join(SORT_FIELDS)}")
+        raise InvalidQuery(
+            f"Unsupported sort: expected one of {', '.join(SORT_FIELDS)}"
+        )
     snapshot = _published_slices().get(slice_.key)
     if not snapshot:
         raise SliceNotCollected(slice_.key)

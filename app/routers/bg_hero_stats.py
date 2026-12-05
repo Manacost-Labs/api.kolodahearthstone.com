@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Literal
+from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Response
 
@@ -13,7 +13,9 @@ from ..hsreplay_bg_hero_stats import (
     MMR_OPTIONS,
     SOURCE_ID,
     TIME_RANGE_OPTIONS,
+    InvalidQuery,
     SliceNotCollected,
+    SortField,
     available_slices,
     list_hero_stats,
 )
@@ -50,12 +52,12 @@ async def hero_stats(
         DEFAULT_TIME_RANGE,
         description=f"HSReplay time range: {', '.join(TIME_RANGE_OPTIONS)}.",
     ),
-    sort: Literal[
-        "avg_placement", "pick_rate", "top1_rate", "top4_rate", "armor", "tier"
-    ] = Query(
-        "avg_placement",
-        description="avg_placement and tier ascend (best first); the other fields descend.",
-    ),
+    sort: Annotated[
+        SortField,
+        Query(
+            description="avg_placement and tier ascend (best first); the other fields descend."
+        ),
+    ] = "avg_placement",
     limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT),
     offset: int = Query(0, ge=0, le=10_000),
 ) -> HeroStatsEnvelope:
@@ -73,7 +75,7 @@ async def hero_stats(
             status_code=503,
             detail=f"Hero statistics for {exc.args[0]} are not collected yet; retry later.",
         ) from exc
-    except ValueError as exc:
+    except InvalidQuery as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if not payload["complete"]:
         # Names come later from the card base: never let an ETag pin this body.
