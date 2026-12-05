@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT))
 from app.main import app  # noqa: E402
 
 
-README = ROOT / "README.md"
+CATALOG = ROOT / "docs" / "API_ROUTES.md"
 METHODS = {"get", "post", "put", "patch", "delete", "head"}
 ROW_PATTERN = re.compile(
     r"^\|\s*(GET|POST|PUT|PATCH|DELETE|HEAD)\s*\|\s*`([^`]+)`\s*\|",
@@ -20,7 +20,7 @@ ROW_PATTERN = re.compile(
 
 
 def main() -> int:
-    text = README.read_text(encoding="utf-8")
+    text = CATALOG.read_text(encoding="utf-8")
     documented = {(method, path) for method, path in ROW_PATTERN.findall(text)}
     expected = {
         (method.upper(), path)
@@ -32,12 +32,12 @@ def main() -> int:
 
     missing = sorted(expected - documented)
     if missing:
-        print("README.md is missing API endpoints:", file=sys.stderr)
+        print(f"{CATALOG.relative_to(ROOT)} is missing API endpoints:", file=sys.stderr)
         for method, path in missing:
             print(f"  {method} {path}", file=sys.stderr)
         return 1
 
-    print(f"README endpoint inventory: ok ({len(expected)} OpenAPI/hidden operations).")
+    print(f"API route inventory: ok ({len(expected)} OpenAPI/hidden operations).")
     return 0
 
 
