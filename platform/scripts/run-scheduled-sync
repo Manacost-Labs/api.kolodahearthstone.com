@@ -156,7 +156,7 @@ def main(job):
         print(f'Scheduled sync {job}: acquired shared lock; run={tag}', flush=True)
         env = os.environ.copy()
         env['HS_DATA_SYNC_APPLICATION_NAME'] = tag
-        steps = (['import-datasets.php', 'import-statistics.php', 'index-media-assets.php']
+        steps = (['import-datasets.php', 'import-statistics.php', 'import-bg-matches.py', 'index-media-assets.php']
                  if job == 'import' else ['sync-shadow.php'])
         deadline = time.monotonic() + RUN_TIMEOUT[job]
         for name in steps:

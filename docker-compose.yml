@@ -26,6 +26,8 @@ services:
         required: false
       - path: ${HS_DECODO_ENV_FILE:-/home/debian/.config/hs-data-api/decodo.env}
         required: false
+      - path: ${HS_FIRESTONE_BG_ENV_FILE:-/etc/hs-data-api-firestone-bg.env}
+        required: false
     environment:
       HS_API_BIND_HOST: "0.0.0.0"
       HS_API_PORT: "8000"

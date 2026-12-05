@@ -14,10 +14,12 @@ from .config import (
     scrape_do_token,
 )
 from .scrapers.proxy import source_can_use_flaresolverr_without_proxy
+from .firestone_bg_sources import FIRESTONE_BG_SOURCE_IDS
 from .sources import Source
 
 _PROXYLESS_API_SOURCE_IDS: frozenset[str] = frozenset(
     {
+        *FIRESTONE_BG_SOURCE_IDS,
         "firestone_standard",
         "firestone_battlegrounds_comps",
         "firestone_battlegrounds_cards",

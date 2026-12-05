@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from urllib.parse import urldefrag
 
+from .firestone_bg_sources import FIRESTONE_BG_SLICES
 from .hsreplay_card_periods import HSREPLAY_CARD_PERIOD_SOURCE_SPECS
 from .trinket_slices import TRINKET_SLICE_PARAMETERS, trinket_slice_source_id
 
@@ -310,6 +311,16 @@ SOURCES: tuple[Source, ...] = (
         "firestone",
         "battlegrounds",
         description="Firestone Battlegrounds spell statistics by tavern tier.",
+    ),
+    *tuple(
+        Source(
+            source_id,
+            spec.url,
+            "firestone",
+            "battlegrounds",
+            description=f"Firestone Battlegrounds {spec.feed.replace('_', ' ')}.",
+        )
+        for source_id, spec in FIRESTONE_BG_SLICES.items()
     ),
     Source(
         "firestone_arena_cards_normal",

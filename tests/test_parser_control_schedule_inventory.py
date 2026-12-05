@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from app.firestone_bg_sources import FIRESTONE_BG_SOURCE_IDS
 from app.hsreplay_card_periods import HSREPLAY_CARD_PERIOD_SOURCE_IDS
 from app.parser_control import ParserControlStore
 from app.parser_control_registry import SECTION_BY_ID, SOURCE_TO_SECTION
@@ -24,7 +25,9 @@ def _schedule(inventory: dict[str, object], schedule_id: str) -> dict[str, objec
     return next(row for row in schedules if row["id"] == schedule_id)
 
 
-def test_schedule_inventory_is_versioned_and_covers_every_parser_source_and_section() -> None:
+def test_schedule_inventory_is_versioned_and_covers_every_parser_source_and_section(monkeypatch) -> None:
+    monkeypatch.delenv("HS_FIRESTONE_BG_AUTHORIZED", raising=False)
+    monkeypatch.delenv("HS_FIRESTONE_STANDARD_AUTHORIZED", raising=False)
     inventory = build_schedule_inventory(
         at=datetime(2026, 7, 21, 0, 0, tzinfo=UTC),
         include_runtime=False,
@@ -48,8 +51,8 @@ def test_schedule_inventory_is_versioned_and_covers_every_parser_source_and_sect
         for section_id in schedule["sectionIds"]
     }
 
-    assert scheduled_sources == set(SOURCE_BY_ID) - {"firestone_standard"}
-    assert scheduled_sections == set(SECTION_BY_ID)
+    assert scheduled_sources == set(SOURCE_BY_ID) - {"firestone_standard", *FIRESTONE_BG_SOURCE_IDS}
+    assert scheduled_sections == set(SECTION_BY_ID) - {"battlegrounds-firestone"}
     assert set(inventory["sources"]) == set(SOURCE_TO_SECTION)
     assert set(inventory["sections"]) == set(SECTION_BY_ID)
 
@@ -72,6 +75,16 @@ def test_schedule_inventory_adds_firestone_standard_only_after_authorized_opt_in
     }
     assert "firestone_standard" in scheduled_sources
     assert inventory["sources"]["firestone_standard"]["nextRunAt"] is not None
+
+
+def test_schedule_inventory_adds_firestone_bg_after_authorized_opt_in(monkeypatch) -> None:
+    monkeypatch.setenv("HS_FIRESTONE_BG_AUTHORIZED", "true")
+    inventory = build_schedule_inventory(
+        at=datetime(2026, 12, 5, 0, 0, tzinfo=UTC),
+        include_runtime=False,
+    )
+    scheduled_sources = set(_schedule(inventory, "refresh-api-daily")["sourceIds"])
+    assert FIRESTONE_BG_SOURCE_IDS <= scheduled_sources
 
 
 def test_schedule_inventory_calculates_nominal_next_runs_in_utc() -> None:

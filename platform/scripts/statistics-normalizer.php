@@ -264,8 +264,117 @@ function normalize_hero_statistics(string $sourceId, string $datasetVersion, arr
     ), $heroes)];
 }
 
-function normalize_statistics_dataset(string $sourceId, string $datasetVersion, array $payload): array
+function normalize_firestone_bg_statistics(
+    string $sourceId,
+    string $datasetVersion,
+    array $payload,
+    array $cards
+): array {
+    $snapshot = $payload['data']['structured'];
+    $raw = $snapshot['payload'] ?? [];
+    $filters = $snapshot['filters'] ?? [];
+    $mode = $filters['mode'] ?? 'solo';
+    $percentile = $filters['mmr_percentile'] ?? null;
+    $collections = match ($snapshot['feed'] ?? null) {
+        'heroes' => [['heroStats', 'heroCardId', 'bg_heroes', 'hero', 'averagePosition', 'dataPoints']],
+        'cards' => [['cardStats', 'cardId', 'bg_cards', 'card', 'averagePlacement', 'totalPlayed']],
+        'compositions' => [['compStats', 'archetype', 'bg_compositions', 'composition', 'averagePlacement', 'dataPoints']],
+        'trinkets' => [['trinketStats', 'trinketCardId', 'bg_trinkets', 'trinket', 'averagePlacement', 'dataPoints']],
+        'quests' => [
+            ['questStats', 'questCardId', 'bg_quests', 'quest', null, 'dataPoints'],
+            ['rewardStats', 'rewardCardId', 'bg_quests', 'reward', 'averagePlacement', 'dataPoints'],
+        ],
+        'mmr' => [[null, 'percentile', 'bg_mmr', 'mmr_cutoff', null, null]],
+        default => [],
+    };
+
+    $results = [];
+    foreach ($collections as [$collection, $identity, $domain, $entity, $placement, $games]) {
+        $rows = [];
+        foreach (($collection === null ? $raw : ($raw[$collection] ?? [])) as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $id = statistics_text($row[$identity] ?? null);
+            if ($id === null) {
+                continue;
+            }
+            if ($entity === 'mmr_cutoff') {
+                $row['name'] = 'Top ' . $id . '%';
+                $row['score'] = statistics_integer($row['mmr'] ?? null);
+            } elseif ($entity === 'composition') {
+                $row['name'] = $id;
+            } else {
+                $card = $cards[$id] ?? [];
+                $row['card_id'] = $id;
+                $row['dbfId'] = $card['dbfId'] ?? null;
+                $row['name'] = $card['name'] ?? $id;
+                $row['name_ru'] = $card['name_ru'] ?? null;
+            }
+            $row['games'] = $games === null ? null : statistics_integer($row[$games] ?? null);
+            $row['avg_placement'] = $placement === null ? null : statistics_number($row[$placement] ?? null);
+            if ($entity === 'hero') {
+                $offered = statistics_number($row['totalOffered'] ?? null);
+                $picked = statistics_number($row['totalPicked'] ?? null);
+                if ($offered > 0 && $picked !== null && $picked >= 0 && $picked <= $offered) {
+                    $row['pick_rate_value'] = round(100 * $picked / $offered, 4);
+                }
+            } elseif ($entity === 'card') {
+                $other = statistics_number($row['averagePlacementOther'] ?? null);
+                if ($other !== null && $row['avg_placement'] !== null) {
+                    $row['impact'] = round($other - $row['avg_placement'], 4);
+                }
+            } elseif ($entity === 'trinket') {
+                $pickRate = statistics_number($row['pickRate'] ?? null);
+                if ($pickRate !== null && $pickRate >= 0 && $pickRate <= 1) {
+                    $row['pick_rate_value'] = round(100 * $pickRate, 4);
+                }
+            }
+            $row['id'] = $id;
+            $normalized = statistics_row($row, $entity, count($rows));
+            if (in_array($entity, ['composition', 'mmr_cutoff'], true)) {
+                $normalized['card_id'] = null;
+            }
+            $rows[] = $normalized;
+        }
+
+        $result = statistics_base_snapshot(
+            $sourceId,
+            $datasetVersion,
+            $domain,
+            $entity,
+            statistics_text($payload['fetched_at'] ?? null) ?? gmdate(DATE_ATOM),
+            [
+                'format_name' => 'battlegrounds',
+                'mode' => $mode,
+                'period' => $filters['time_period'] ?? 'current',
+                'rating_bracket' => $percentile === null ? 'all' : "TOP_{$percentile}_PERCENT",
+                'source_url' => statistics_text($payload['final_url'] ?? $payload['data']['fetch_url'] ?? null),
+                'metadata' => [
+                    'upstream_updated_at' => $raw['lastUpdateDate'] ?? null,
+                    'total_data_points' => $raw['dataPoints'] ?? null,
+                ],
+            ]
+        );
+        $result['rows'] = $rows;
+        $results[] = $result;
+    }
+
+    return $results;
+}
+
+function normalize_statistics_dataset(
+    string $sourceId,
+    string $datasetVersion,
+    array $payload,
+    array $cards = []
+): array
 {
+    if (str_starts_with($sourceId, 'firestone_bg_')
+        && ($payload['data']['structured']['type'] ?? null) === 'firestone_bg_snapshot'
+    ) {
+        return normalize_firestone_bg_statistics($sourceId, $datasetVersion, $payload, $cards);
+    }
     if ($sourceId === 'hsguru_meta_matrix') {
         return normalize_hsguru_statistics($sourceId, $datasetVersion, $payload);
     }

@@ -360,6 +360,12 @@ def firestone_standard_authorized() -> bool:
 def source_operationally_enabled(source_id: str) -> bool:
     """Apply fail-closed source-specific authorization policy."""
 
+    from .firestone_bg_sources import FIRESTONE_BG_SOURCE_IDS
+
+    if source_id in FIRESTONE_BG_SOURCE_IDS:
+        return os.environ.get(
+            "HS_FIRESTONE_BG_AUTHORIZED", "false"
+        ).strip().lower() in {"1", "true", "yes", "on"}
     return source_id != "firestone_standard" or firestone_standard_authorized()
 
 

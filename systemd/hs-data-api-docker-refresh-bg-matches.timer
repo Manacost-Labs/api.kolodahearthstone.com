@@ -1,0 +1,10 @@
+[Unit]
+Description=Collect new public Firestone Battlegrounds matches hourly
+
+[Timer]
+OnCalendar=*-*-* *:10:00 Europe/Warsaw
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

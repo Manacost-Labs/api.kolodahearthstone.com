@@ -9,6 +9,11 @@ from .completeness import (
     ARENA_LEGENDARY_EXPECTED_BUCKETS,
     COMPLETENESS_SCHEMA_VERSION,
 )
+from .firestone_bg_sources import (
+    FIRESTONE_BG_SLICES,
+    STRUCTURED_TYPE as FIRESTONE_BG_TYPE,
+    snapshot_rows as firestone_bg_snapshot_rows,
+)
 from .hsreplay_card_periods import (
     STANDARD_HSREPLAY_CARD_PERIOD_SOURCE_IDS,
     WILD_HSREPLAY_CARD_PERIOD_SOURCE_IDS,
@@ -705,6 +710,16 @@ for source_id in WILD_HSREPLAY_CARD_PERIOD_SOURCE_IDS[1:]:
     )
 
 
+for source_id, spec in FIRESTONE_BG_SLICES.items():
+    CONTRACTS[source_id] = SourceContract(
+        source_id=source_id,
+        structured_type=FIRESTONE_BG_TYPE,
+        allow_browser_fallback=False,
+        min_rows=None if spec.allows_empty else 1,
+        fallback_policy="api_only",
+    )
+
+
 def get_contract(source_id: str) -> SourceContract | None:
     return CONTRACTS.get(source_id)
 
@@ -1345,7 +1360,17 @@ def contract_quality_report(
     structured: dict[str, Any],
 ) -> dict[str, Any]:
     contract = get_contract(source_id)
-    rows = _rows_for_structured(structured)
+    snapshot_error = None
+    if structured.get("type") == FIRESTONE_BG_TYPE:
+        try:
+            if structured.get("source_id") != source_id:
+                raise ValueError("Firestone snapshot source does not match the catalog")
+            rows = firestone_bg_snapshot_rows(structured)
+        except ValueError as exc:
+            rows = []
+            snapshot_error = str(exc)
+    else:
+        rows = _rows_for_structured(structured)
     report: dict[str, Any] = {
         "source_id": source_id,
         "structured_type": structured.get("type"),
@@ -1374,6 +1399,9 @@ def contract_quality_report(
     }
     if contract is None:
         return report
+    if snapshot_error is not None:
+        report["ok"] = False
+        report["warnings"].append(snapshot_error)
     if "completeness_schema_version" in structured:
         version = completeness_schema_version(structured)
         if version != COMPLETENESS_SCHEMA_VERSION:

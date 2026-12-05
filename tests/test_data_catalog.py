@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import re
 
+from app.firestone_bg_sources import FIRESTONE_BG_SLICES
 from app.sources import SOURCES
 
 
@@ -12,9 +13,17 @@ CATALOG = ROOT / "docs" / "DATA_CATALOG.md"
 
 def test_data_catalog_covers_every_registered_source_and_public_api_family() -> None:
     text = CATALOG.read_text(encoding="utf-8")
+    generated = (CATALOG.parent / "SOURCES.md").read_text(encoding="utf-8")
 
-    missing = [source.id for source in SOURCES if f"`{source.id}`" not in text]
+    missing = [
+        source.id
+        for source in SOURCES
+        if f"`{source.id}`" not in (
+            generated if source.id in FIRESTONE_BG_SLICES else text
+        )
+    ]
     assert missing == []
+    assert all(f"| `{spec.feed}` |" in text for spec in FIRESTONE_BG_SLICES.values())
     for path in (
         "/datasets/{source_id}",
         "/v1/constructed/decks",
