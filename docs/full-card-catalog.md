@@ -27,6 +27,15 @@ known, `images.art_metadata.source` identifies where it came from even if
 `hearthstone.wiki.gg`. Artwork from the HearthstoneJSON original-image endpoint
 is reported as `hearthstonejson`.
 
+The existing catalog jobs also mirror original, unframed art for Standard and
+Wild cards, new Battlegrounds cards and heroes, and Battlegrounds library
+entries. The mirror only publishes an exact-card PNG from HearthstoneJSON after
+decoding it and verifying a minimum of 512 pixels on the shorter side. Good
+existing artwork is retained. Newly discovered Battlegrounds cards and heroes
+are considered for 30 days. A run is bounded, and missing art is retried later
+without delaying the publication of card records. The script honors CDN
+`Retry-After` across the catalog jobs.
+
 ## Card text language (`locale`)
 
 `GET /api/v1/card-catalog`, `/api/v1/card-catalog/{card_id}` and

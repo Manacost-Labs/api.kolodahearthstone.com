@@ -11,6 +11,7 @@ STATUS_FILE="$APP_ROOT/var/sync/status.json"
 LOCK_DIR="/run/lock/kolodahs-sync"
 API_BASE="https://api.kolodahearthstone.com/api/v1"
 GLOBAL_LOCK_WAIT_SECONDS="${KOLODAHS_SYNC_GLOBAL_LOCK_WAIT_SECONDS:-21600}"
+ORIGINAL_ART_SCOPE=""
 AFTER_CMD=()
 SECOND_AFTER_CMD=()
 THIRD_AFTER_CMD=()
@@ -29,6 +30,7 @@ mkdir -p "$LOG_DIR" "$LOCK_DIR" "$(dirname "$STATUS_FILE")"
 case "$JOB" in
   cards)
     CMD=("$PHP" "$APP_ROOT/scripts/scan_cards.php" "--source=all")
+    ORIGINAL_ART_SCOPE=battlegrounds
     AFTER_CMD=("$PYTHON" "$APP_ROOT/scripts/sync_battlegrounds_images.py")
     SECOND_AFTER_CMD=("$PYTHON" "$APP_ROOT/scripts/audit_battlegrounds_framed.py" "--scope" "all")
     THIRD_AFTER_CMD=("$PYTHON" "$APP_ROOT/scripts/audit_battlegrounds_variants.py")
@@ -36,7 +38,7 @@ case "$JOB" in
     ;;
   libraries)
     CMD=("$PYTHON" "$APP_ROOT/scripts/sync_library_cards.py" "--library" "all")
-    AFTER_CMD=("$PYTHON" "$APP_ROOT/scripts/sync_library_full_art.py" "--library" "trinket")
+    ORIGINAL_ART_SCOPE=libraries
     SMOKE_URLS=("$API_BASE/anomalies?per_page=1" "$API_BASE/dark-gifts?per_page=1" "$API_BASE/quests?per_page=1" "$API_BASE/darkmoon-prizes?per_page=1" "$API_BASE/rewards?per_page=1" "$API_BASE/trinkets?per_page=1")
     ;;
   hero-skins)
@@ -58,11 +60,13 @@ case "$JOB" in
     ;;
   heroes)
     CMD=("$PYTHON" "$APP_ROOT/scripts/sync_wiki_heroes.py" "--delay-seconds" "1.2" "--jitter-seconds" "0.4")
+    ORIGINAL_ART_SCOPE=heroes
     AFTER_CMD=("$PYTHON" "$APP_ROOT/scripts/sync_hsj_missing_heroes.py")
     SMOKE_URLS=("$API_BASE/heroes?per_page=1")
     ;;
   heroes-refresh)
     CMD=("$PYTHON" "$APP_ROOT/scripts/sync_wiki_heroes.py" "--refresh-index" "--refresh-pages" "--delay-seconds" "1.2" "--jitter-seconds" "0.4")
+    ORIGINAL_ART_SCOPE=heroes
     AFTER_CMD=("$PYTHON" "$APP_ROOT/scripts/sync_hsj_missing_heroes.py")
     SMOKE_URLS=("$API_BASE/heroes?per_page=1")
     ;;
@@ -84,6 +88,7 @@ case "$JOB" in
     ;;
   constructed-cards)
     CMD=("$PYTHON" "$APP_ROOT/scripts/sync_constructed_cards.py" "--format" "all")
+    ORIGINAL_ART_SCOPE=constructed
     AFTER_CMD=("$PYTHON" "$APP_ROOT/scripts/backfill_constructed_images.py" "--golden-only")
     SECOND_AFTER_CMD=("$PYTHON" "$APP_ROOT/scripts/sync_constructed_related_cards.py" "--format" "all")
     THIRD_AFTER_CMD=("$PYTHON" "$APP_ROOT/scripts/sync_constructed_related_wiki_art.py" "--format" "all")
@@ -203,6 +208,17 @@ handle_termination() {
 
 trap handle_termination TERM INT
 
+run_original_card_art() {
+  local -a original_art_cmd=("$PYTHON" "$APP_ROOT/scripts/sync_original_card_art.py" --scope "$ORIGINAL_ART_SCOPE")
+  echo
+  printf 'original_card_art_command='
+  printf '%q ' "${original_art_cmd[@]}"
+  echo
+  echo
+  # Art is best-effort. Only the catalogue and legacy stages affect command_rc.
+  "${original_art_cmd[@]}" || echo "WARNING: original_card_art failed (exit $?), continuing"
+}
+
 set +e
 {
   echo "started_at=$started_at"
@@ -213,6 +229,9 @@ set +e
   echo
   "${CMD[@]}"
   command_rc=$?
+  if [[ "$command_rc" -eq 0 && -n "$ORIGINAL_ART_SCOPE" && "$ORIGINAL_ART_SCOPE" != heroes ]]; then
+    run_original_card_art
+  fi
   if [[ "$command_rc" -eq 0 && "${#AFTER_CMD[@]}" -gt 0 ]]; then
     echo
     printf 'after_command='
@@ -221,6 +240,10 @@ set +e
     echo
     "${AFTER_CMD[@]}"
     command_rc=$?
+  fi
+  # The heroes after-command fills in HSJSON-only heroes before art is mirrored.
+  if [[ "$command_rc" -eq 0 && "$ORIGINAL_ART_SCOPE" == heroes ]]; then
+    run_original_card_art
   fi
   if [[ "$command_rc" -eq 0 && "${#SECOND_AFTER_CMD[@]}" -gt 0 ]]; then
     echo
