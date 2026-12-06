@@ -1389,3 +1389,129 @@ def test_review_hardening_regressions(isolated_env: Path) -> None:
     assert (tab_match.group(1) or tab_match.group(2)) == "К'Тун Воин"
     # Overflow varint payload must safely return empty tuple
     assert sync_mod.decode_deck_dbfs_pure("A" + "g" * 40) == ()
+
+
+def test_single_flight_snapshot_rebuild_and_middleware_principal_reuse(
+    client: TestClient,
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+    import time
+
+    from app.api_tokens import ApiTokenStore
+    from app.redis_cache import TieredCache
+    from tests.test_redis_cache import FakeBackend
+
+    # 1. Single-flight rebuild: concurrent cold readers rebuild the snapshot once.
+    archetype_translations.create_translation(
+        name_en="Dragon Warrior", name_ru="Воин на драконах"
+    )
+    archetype_translations.invalidate_translations_cache()
+
+    orig_learn = archetype_translations.learn_terms_from_rows
+    calls = 0
+    calls_lock = threading.Lock()
+    barrier = threading.Barrier(4)
+
+    def slow_learn(rows):
+        nonlocal calls
+        with calls_lock:
+            calls += 1
+        time.sleep(0.03)
+        return orig_learn(rows)
+
+    monkeypatch.setattr(archetype_translations, "learn_terms_from_rows", slow_learn)
+
+    snapshots = []
+
+    def worker():
+        barrier.wait(timeout=5)
+        snapshots.append(archetype_translations.get_dictionary_snapshot())
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert calls == 1
+    assert len(snapshots) == 4
+    assert all(s is snapshots[0] for s in snapshots)
+
+    # 2. Middleware-verified principal is reused by /translate/archetype admin routes
+    #    (one token DB lookup per request), still enforces admin scope & instant revocation.
+    store = ApiTokenStore(database_path=isolated_env / "tokens.sqlite3")
+    admin_tok = store.issue(
+        name="Archetype proxy",
+        scopes=["admin"],
+        expires_in_days=30,
+        created_by="test",
+    )
+    read_tok = store.issue(
+        name="Read only",
+        scopes=["database:read"],
+        expires_in_days=30,
+        created_by="test",
+    )
+    monkeypatch.setattr("app.api_tokens._default_store", store)
+    monkeypatch.setattr(
+        "app.api_token_limits.get_tiered_cache",
+        lambda: TieredCache(FakeBackend(), max_local_entries=0),
+    )
+
+    auth_calls = 0
+    orig_auth = store.authenticate
+
+    def counting_auth(token: str, *, required_scope: str | None = None):
+        nonlocal auth_calls
+        auth_calls += 1
+        return orig_auth(token, required_scope=required_scope)
+
+    monkeypatch.setattr(store, "authenticate", counting_auth)
+
+    ok = client.post(
+        "/translate/archetype/items",
+        headers={"Authorization": f"Bearer {admin_tok.token}"},
+        json={"name_en": "Tauntlock", "name_ru": "Таунт Лок"},
+    )
+    assert ok.status_code == 201
+    assert auth_calls == 1
+
+    denied = client.post(
+        "/translate/archetype/items",
+        headers={"Authorization": f"Bearer {read_tok.token}"},
+        json={"name_en": "Boar Priest", "name_ru": "Жрец на вепрях"},
+    )
+    assert denied.status_code == 403
+    assert denied.json()["detail"]["code"] == "INSUFFICIENT_SCOPE"
+    assert auth_calls == 2
+
+    assert store.revoke(admin_tok.id, revoked_by="test") is True
+    revoked = client.post(
+        "/translate/archetype/items",
+        headers={"Authorization": f"Bearer {admin_tok.token}"},
+        json={"name_en": "Boar Priest", "name_ru": "Жрец на вепрях"},
+    )
+    assert revoked.status_code == 401
+    assert revoked.json()["detail"]["code"] == "TOKEN_REVOKED"
+
+    # Conflicting Authorization + X-API-Key must fail closed (400), and subsequent
+    # unauthenticated request must never inherit a previous request's principal.
+    ambiguous = client.post(
+        "/translate/archetype/items",
+        headers={
+            "Authorization": f"Bearer {admin_tok.token}",
+            "X-API-Key": "different-key",
+        },
+        json={"name_en": "Boar Priest", "name_ru": "Жрец на вепрях"},
+    )
+    assert ambiguous.status_code == 400
+    assert ambiguous.json()["detail"]["code"] == "AMBIGUOUS_CREDENTIALS"
+
+    unauth = client.post(
+        "/translate/archetype/items",
+        json={"name_en": "Boar Priest", "name_ru": "Жрец на вепрях"},
+    )
+    assert unauth.status_code == 401
+

@@ -59,9 +59,21 @@ router = APIRouter(prefix="/translate/archetype", tags=["Archetype translations"
 
 
 def _require_admin_principal(
+    request: Request,
     authorization: Annotated[str | None, Header()] = None,
     x_api_key: Annotated[str | None, Header()] = None,
 ) -> ApiTokenPrincipal:
+    cached = getattr(request.state, "api_token_principal", None)
+    if isinstance(cached, ApiTokenPrincipal):
+        if not cached.has_scope("admin"):
+            raise api_token_http_exception(
+                ApiTokenError(
+                    "INSUFFICIENT_SCOPE",
+                    "API token requires the admin scope",
+                    status_code=403,
+                )
+            )
+        return cached
     expected = config.api_key()
     if not expected and x_api_key and not x_api_key.startswith("khs_v1_"):
         raise HTTPException(status_code=503, detail="Admin API key is not configured")

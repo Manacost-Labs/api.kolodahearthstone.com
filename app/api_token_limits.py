@@ -75,13 +75,18 @@ class ApiTokenLimitsMiddleware:
             await self.app(scope, receive, send)
             return
 
+        existing_state = scope.get("state")
+        if isinstance(existing_state, dict):
+            existing_state.pop("api_token_principal", None)
+
         headers = Headers(scope=scope)
         try:
             supplied = extract_api_token(
                 headers.get("authorization"),
                 headers.get("x-api-key"),
             )
-            principal = authenticate_api_token(
+            principal = await asyncio.to_thread(
+                authenticate_api_token,
                 supplied,
                 required_scope=None,
                 legacy_key=config.api_key(),
@@ -149,6 +154,7 @@ class ApiTokenLimitsMiddleware:
                 response_bytes += len(message.get("body") or b"")
             await send(message)
 
+        scope.setdefault("state", {})["api_token_principal"] = principal
         try:
             await self.app(scope, receive, send_with_limits)
         finally:

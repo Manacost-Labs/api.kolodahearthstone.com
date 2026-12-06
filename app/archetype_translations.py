@@ -75,6 +75,7 @@ def _connect(db_path: Path | None = None, *, isolation_level: str | None = None)
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), timeout=15.0, isolation_level=isolation_level)
     conn.execute("PRAGMA busy_timeout=15000;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
     conn.row_factory = sqlite3.Row
     return conn
@@ -383,6 +384,7 @@ class _SnapshotCache:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._rebuild_lock = threading.Lock()
         self._path: Path | None = None
         self._inode: int | None = None
         self._revision: int = -1
@@ -390,83 +392,111 @@ class _SnapshotCache:
 
     def get(self, db_path: Path | None = None) -> DictionarySnapshot:
         target = (db_path or get_translations_db_path()).resolve()
-        with _read_tx(target) as conn:
-            inode = _current_inode(target)
-            revision, updated_at = _read_revision(conn)
-            with self._lock:
-                if (
-                    self._snapshot is not None
-                    and self._path == target
-                    and self._inode == inode
-                    and self._revision == revision
-                ):
-                    return self._snapshot
-            rows = [
-                _row_to_dict(row)
-                for row in conn.execute(
-                    "SELECT * FROM archetype_translations ORDER BY LOWER(name_en) ASC, id ASC"
-                ).fetchall()
-            ]
-
-        table_map: dict[str, str] = {}
-        table_sources: dict[str, str] = {}
-        table_english: dict[str, str] = {}
-        manual_count = 0
-        blizzcore_count = 0
-        last_synced_at: str | None = None
-        latest_updated_at = updated_at
-        for item in rows:
-            key = item["name_en_key"]
-            table_map[key] = item["name_ru"]
-            table_sources[key] = item["source"]
-            table_english[key] = item["name_en"]
-            if item["source"] == "manual":
-                manual_count += 1
-            else:
-                blizzcore_count += 1
-            if item["synced_at"] and (
-                last_synced_at is None or item["synced_at"] > last_synced_at
-            ):
-                last_synced_at = item["synced_at"]
-            if item["updated_at"] and (
-                latest_updated_at is None or item["updated_at"] > latest_updated_at
-            ):
-                latest_updated_at = item["updated_at"]
-
-        layered_map = layer_archetype_translations(rows)
-        duplicates = tuple(find_duplicate_archetype_labels(rows))
-        learned_terms = learn_terms_from_rows(rows)
-        stats = {
-            "total": len(rows),
-            "manual": manual_count,
-            "blizzcore": blizzcore_count,
-            "last_synced_at": last_synced_at,
-        }
-        snapshot = DictionarySnapshot(
-            revision=revision,
-            updated_at=latest_updated_at,
-            items=tuple(rows),
-            layered_map=layered_map,
-            table_map=table_map,
-            table_sources=table_sources,
-            table_english=table_english,
-            stats=stats,
-            duplicates=duplicates,
-            learned_terms=learned_terms,
-        )
         with self._lock:
-            if (
-                self._path != target
-                or self._inode != inode
-                or revision > self._revision
-            ):
-                self._path = target
-                self._inode = inode
-                self._revision = revision
-                self._snapshot = snapshot
-            elif self._snapshot is not None:
-                return self._snapshot
-        return snapshot
+            has_cached = self._snapshot is not None and self._path == target
+        if has_cached:
+            before_inode = _current_inode(target)
+            with _read_tx(target) as conn:
+                revision, _updated_at = _read_revision(conn)
+            after_inode = _current_inode(target)
+            if before_inode is not None and before_inode == after_inode:
+                with self._lock:
+                    if (
+                        self._snapshot is not None
+                        and self._path == target
+                        and self._inode == before_inode
+                        and self._revision == revision
+                    ):
+                        return self._snapshot
+
+        # Single-flight rebuild prevents concurrent readers from stampeding after a write.
+        with self._rebuild_lock:
+            before_inode = _current_inode(target)
+            with _read_tx(target) as conn:
+                revision, updated_at = _read_revision(conn)
+                inode = _current_inode(target)
+                if before_inode is not None and before_inode == inode:
+                    with self._lock:
+                        if (
+                            self._snapshot is not None
+                            and self._path == target
+                            and self._inode == inode
+                            and self._revision == revision
+                        ):
+                            return self._snapshot
+                rows = [
+                    _row_to_dict(row)
+                    for row in conn.execute(
+                        "SELECT * FROM archetype_translations ORDER BY LOWER(name_en) ASC, id ASC"
+                    ).fetchall()
+                ]
+            after_inode = _current_inode(target)
+            stable_inode = (
+                inode
+                if inode is not None and (before_inode is None or before_inode == inode) and inode == after_inode
+                else None
+            )
+
+            table_map: dict[str, str] = {}
+            table_sources: dict[str, str] = {}
+            table_english: dict[str, str] = {}
+            manual_count = 0
+            blizzcore_count = 0
+            last_synced_at: str | None = None
+            latest_updated_at = updated_at
+            for item in rows:
+                key = item["name_en_key"]
+                table_map[key] = item["name_ru"]
+                table_sources[key] = item["source"]
+                table_english[key] = item["name_en"]
+                if item["source"] == "manual":
+                    manual_count += 1
+                else:
+                    blizzcore_count += 1
+                if item["synced_at"] and (
+                    last_synced_at is None or item["synced_at"] > last_synced_at
+                ):
+                    last_synced_at = item["synced_at"]
+                if item["updated_at"] and (
+                    latest_updated_at is None or item["updated_at"] > latest_updated_at
+                ):
+                    latest_updated_at = item["updated_at"]
+
+            layered_map = layer_archetype_translations(rows)
+            duplicates = tuple(find_duplicate_archetype_labels(rows))
+            learned_terms = learn_terms_from_rows(rows)
+            stats = {
+                "total": len(rows),
+                "manual": manual_count,
+                "blizzcore": blizzcore_count,
+                "last_synced_at": last_synced_at,
+            }
+            snapshot = DictionarySnapshot(
+                revision=revision,
+                updated_at=latest_updated_at,
+                items=tuple(rows),
+                layered_map=layered_map,
+                table_map=table_map,
+                table_sources=table_sources,
+                table_english=table_english,
+                stats=stats,
+                duplicates=duplicates,
+                learned_terms=learned_terms,
+            )
+            if stable_inode is not None:
+                with self._lock:
+                    if (
+                        self._path != target
+                        or self._inode != stable_inode
+                        or revision > self._revision
+                    ):
+                        self._path = target
+                        self._inode = stable_inode
+                        self._revision = revision
+                        self._snapshot = snapshot
+                    elif self._snapshot is not None:
+                        return self._snapshot
+            return snapshot
 
     def invalidate(self) -> None:
         with self._lock:
