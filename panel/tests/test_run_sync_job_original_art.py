@@ -9,6 +9,7 @@ from pathlib import Path
 
 RUNNER = Path(__file__).resolve().parents[1] / "scripts" / "run_sync_job.sh"
 ART = "sync_original_card_art.py"
+BOUND = "bounded original-art command"
 BATTLEGROUNDS_CHAIN = [
     "sync_battlegrounds_images.py",
     "audit_battlegrounds_framed.py --scope all",
@@ -39,6 +40,12 @@ case "${0##*/}" in
       exec "$STATUS_PYTHON" "$@"
     fi
     ;;
+  timeout)
+    [[ "$1" == "--kill-after=5s" && "$2" == 120s ]]
+    shift 2
+    printf 'bounded original-art command\\n' >> "$TRACE"
+    exec "$@"
+    ;;
 esac
 
 script="${1##*/}"
@@ -54,13 +61,13 @@ fi
 printf '%s\\n' "$script${*:+ $*}" >> "$TRACE"
 if [[ "$script" == "$FAIL_SCRIPT" ]]; then
   echo "fixture failure from $script" >&2
-  exit 37
+  exit "$FAIL_CODE"
 fi
 """
 
 
 class OriginalArtSyncJobTest(unittest.TestCase):
-    def run_job(self, job, fail_script=""):
+    def run_job(self, job, fail_script="", fail_code=37):
         with tempfile.TemporaryDirectory() as workdir:
             root = Path(workdir)
             bin_dir = root / "bin"
@@ -68,7 +75,7 @@ class OriginalArtSyncJobTest(unittest.TestCase):
             fake = bin_dir / "fake-command"
             fake.write_text(FAKE_COMMAND, encoding="utf-8")
             fake.chmod(0o755)
-            for name in ("python", "php", "curl", "date"):
+            for name in ("python", "php", "curl", "date", "timeout"):
                 (bin_dir / name).symlink_to(fake)
             for name in ("dirname", "mkdir", "flock"):
                 (bin_dir / name).symlink_to(shutil.which(name))
@@ -100,6 +107,7 @@ class OriginalArtSyncJobTest(unittest.TestCase):
                     "TEST_JOB": job,
                     "TRACE": str(trace),
                     "FAIL_SCRIPT": fail_script,
+                    "FAIL_CODE": str(fail_code),
                 },
                 timeout=10,
                 capture_output=True,
@@ -117,6 +125,7 @@ class OriginalArtSyncJobTest(unittest.TestCase):
         cases = {
             "constructed-cards": [
                 "sync_constructed_cards.py --format all",
+                BOUND,
                 f"{ART} --scope constructed",
                 "backfill_constructed_images.py --golden-only",
                 "sync_constructed_related_cards.py --format all",
@@ -125,11 +134,13 @@ class OriginalArtSyncJobTest(unittest.TestCase):
             ],
             "cards": [
                 "scan_cards.php --source=all",
+                BOUND,
                 f"{ART} --scope battlegrounds",
                 *BATTLEGROUNDS_CHAIN,
             ],
             "libraries": [
                 "sync_library_cards.py --library all",
+                BOUND,
                 f"{ART} --scope libraries",
                 "GET /anomalies?per_page=1",
                 "GET /dark-gifts?per_page=1",
@@ -137,17 +148,19 @@ class OriginalArtSyncJobTest(unittest.TestCase):
                 "GET /darkmoon-prizes?per_page=1",
                 "GET /rewards?per_page=1",
                 "GET /trinkets?per_page=1",
-                "audit_library_images.py --library all",
+                "audit_library_images.py --library all --allow-pending-full-art",
             ],
             "heroes": [
                 "sync_wiki_heroes.py --delay-seconds 1.2 --jitter-seconds 0.4",
                 "sync_hsj_missing_heroes.py",
+                BOUND,
                 f"{ART} --scope heroes",
                 "GET /heroes?per_page=1",
             ],
             "heroes-refresh": [
                 "sync_wiki_heroes.py --refresh-index --refresh-pages --delay-seconds 1.2 --jitter-seconds 0.4",
                 "sync_hsj_missing_heroes.py",
+                BOUND,
                 f"{ART} --scope heroes",
                 "GET /heroes?per_page=1",
             ],
@@ -167,6 +180,7 @@ class OriginalArtSyncJobTest(unittest.TestCase):
             trace,
             [
                 "scan_cards.php --source=all",
+                BOUND,
                 f"{ART} --scope battlegrounds",
                 *BATTLEGROUNDS_CHAIN,
             ],
@@ -175,6 +189,12 @@ class OriginalArtSyncJobTest(unittest.TestCase):
         self.assertEqual((status["status"], status["exit_code"]), ("ok", 0), log)
         self.assertIn(f"fixture failure from {ART}", log)
         self.assertIn("original_card_art failed (exit 37)", log)
+
+    def test_original_art_timeout_is_best_effort(self):
+        status, log, trace = self.run_job("cards", fail_script=ART, fail_code=124)
+        self.assertIn("original_card_art failed (exit 124)", log)
+        self.assertEqual(trace[-len(BATTLEGROUNDS_CHAIN):], BATTLEGROUNDS_CHAIN)
+        self.assertEqual((status["status"], status["exit_code"]), ("ok", 0), log)
 
     def test_catalogue_failure_never_starts_art_or_smoke(self):
         status, log, trace = self.run_job("cards", fail_script="scan_cards.php")
@@ -189,6 +209,7 @@ class OriginalArtSyncJobTest(unittest.TestCase):
             trace,
             [
                 "scan_cards.php --source=all",
+                BOUND,
                 f"{ART} --scope battlegrounds",
                 "sync_battlegrounds_images.py",
             ],

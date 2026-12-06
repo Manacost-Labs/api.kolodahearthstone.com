@@ -77,6 +77,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Audit Battlegrounds auxiliary library image URLs.")
     parser.add_argument("--library", default="all")
     parser.add_argument("--workers", type=int, default=16)
+    parser.add_argument(
+        "--allow-pending-full-art",
+        action="store_true",
+        help="Report missing art without failing the catalogue smoke check.",
+    )
     args = parser.parse_args()
 
     where = ""
@@ -96,7 +101,9 @@ def main() -> int:
     finally:
         conn.close()
 
-    result, code = audit_rows(rows, url_ok, workers=args.workers)
+    result, code = audit_rows(
+        rows, url_ok, workers=args.workers, allow_pending_full_art=args.allow_pending_full_art,
+    )
     result = {"library": args.library} | result
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     return code
@@ -107,9 +114,14 @@ def audit_rows(
     check: Callable[[str | None], bool],
     workers: int = 16,
     recheck_delay: float = 5.0,
+    *,
+    allow_pending_full_art: bool = False,
 ) -> tuple[dict[str, Any], int]:
     broken: list[dict[str, Any]] = []
     broken_full_art: list[dict[str, Any]] = []
+    pending_full_art = [
+        row for row in rows if row.get("library") == "trinket" and not row.get("local_full_art_url")
+    ]
     # Archived cards outside the pool may never have had an image; that is
     # reported, but only a live card's missing image or a dead URL fails.
     archived_without_image = [row for row in rows if not row.get("image_url") and not row.get("in_pool")]
@@ -124,6 +136,7 @@ def audit_rows(
             executor.submit(check, row.get("local_full_art_url")): row
             for row in rows
             if row.get("library") == "trinket"
+            and (row.get("local_full_art_url") or not allow_pending_full_art)
         }
         for future in as_completed(full_art_futures):
             row = full_art_futures[future]
@@ -153,6 +166,8 @@ def audit_rows(
         "broken": broken[:50],
         "broken_full_art_count": len(broken_full_art),
         "broken_full_art": broken_full_art[:50],
+        "pending_full_art_count": len(pending_full_art),
+        "pending_full_art": [row.get("card_id") for row in pending_full_art[:50]],
         "archived_without_image_count": len(archived_without_image),
         "archived_without_image": [row.get("card_id") for row in archived_without_image],
     }

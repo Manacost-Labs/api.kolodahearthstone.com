@@ -209,7 +209,7 @@ handle_termination() {
 trap handle_termination TERM INT
 
 run_original_card_art() {
-  local -a original_art_cmd=("$PYTHON" "$APP_ROOT/scripts/sync_original_card_art.py" --scope "$ORIGINAL_ART_SCOPE")
+  local -a original_art_cmd=(timeout --kill-after=5s 120s "$PYTHON" "$APP_ROOT/scripts/sync_original_card_art.py" --scope "$ORIGINAL_ART_SCOPE")
   echo
   printf 'original_card_art_command='
   printf '%q ' "${original_art_cmd[@]}"
@@ -276,7 +276,7 @@ if [[ "$rc" -eq 0 ]]; then
       curl -fsS "$url" >/dev/null
     done
     if [[ "$JOB" == "libraries" ]]; then
-      "$PYTHON" "$APP_ROOT/scripts/audit_library_images.py" --library all
+      "$PYTHON" "$APP_ROOT/scripts/audit_library_images.py" --library all --allow-pending-full-art
     fi
   } >> "$log_file" 2>&1
   rc=$?

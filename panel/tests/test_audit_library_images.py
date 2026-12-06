@@ -36,6 +36,21 @@ class AuditLibraryImagesTest(unittest.TestCase):
         _, code = audit.audit_rows([trinket], lambda url: url == "/uploads/t.png")
         self.assertEqual(code, 1)
 
+    def test_scheduled_audit_reports_pending_art_but_still_fails_on_broken_urls(self) -> None:
+        pending = row("PENDING", "/uploads/t.png", 1, "trinket")
+        broken = row("BROKEN", "/uploads/t.png", 1, "trinket")
+        broken["local_full_art_url"] = "/uploads/broken.png"
+        def check(url):
+            return url == "/uploads/t.png"
+
+        result, code = audit.audit_rows([pending], check, recheck_delay=0, allow_pending_full_art=True)
+        self.assertEqual((code, result["broken_full_art_count"], result["pending_full_art_count"]), (0, 0, 1))
+        result, code = audit.audit_rows([pending, broken], check, recheck_delay=0, allow_pending_full_art=True)
+        self.assertEqual((code, result["broken_full_art_count"], result["pending_full_art_count"]), (1, 1, 1))
+        pending["image_url"] = None
+        result, code = audit.audit_rows([pending], check, recheck_delay=0, allow_pending_full_art=True)
+        self.assertEqual((code, result["broken_count"]), (1, 1))
+
     def test_transient_failure_is_rechecked_once(self) -> None:
         calls: dict[str, int] = {}
 

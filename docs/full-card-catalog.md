@@ -32,9 +32,11 @@ Wild cards, new Battlegrounds cards and heroes, and Battlegrounds library
 entries. The mirror only publishes an exact-card PNG from HearthstoneJSON after
 decoding it and verifying a minimum of 512 pixels on the shorter side. Good
 existing artwork is retained. Newly discovered Battlegrounds cards and heroes
-are considered for 30 days. A run is bounded, and missing art is retried later
-without delaying the publication of card records. The script honors CDN
-`Retry-After` across the catalog jobs.
+are considered for 30 days. Each job caps the artwork subprocess at two
+minutes, and missing art is retried without failing the catalog update.
+The library audit reports missing trinket art as pending during the scheduled
+job, but still fails on broken published URLs. The script honors CDN
+`Retry-After` across catalog jobs, up to 24 hours.
 
 ## Card text language (`locale`)
 
