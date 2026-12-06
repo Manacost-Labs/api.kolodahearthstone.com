@@ -191,6 +191,27 @@ class OriginalArtSyncTest(unittest.TestCase):
         self.assertEqual(result["published"], 1)
         self.assertEqual(self.requests, [ORIGIN + "BE_001.png"])
 
+    def test_wiki_rate_limit_does_not_suspend_hearthstonejson(self):
+        self.add_constructed("BE_001", ["wild"])
+
+        def throttled(_ids):
+            headers = Message()
+            headers["Retry-After"] = "120"
+            raise HTTPError(
+                "https://hearthstone.wiki.gg/api.php", 429, "", headers, None
+            )
+
+        first = self.run_sync("constructed", wiki_lookup=throttled)
+        self.add_constructed("BE_002", ["standard"])
+        second = self.run_sync(
+            "constructed",
+            now=NOW + timedelta(seconds=30),
+            wiki_lookup=lambda _: self.fail("Wiki cooldown was not honored"),
+        )
+
+        self.assertEqual((first["published"], second["published"]), (1, 1))
+        self.assertEqual(self.requests, [ORIGIN + "BE_001.png", ORIGIN + "BE_002.png"])
+
     def test_selects_standard_and_wild_once_preserves_quality_and_publishes_verified_bytes(
         self,
     ):

@@ -270,6 +270,11 @@ def run(
     state["retries"] = retries
     run_started = time.monotonic()
     deadline = run_started + MAX_SECONDS
+
+    def remember_rate_limit(key, error):
+        observed = now + timedelta(seconds=time.monotonic() - run_started)
+        state[key] = retry_after(error, observed)
+
     directory = uploads / spec.directory
     rows = candidates(conn, scope, now)
     wiki_files = {}
@@ -298,7 +303,11 @@ def run(
             staging = Path(temp)
             stats["requested"] += 1
             try:
-                if wiki_lookup is not None and index >= wiki_until:
+                if (
+                    wiki_lookup is not None
+                    and state.get("wiki_blocked_until", 0) <= stamp
+                    and index >= wiki_until
+                ):
                     wiki_until = index + BATCH_SIZE
                     ids = [
                         item["card_id"]
@@ -309,7 +318,7 @@ def run(
                         wiki_files = wiki_lookup(ids)
                     except HTTPError as exc:
                         if exc.code == 429:
-                            raise
+                            remember_rate_limit("wiki_blocked_until", exc)
                         wiki_files = {}
                     except (
                         URLError,
@@ -328,7 +337,8 @@ def run(
                         )
                     except HTTPError as exc:
                         if exc.code == 429:
-                            raise
+                            remember_rate_limit("wiki_blocked_until", exc)
+                            wiki_files.clear()
                     except (
                         URLError,
                         TimeoutError,
@@ -344,8 +354,7 @@ def run(
                     art = stage_one(spec.staging_group, card, staging, fetch)
             except HTTPError as exc:
                 if exc.code == 429:
-                    observed = now + timedelta(seconds=time.monotonic() - run_started)
-                    state["blocked_until"] = retry_after(exc, observed)
+                    remember_rate_limit("blocked_until", exc)
                     stats["stopped_reason"] = "rate_limited"
                     break
                 stats["errors"] += 1
