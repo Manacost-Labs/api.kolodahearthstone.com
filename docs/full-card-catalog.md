@@ -28,15 +28,21 @@ known, `images.art_metadata.source` identifies where it came from even if
 is reported as `hearthstonejson`.
 
 The existing catalog jobs also mirror original, unframed art for Standard and
-Wild cards, new Battlegrounds cards and heroes, and Battlegrounds library
-entries. The mirror only publishes an exact-card PNG from HearthstoneJSON after
-decoding it and verifying a minimum of 512 pixels on the shorter side. Good
-existing artwork is retained. Newly discovered Battlegrounds cards and heroes
-are considered for 30 days. Each job caps the artwork subprocess at two
-minutes, and missing art is retried without failing the catalog update.
+Wild cards, new Battlegrounds cards, heroes and Timewarped cards, and
+Battlegrounds library entries. The mirror first looks up the exact card ID in
+Hearthstone Wiki's `Card` and `DerivedCard` tables. A Wiki JPEG or PNG must match the original
+file's dimensions, size and SHA-1. The Wiki limit is 36 megapixels and 8 MiB.
+If there is no usable Wiki original, the
+loader checks the exact-card PNG from HearthstoneJSON. Both paths decode the
+image, require at least 512 pixels on the shorter side and reject detectable
+solid white padding rather than cropping or enlarging it. Good existing
+artwork is retained. Newly discovered Battlegrounds cards and heroes are
+considered for 30 days. Each job caps the artwork subprocess at two minutes,
+and missing art is retried without failing the catalog update.
 The library audit reports missing trinket art as pending during the scheduled
 job, but still fails on broken published URLs. The script honors CDN
-`Retry-After` across catalog jobs, up to 24 hours.
+`Retry-After` across catalog jobs, up to 24 hours per source. A source
+cooldown does not disable the other source.
 
 ## Card text language (`locale`)
 

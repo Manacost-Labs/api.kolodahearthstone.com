@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlsplit
@@ -21,10 +22,17 @@ from backfill_card_art import (
     MIN_SHORT_SIDE,
     ORIG_BASE,
     fetch_original,
+    has_white_padding,
     stage_one,
 )
 from PIL import Image
 from sync_constructed_cards import connect_db, load_php_config
+from wiki_original_card_art import (
+    BATCH_SIZE,
+    fetch_wiki_image,
+    lookup_originals,
+    stage_wiki_art,
+)
 
 APP_ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_ORIGIN = "https://api.kolodahearthstone.com"
@@ -58,6 +66,9 @@ SCOPES = {
         ),
     ),
     "battlegrounds": Scope("battlegrounds_cards", "art_image", "art", "bg-card"),
+    "timewarped": Scope(
+        "battlegrounds_timewarped_cards", "art_image_url", "art", "bg-card"
+    ),
     "libraries": Scope(
         "battlegrounds_library_cards",
         "local_full_art_url",
@@ -92,7 +103,7 @@ def candidates(conn, scope, now):
     else:
         possibilities = f"({absent} OR {spec.url} LIKE %s)"
         params.append(ORIG_BASE + "%")
-        if scope == "battlegrounds":
+        if scope in {"battlegrounds", "timewarped"}:
             possibilities = (
                 f"({possibilities} OR {spec.url} LIKE %s OR {spec.url} LIKE %s)"
             )
@@ -101,7 +112,7 @@ def candidates(conn, scope, now):
         params.append(
             (now - timedelta(days=LOOKBACK_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
         )
-        if scope == "heroes":
+        if scope in {"heroes", "timewarped"}:
             where += " AND status='ok'"
     order = "created_at DESC, card_id" + (", library" if scope == "libraries" else "")
     with conn.cursor() as cur:
@@ -140,6 +151,7 @@ def local_art_is_big_enough(uploads, url, card_id):
             return (
                 image.format in {"JPEG", "PNG", "WEBP"}
                 and min(image.size) >= MIN_SHORT_SIDE
+                and not has_white_padding(image)
             )
     except (OSError, ValueError, Image.DecompressionBombError):
         return False
@@ -166,7 +178,9 @@ def install(staged, destination, uploads, digest):
 def publish(conn, scope, row, artwork, now):
     spec = SCOPES[scope]
     path = f"/uploads/{spec.directory}/{artwork['filename']}"
-    values = {spec.url: PUBLIC_ORIGIN + path if scope == "heroes" else path}
+    values = {
+        spec.url: PUBLIC_ORIGIN + path if scope in {"heroes", "timewarped"} else path
+    }
     if spec.fields:
         width, height, origin, sha1 = spec.fields
         prefix = "wiki_full_art" if scope == "constructed" else "full_art"
@@ -177,14 +191,17 @@ def publish(conn, scope, row, artwork, now):
                 origin: artwork["source_url"],
                 sha1: artwork["sha1"],
                 prefix + "_size": artwork["bytes"],
-                prefix + "_mime": "image/png",
+                prefix + "_mime": artwork.get("mime", "image/png"),
                 prefix + "_fetched_at": now.strftime("%Y-%m-%d %H:%M:%S"),
             }
         )
         if scope == "constructed":
-            values.update(wiki_full_art_title=None, wiki_full_art_file_page_url=None)
+            values.update(
+                wiki_full_art_title=artwork.get("title"),
+                wiki_full_art_file_page_url=artwork.get("file_page_url"),
+            )
         else:
-            values.update(full_art_source="hearthstonejson")
+            values.update(full_art_source=artwork.get("source", "hearthstonejson"))
 
     expected = ["card_id", spec.url, *spec.fields]
     if scope == "libraries":
@@ -194,7 +211,7 @@ def publish(conn, scope, row, artwork, now):
     )
     if scope == "constructed":
         where += f" AND {membership(spec.table)}"
-    if scope == "heroes":
+    if scope in {"heroes", "timewarped"}:
         where += " AND status='ok'"
     bindings = [*values.values(), *(row[col] for col in expected for _ in range(2))]
     with conn.cursor() as cur:
@@ -232,6 +249,8 @@ def run(
     *,
     now,
     fetch=fetch_original,
+    wiki_lookup=None,
+    wiki_fetch=fetch_wiki_image,
     limit=MAX_REQUESTS,
     delay=0.34,
 ):
@@ -242,12 +261,20 @@ def run(
         "missing": 0,
         "invalid": 0,
         "errors": 0,
+        "deferred": 0,
         "preserved": 0,
         "conflicts": 0,
         "stopped_reason": "done",
     }
     stamp = now.timestamp()
-    if state.get("blocked_until", 0) > stamp:
+
+    def wiki_available():
+        return wiki_lookup is not None and state.get("wiki_blocked_until", 0) <= stamp
+
+    def hsj_available():
+        return state.get("blocked_until", 0) <= stamp
+
+    if not wiki_available() and not hsj_available():
         stats["stopped_reason"] = "rate_limited"
         return stats
     retries = {
@@ -256,9 +283,16 @@ def run(
     state["retries"] = retries
     run_started = time.monotonic()
     deadline = run_started + MAX_SECONDS
+
+    def remember_rate_limit(key, error):
+        observed = now + timedelta(seconds=time.monotonic() - run_started)
+        state[key] = retry_after(error, observed)
+
     directory = uploads / spec.directory
     rows = candidates(conn, scope, now)
-    for row in rows:
+    wiki_files = {}
+    wiki_until = 0
+    for index, row in enumerate(rows):
         card = row["card_id"]
         key = f"{scope}:{row.get('library', '')}:{card}"
         if key in retries:
@@ -270,7 +304,7 @@ def run(
         if stats["requested"] >= limit or started >= deadline:
             stats["stopped_reason"] = "budget"
             break
-        if scope == "battlegrounds" and local_art_is_big_enough(
+        if scope in {"battlegrounds", "timewarped"} and local_art_is_big_enough(
             uploads, row[spec.url], card
         ):
             stats["preserved"] += 1
@@ -282,16 +316,68 @@ def run(
             staging = Path(temp)
             stats["requested"] += 1
             try:
-                art = stage_one(spec.staging_group, card, staging, fetch)
+                if wiki_available() and index >= wiki_until:
+                    wiki_until = index + BATCH_SIZE
+                    ids = [
+                        item["card_id"]
+                        for item in rows[index:wiki_until]
+                        if CARD_ID.fullmatch(item["card_id"])
+                    ]
+                    try:
+                        wiki_files = wiki_lookup(ids)
+                    except HTTPError as exc:
+                        if exc.code == 429:
+                            remember_rate_limit("wiki_blocked_until", exc)
+                        wiki_files = {}
+                    except (
+                        URLError,
+                        TimeoutError,
+                        ConnectionError,
+                        ValueError,
+                        HTTPException,
+                    ):
+                        wiki_files = {}
+                info = wiki_files.get(card)
+                art = None
+                if info is not None and time.monotonic() < deadline:
+                    try:
+                        art = stage_wiki_art(
+                            spec.staging_group, card, staging, info, wiki_fetch
+                        )
+                    except HTTPError as exc:
+                        if exc.code == 429:
+                            remember_rate_limit("wiki_blocked_until", exc)
+                            wiki_files.clear()
+                    except (
+                        URLError,
+                        TimeoutError,
+                        ConnectionError,
+                        ValueError,
+                        HTTPException,
+                    ):
+                        pass
+                if art is None or art["status"] != "ready":
+                    if not hsj_available():
+                        if not wiki_available():
+                            stats["stopped_reason"] = "rate_limited"
+                            break
+                        stats["deferred"] += 1
+                        continue
+                    if time.monotonic() >= deadline:
+                        stats["stopped_reason"] = "budget"
+                        break
+                    art = stage_one(spec.staging_group, card, staging, fetch)
             except HTTPError as exc:
                 if exc.code == 429:
-                    observed = now + timedelta(seconds=time.monotonic() - run_started)
-                    state["blocked_until"] = retry_after(exc, observed)
-                    stats["stopped_reason"] = "rate_limited"
-                    break
-                stats["errors"] += 1
-                retries[key] = stamp + ERROR_RETRY_SECONDS
-            except (URLError, TimeoutError, ConnectionError):
+                    remember_rate_limit("blocked_until", exc)
+                    if not wiki_available():
+                        stats["stopped_reason"] = "rate_limited"
+                        break
+                    stats["deferred"] += 1
+                else:
+                    stats["errors"] += 1
+                    retries[key] = stamp + ERROR_RETRY_SECONDS
+            except (URLError, TimeoutError, ConnectionError, HTTPException):
                 stats["errors"] += 1
                 retries[key] = stamp + ERROR_RETRY_SECONDS
             else:
@@ -339,6 +425,7 @@ def main():
                     APP_ROOT / "uploads",
                     state,
                     now=datetime.now(timezone.utc),
+                    wiki_lookup=lookup_originals,
                 )
         finally:
             fd, name = tempfile.mkstemp(prefix=".state-", dir=state_dir)

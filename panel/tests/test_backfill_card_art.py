@@ -57,6 +57,28 @@ class BackfillCardArtTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.stage('bg-hero', '../../Azshara', png())
 
+    def test_white_rectangular_padding_is_not_published_as_original(self):
+        image = Image.new("RGB", (512, 512), "white")
+        image.paste((50, 80, 120), (14, 15, 496, 497))
+        data = io.BytesIO()
+        image.save(data, format="PNG")
+
+        record, files, _ = self.stage("standard", "BE_000", data.getvalue())
+
+        self.assertEqual(record["status"], "white_padding")
+        self.assertEqual(files, {})
+
+    def test_white_light_on_the_edge_is_not_a_white_border(self):
+        image = Image.new("RGB", (512, 512), (50, 80, 120))
+        image.paste((251, 251, 251), (24, 0, 488, 30))
+        data = io.BytesIO()
+        image.save(data, format="PNG")
+
+        record, files, _ = self.stage("standard", "BE_000", data.getvalue())
+
+        self.assertEqual(record["status"], "ready")
+        self.assertEqual(files, {record["filename"]: data.getvalue()})
+
     def test_fetch_does_not_follow_redirect_to_a_different_image(self):
         image = png()
 

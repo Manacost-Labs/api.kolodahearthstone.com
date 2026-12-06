@@ -587,6 +587,10 @@ def save_payload(conn, payload: dict[str, Any], dry_run: bool) -> str:
         "artist": payload["artist"],
         "card_image_url": payload["card_image_url"],
         "art_image_url": payload["art_image_url"],
+        "verified_art_prefix": (
+            f"https://api.kolodahearthstone.com/uploads/art/{payload['card_id']}-"
+        ),
+        "hsj_original": art_image(payload["card_id"]),
         "golden_card_id": payload["golden_card_id"],
         "golden_dbf": payload["golden_dbf"],
         "golden_name_en": payload["golden_name_en"],
@@ -654,7 +658,19 @@ def save_payload(conn, payload: dict[str, Any], dry_run: bool) -> str:
                 race = VALUES(race),
                 artist = VALUES(artist),
                 card_image_url = VALUES(card_image_url),
-                art_image_url = VALUES(art_image_url),
+                art_image_url = CASE
+                    WHEN (VALUES(art_image_url) IS NULL
+                          OR BINARY VALUES(art_image_url) = BINARY %(hsj_original)s)
+                        AND BINARY LEFT(battlegrounds_timewarped_cards.art_image_url,
+                            CHAR_LENGTH(%(verified_art_prefix)s)) = BINARY %(verified_art_prefix)s
+                        AND BINARY SUBSTRING(battlegrounds_timewarped_cards.art_image_url,
+                            CHAR_LENGTH(%(verified_art_prefix)s) + 1)
+                            REGEXP '^(hq-[0-9a-f]{16}[.]png|wiki-[0-9a-f]{16}[.](jpg|png))$'
+                        AND BINARY RIGHT(battlegrounds_timewarped_cards.art_image_url, 4)
+                            IN ('.jpg', '.png')
+                    THEN battlegrounds_timewarped_cards.art_image_url
+                    ELSE VALUES(art_image_url)
+                END,
                 golden_card_id = VALUES(golden_card_id),
                 golden_dbf = VALUES(golden_dbf),
                 golden_name_en = VALUES(golden_name_en),

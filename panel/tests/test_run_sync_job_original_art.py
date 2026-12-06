@@ -164,6 +164,18 @@ class OriginalArtSyncJobTest(unittest.TestCase):
                 f"{ART} --scope heroes",
                 "GET /heroes?per_page=1",
             ],
+            "timewarped": [
+                "sync_timewarped_cards.py --delay-seconds 0.8 --jitter-seconds 0.25",
+                BOUND,
+                f"{ART} --scope timewarped",
+                "GET /timewarped-cards?per_page=1",
+            ],
+            "timewarped-refresh": [
+                "sync_timewarped_cards.py --refresh-index --refresh-pages --delay-seconds 0.8 --jitter-seconds 0.25",
+                BOUND,
+                f"{ART} --scope timewarped",
+                "GET /timewarped-cards?per_page=1",
+            ],
         }
         for job, expected in cases.items():
             with self.subTest(job=job):

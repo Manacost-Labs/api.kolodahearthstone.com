@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 ORIG_BASE = "https://art.hearthstonejson.com/v1/orig/"
 GROUPS = {"standard", "bg-card", "bg-hero", "bg-library"}
@@ -22,6 +22,39 @@ MAX_BYTES = 8 * 1024 * 1024
 MIN_SHORT_SIDE = 512
 MAX_PIXELS = 16_000_000
 PNG_END = bytes.fromhex("0000000049454e44ae426082")
+WHITE_CHANNEL = [0] * 247 + [255] * 9
+
+
+def has_white_padding(image: Image.Image) -> bool:
+    """Detect straight, opaque white margins without cropping artwork."""
+    w, h = image.size
+    thickness = max(3, min(w, h) // 200)
+    if min(w, h) < thickness * 4:
+        return False
+    depth = min(w, h) // 4
+    for box, turn in (
+        ((0, 0, w, depth), None),
+        ((0, h - depth, w, h), Image.Transpose.FLIP_TOP_BOTTOM),
+        ((0, 0, depth, h), Image.Transpose.TRANSPOSE),
+        ((w - depth, 0, w, h), Image.Transpose.ROTATE_90),
+    ):
+        edge = image.crop(box).convert("RGBA")
+        if turn is not None:
+            edge = edge.transpose(turn)
+        red, green, blue, alpha = edge.split()
+        mask = ImageChops.darker(
+            ImageChops.darker(ImageChops.darker(red, green), blue), alpha
+        ).point(WHITE_CHANNEL)
+        width, height = mask.size
+        i = 0
+        while i < height and mask.crop((0, i, width, i + 1)).histogram()[255] >= width * 0.99:
+            i += 1
+        if i >= thickness and any(
+            mask.crop((0, j, width, j + 1)).histogram()[255] < width * 0.8
+            for j in range(i, min(i + 4, height))
+        ):
+            return True
+    return False
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -64,6 +97,8 @@ def stage_one(group, card_id, directory, fetch=fetch_original):
             im.load()
             if im.convert("RGBA").getchannel("A").getbbox() is None:
                 raise ValueError("transparent")
+            if has_white_padding(im):
+                return record | {"status": "white_padding"}
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         return record | {"status": "invalid_image"}
 

@@ -61,11 +61,21 @@ class SnapshotStabilityTest(unittest.TestCase):
                 self.assertEqual(published(), mirror)
                 heroes.save_payload(conn, payload, dry_run=False)
                 self.assertEqual(published(), mirror)
+                for suffix in ('jpg', 'png'):
+                    wiki_mirror = mirror.replace('-hq-', '-wiki-').removesuffix('png') + suffix
+                    backfill(wiki_mirror)
+                    heroes.save_payload(conn, payload, dry_run=False)
+                    self.assertEqual(published(), wiki_mirror)
                 heroes.save_payload(conn, payload | {'hero_full_art_url': wiki}, dry_run=False)
                 self.assertEqual(published(), wiki)
-                backfill(mirror.replace(card_id, 'WRONG_CARD'))
-                heroes.save_payload(conn, payload, dry_run=False)
-                self.assertEqual(published(), candidate)
+                for invalid in (
+                    mirror.replace(card_id, 'WRONG_CARD'),
+                    wiki_mirror.replace(card_id, 'WRONG_CARD'),
+                    wiki_mirror + '?unverified',
+                ):
+                    backfill(invalid)
+                    heroes.save_payload(conn, payload, dry_run=False)
+                    self.assertEqual(published(), candidate)
             finally:
                 conn.rollback()
 
