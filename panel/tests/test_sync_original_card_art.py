@@ -102,7 +102,7 @@ class OriginalArtSyncTest(unittest.TestCase):
             f"SELECT * FROM {table} WHERE card_id=?", (key,)
         ).fetchone()
 
-    def run_sync(self, scope, fetch=None, *, now=NOW, limit=96):
+    def run_sync(self, scope, fetch=None, *, now=NOW, limit=96, **options):
         def load(url):
             self.requests.append(url)
             return self.original if fetch is None else fetch(url)
@@ -116,6 +116,67 @@ class OriginalArtSyncTest(unittest.TestCase):
             fetch=load,
             limit=limit,
             delay=0,
+            **options,
+        )
+
+    def test_exact_wiki_original_is_preferred_and_publishes_actual_provenance(self):
+        self.add_constructed("BE_000", ["standard"])
+        original = image((900, 1024), "JPEG")
+        url = "https://hearthstone.wiki.gg/images/Lightcaller_full.jpg?8fc98f"
+        file_page = "https://hearthstone.wiki.gg/wiki/File:Lightcaller_full.jpg"
+
+        def lookup(ids):
+            self.assertEqual(ids, ["BE_000"])
+            return {
+                "BE_000": {
+                    "title": "File:Lightcaller full.jpg",
+                    "url": url,
+                    "descriptionurl": file_page,
+                    "width": 900,
+                    "height": 1024,
+                    "size": len(original),
+                    "mime": "image/jpeg",
+                    "sha1": hashlib.sha1(original).hexdigest(),
+                }
+            }
+
+        result = self.run_sync(
+            "constructed", wiki_lookup=lookup, wiki_fetch=lambda _url, _mime: original
+        )
+        row = self.row("constructed_cards", "BE_000")
+        self.assertEqual(result["published"], 1)
+        self.assertEqual(self.requests, [])
+        self.assertEqual(row["wiki_full_art_url"], url)
+        self.assertEqual(row["wiki_full_art_title"], "File:Lightcaller full.jpg")
+        self.assertEqual(row["wiki_full_art_file_page_url"], file_page)
+        self.assertEqual(row["wiki_full_art_mime"], "image/jpeg")
+        self.assertEqual(row["wiki_full_art_width"], 900)
+        target = self.uploads / row["local_wiki_full_art_url"].removeprefix("/uploads/")
+        self.assertEqual(target.read_bytes(), original)
+
+    def test_bad_wiki_file_and_white_cdn_padding_do_not_replace_published_art(self):
+        self.add_constructed(
+            "BE_000",
+            ["standard"],
+            local_wiki_full_art_url="/old",
+            wiki_full_art_width=256,
+            wiki_full_art_height=256,
+        )
+        framed = Image.new("RGB", (512, 512), "white")
+        framed.paste((50, 80, 120), (61, 0, 448, 505))
+        redacted = BytesIO()
+        framed.save(redacted, "PNG")
+
+        result = self.run_sync(
+            "constructed",
+            lambda _: redacted.getvalue(),
+            wiki_lookup=lambda _: {"BE_000": {"url": "https://example.test/other.jpg"}},
+            wiki_fetch=lambda *_: self.fail("unverified file should not be fetched"),
+        )
+
+        self.assertEqual((result["published"], result["invalid"]), (0, 1))
+        self.assertEqual(
+            self.row("constructed_cards", "BE_000")["local_wiki_full_art_url"], "/old"
         )
 
     def test_selects_standard_and_wild_once_preserves_quality_and_publishes_verified_bytes(

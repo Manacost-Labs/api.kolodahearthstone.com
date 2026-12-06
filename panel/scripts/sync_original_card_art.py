@@ -21,10 +21,17 @@ from backfill_card_art import (
     MIN_SHORT_SIDE,
     ORIG_BASE,
     fetch_original,
+    has_white_padding,
     stage_one,
 )
 from PIL import Image
 from sync_constructed_cards import connect_db, load_php_config
+from wiki_original_card_art import (
+    BATCH_SIZE,
+    fetch_wiki_image,
+    lookup_originals,
+    stage_wiki_art,
+)
 
 APP_ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_ORIGIN = "https://api.kolodahearthstone.com"
@@ -140,6 +147,7 @@ def local_art_is_big_enough(uploads, url, card_id):
             return (
                 image.format in {"JPEG", "PNG", "WEBP"}
                 and min(image.size) >= MIN_SHORT_SIDE
+                and not has_white_padding(image)
             )
     except (OSError, ValueError, Image.DecompressionBombError):
         return False
@@ -177,14 +185,17 @@ def publish(conn, scope, row, artwork, now):
                 origin: artwork["source_url"],
                 sha1: artwork["sha1"],
                 prefix + "_size": artwork["bytes"],
-                prefix + "_mime": "image/png",
+                prefix + "_mime": artwork.get("mime", "image/png"),
                 prefix + "_fetched_at": now.strftime("%Y-%m-%d %H:%M:%S"),
             }
         )
         if scope == "constructed":
-            values.update(wiki_full_art_title=None, wiki_full_art_file_page_url=None)
+            values.update(
+                wiki_full_art_title=artwork.get("title"),
+                wiki_full_art_file_page_url=artwork.get("file_page_url"),
+            )
         else:
-            values.update(full_art_source="hearthstonejson")
+            values.update(full_art_source=artwork.get("source", "hearthstonejson"))
 
     expected = ["card_id", spec.url, *spec.fields]
     if scope == "libraries":
@@ -232,6 +243,8 @@ def run(
     *,
     now,
     fetch=fetch_original,
+    wiki_lookup=None,
+    wiki_fetch=fetch_wiki_image,
     limit=MAX_REQUESTS,
     delay=0.34,
 ):
@@ -258,7 +271,9 @@ def run(
     deadline = run_started + MAX_SECONDS
     directory = uploads / spec.directory
     rows = candidates(conn, scope, now)
-    for row in rows:
+    wiki_files = {}
+    wiki_until = 0
+    for index, row in enumerate(rows):
         card = row["card_id"]
         key = f"{scope}:{row.get('library', '')}:{card}"
         if key in retries:
@@ -282,7 +297,38 @@ def run(
             staging = Path(temp)
             stats["requested"] += 1
             try:
-                art = stage_one(spec.staging_group, card, staging, fetch)
+                if wiki_lookup is not None and index >= wiki_until:
+                    wiki_until = index + BATCH_SIZE
+                    ids = [
+                        item["card_id"]
+                        for item in rows[index:wiki_until]
+                        if CARD_ID.fullmatch(item["card_id"])
+                    ]
+                    try:
+                        wiki_files = wiki_lookup(ids)
+                    except HTTPError as exc:
+                        if exc.code == 429:
+                            raise
+                        wiki_files = {}
+                    except (URLError, TimeoutError, ConnectionError, ValueError):
+                        wiki_files = {}
+                info = wiki_files.get(card)
+                art = None
+                if info is not None and time.monotonic() < deadline:
+                    try:
+                        art = stage_wiki_art(
+                            spec.staging_group, card, staging, info, wiki_fetch
+                        )
+                    except HTTPError as exc:
+                        if exc.code == 429:
+                            raise
+                    except (URLError, TimeoutError, ConnectionError, ValueError):
+                        pass
+                if art is None or art["status"] != "ready":
+                    if time.monotonic() >= deadline:
+                        stats["stopped_reason"] = "budget"
+                        break
+                    art = stage_one(spec.staging_group, card, staging, fetch)
             except HTTPError as exc:
                 if exc.code == 429:
                     observed = now + timedelta(seconds=time.monotonic() - run_started)
@@ -339,6 +385,7 @@ def main():
                     APP_ROOT / "uploads",
                     state,
                     now=datetime.now(timezone.utc),
+                    wiki_lookup=lookup_originals,
                 )
         finally:
             fd, name = tempfile.mkstemp(prefix=".state-", dir=state_dir)
