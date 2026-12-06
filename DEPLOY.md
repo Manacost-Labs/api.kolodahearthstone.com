@@ -245,6 +245,12 @@ Production refresh schedule:
   slice has no premium snapshot younger than 72 h. First run after deploy:
   `docker compose -f /srv/hs-data-api/docker-compose.yml run --rm api python -m app.cli refresh-bg-timewarped`;
   stop with `systemctl disable --now hs-data-api-docker-refresh-bg-timewarped.timer`.
+- `hs-data-api-docker-refresh-bg-hero-stats.timer`: HSReplay Battlegrounds solo
+  hero statistics every six hours (`03:25`, `09:25`, `15:25`, `21:25 Europe/Warsaw`);
+  one premium JSON read per slice (8 slices), a failed or suspicious slice keeps
+  its last good snapshot. First run after deploy:
+  `docker compose -f /srv/hs-data-api/docker-compose.yml run --rm api python -m app.cli refresh-bg-hero-stats`;
+  stop with `systemctl disable --now hs-data-api-docker-refresh-bg-hero-stats.timer`.
 - `hs-data-api-docker-refresh-hsreplay-assemble.timer`: HSReplay Assemble
   statistics every six hours (`00:50`, `06:50`, `12:50`, `18:50 Europe/Warsaw`);
   a format is read (one plain Scrape.do request) when its last good read is older

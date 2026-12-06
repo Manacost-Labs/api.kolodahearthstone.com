@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh HSReplay Battlegrounds hero statistics every 6 hours
+
+[Timer]
+OnCalendar=*-*-* 03/6:25:00 Europe/Warsaw
+AccuracySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

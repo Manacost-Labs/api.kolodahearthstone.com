@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Статистика героев Полей сражений по срезам (HSReplay): новый pipeline
+  `hsreplay_battlegrounds_hero_stats` и `GET /v1/battlegrounds/heroes/stats`
+  (`mmr`, `period`, `sort`, `limit`, `offset`, весь срез одним ответом) и
+  `GET /v1/battlegrounds/heroes/stats/slices`. Тир, среднее и скорректированное
+  место, распределение мест, топ-1, топ-4, выбор и броня из premium JSON HSReplay
+  для 4 MMR (`ALL`, `TOP_50_PERCENT`, `TOP_20_PERCENT`, `TOP_5_PERCENT`) × 2
+  периодов; русские имена, сила героя и ключевые существа из HearthstoneJSON,
+  лучший состав с трайбами (`tribes_source`: каталог составов, название
+  состава или самый частый тип ключевых существ). Таймер
+  `hs-data-api-docker-refresh-bg-hero-stats.timer` каждые 6 часов (03:25, 09:25,
+  15:25, 21:25), команда `refresh-bg-hero-stats`. Неудачный или подозрительный
+  ответ оставляет прошлый снимок; одинаковые ответы разных MMR одного периода
+  (истёкшая premium-сессия) не публикуются. `/v1/battlegrounds/heroes` и
+  `/api/bg/heroes` не меняются. Только добавления.
 - Единый сервис переводов архетипов `/translate/archetype`
   ([docs/ARCHETYPE_TRANSLATIONS.md](docs/ARCHETYPE_TRANSLATIONS.md)):
   выделенная WAL-база `data/archetype-translations.sqlite3`, публичные

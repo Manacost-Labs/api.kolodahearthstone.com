@@ -668,6 +668,13 @@ minion и `combat_rounds`.
 - `/v1/battlegrounds/timewarped` — тир HSReplay, среднее место, распределение мест, топ-1, выбор, популярность и игры;
 - `/v1/battlegrounds/timewarped/slices` — сохранённые срезы и уровень данных (`premium`/`free`).
 
+Статистика героев (solo) по срезам — pipeline `hsreplay_battlegrounds_hero_stats`
+(dataset `bg_hero_stats`, 8 срезов MMR × период, см.
+[API.md](API.md#hsreplay-battlegrounds-hero-statistics)):
+
+- `/v1/battlegrounds/heroes/stats` — тир HSReplay, среднее место, топ-1, топ-4, выбор, броня, сила героя, ключевые существа и лучший состав с трайбами;
+- `/v1/battlegrounds/heroes/stats/slices` — сохранённые срезы и `stale`.
+
 Исторические endpoints:
 
 - `/api/db/bg/minions/{dbfId}` — последний snapshot и combat-round stats;

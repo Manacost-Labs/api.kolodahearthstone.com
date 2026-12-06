@@ -466,6 +466,23 @@ SOURCES: tuple[Source, ...] = (
         kind="pipeline",
     ),
     Source(
+        id="hsreplay_battlegrounds_hero_stats",
+        url="https://hsreplay.net/battlegrounds/heroes/",
+        site="hsreplay",
+        category="battlegrounds",
+        description=(
+            "HSReplay Battlegrounds solo hero statistics: HSReplay tier, average and "
+            "adjusted final placement, placement distribution (top-1 and top-4 rates), "
+            "pick rate, armor, best composition and top-3 key minions for 4 MMR x 2 "
+            "time-range slices. One premium /api/v1/battlegrounds/heroes/ JSON read per "
+            "slice every 6 h through hs-data-api-docker-refresh-bg-hero-stats.timer; a "
+            "slice that fails a publication check keeps its last good snapshot. "
+            "stale_hours = 6h cadence x2 + 6h slack."
+        ),
+        stale_hours=18,
+        kind="pipeline",
+    ),
+    Source(
         id="hsreplay_archetypes",
         url="https://hsreplay.net/meta/",
         site="hsreplay",
