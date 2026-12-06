@@ -23,13 +23,21 @@ from app.main import app
 
 @pytest.fixture
 def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from app import archetype_auto, manacost_corpus
+
     monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HS_API_KEY", "test-admin-secret-key-1234567890")
     archetype_translations.invalidate_translations_cache()
     with archetype_coverage._OBSERVED_CACHE_LOCK:
         archetype_coverage._FILE_PARSE_CACHE.clear()
+    with archetype_coverage._PARSES_DB_LOCK:
+        archetype_coverage._PARSES_DB_CACHE = None
+    with manacost_corpus._CORPUS_LOCK:
+        manacost_corpus._LOADED_CORPUS.clear()
+    archetype_auto.default_card_resolver().reset()
     yield tmp_path
     archetype_translations.invalidate_translations_cache()
+    archetype_auto.default_card_resolver().reset()
 
 
 @pytest.fixture
@@ -968,3 +976,416 @@ def test_conflicted_undo_partial_chain_redos_bypasses_and_plain_streamer_deck(
         ]
         == "Бета 0"
     )
+
+
+def test_smart_auto_translate_learned_stems_plurals_and_card_resolver() -> None:
+    from app.archetype_auto import (
+        HearthstoneCardResolver,
+        auto_translate_smart,
+        learn_terms_from_rows,
+    )
+
+    # 1. Plural singularization & expanded Hearthstone terms/runes
+    for en, expected in (
+        ("Giants Mage", "Маг на великанах"),
+        ("Golem Warrior", "Воин на големах"),
+        ("Hooktusk Rogue", "Кривоклык Разбойник"),
+        ("XL UU Rivendare DK", "Ренатал Ривендер Рыцарь смерти (UU)"),
+        ("Dragons Priest", "Жрец на драконах"),
+        ("Menagerie Hunter", "Зверинец Охотник"),
+    ):
+        res = auto_translate_smart(en)
+        assert res is not None
+        assert res.label == expected, f"{en} -> {res.label} != {expected}"
+        assert res.complete is True
+
+    # 2. Dynamic stem learning from verified dictionary rows (manual > blizzcore)
+    learned = learn_terms_from_rows(
+        [
+            {"name_en": "Zephyr Warrior", "name_ru": "Зефир Воин", "source": "manual"},
+            {"name_en": "Zephyr Mage", "name_ru": "Зефир Маг", "source": "manual"},
+            {"name_en": "Siltfin Shaman", "name_ru": "Шаман на плавниках", "source": "manual"},
+            {"name_en": "Bad Latin Rogue", "name_ru": "Bad Разбойник", "source": "manual"},
+        ]
+    )
+    assert learned["zephyr"] == {"p": "Зефир"}
+    assert learned["siltfin"] == {"s": "на плавниках"}
+    assert "bad latin" not in learned
+
+    smart_learned = auto_translate_smart("XL Zephyr Rogue", learned_terms=learned)
+    assert smart_learned is not None
+    assert smart_learned.label == "Ренатал Зефир Разбойник"
+    assert smart_learned.complete is True
+    assert "dictionary" in smart_learned.sources
+
+    # 3. Deck-aware & global HearthstoneJSON card resolver
+    resolver = HearthstoneCardResolver()
+    resolver._loaded = True
+    resolver._by_dbf = {
+        99001: ("Fyrakk the Blazing", "Фиракк Пылающий", "LEGENDARY"),
+        99002: ("Captain Zarg", "Капитан Зарг", "LEGENDARY"),
+    }
+    resolver._exact_en = {"captain zarg": "Капитан Зарг"}
+    resolver._legendary_token = {"zarg": "Зарг"}
+
+    from_deck = auto_translate_smart(
+        "Zarg Druid",
+        deck_dbf_ids=(99002,),
+        card_resolver=resolver,
+    )
+    assert from_deck is not None
+    assert from_deck.label == "Зарг Друид"
+    assert from_deck.complete is True
+    assert "deck_card" in from_deck.sources
+
+
+def test_expanded_deck_code_period_catalog_identity_and_approximate_fallback(
+    client: TestClient, isolated_env: Path
+) -> None:
+    ds_dir = isolated_env / "datasets"
+    ds_dir.mkdir(parents=True, exist_ok=True)
+    valid_code = "AAECAaoICMODB9C/B4LUB5vUB9DbB4jdB6f3B/OJCAvt5gbgnQexsAePvgfJwAfI5QfX6Qfm/Qe3/gfA/wf7iQgAAA=="
+    period_catalog = ds_dir / "hsguru_deck_catalog_wild_all_black_empire_ban.json"
+    period_catalog.write_text(
+        json.dumps(
+            {
+                "data": [
+                    {
+                        "archetype": "Rafaam Warlock",
+                        "deck_code": valid_code,
+                        "win_rate": 54.2,
+                    },
+                    {
+                        "archetype": "C'Thun Demon Hunter",
+                        "deck_code": valid_code,
+                        "win_rate": 51.0,
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Exact identity fold: "C'Thun DH" matches "C'Thun Demon Hunter" in period catalog
+    r_ident = client.get(
+        "/translate/archetype/deck-code",
+        headers=ADMIN_HEADERS,
+        params={"name": "C'Thun DH", "allow_upstream": "false"},
+    )
+    assert r_ident.status_code == 200
+    body_ident = r_ident.json()
+    assert body_ident["deckCode"] == valid_code
+    assert body_ident["approximate"] is False
+    assert body_ident["source"] == "catalog_archive"
+
+    # Relaxed qualifier fallback: "STD XL Rafaam Warlock" matches "Rafaam Warlock" with approximate=True
+    r_approx = client.get(
+        "/translate/archetype/deck-code",
+        headers=ADMIN_HEADERS,
+        params={"name": "STD XL Rafaam Warlock", "allow_upstream": "false"},
+    )
+    assert r_approx.status_code == 200
+    body_approx = r_approx.json()
+    assert body_approx["deckCode"] == valid_code
+    assert body_approx["approximate"] is True
+    assert body_approx["matchedArchetype"] == "Rafaam Warlock"
+    # Approximate fallback must NOT pollute the exact cache table
+    assert archetype_translations.get_cached_deck_code("STD XL Rafaam Warlock") is None
+
+
+def test_manacost_corpus_suggestions_and_endpoint(
+    client: TestClient, isolated_env: Path
+) -> None:
+    from app import manacost_corpus
+
+    # Create a miniature Manacost / VS corpus DB in isolated_env
+    corpus_db = isolated_env / manacost_corpus.CORPUS_FILENAME
+    sample_code = "AAECAaoICMODB9C/B4LUB5vUB9DbB4jdB6f3B/OJCAvt5gbgnQexsAePvgfJwAfI5QfX6Qfm/Qe3/gfA/wf7iQgAAA=="
+    from app.archetype_auto import decode_deck_dbf_ids
+
+    dbfs = decode_deck_dbf_ids(sample_code)
+    assert len(dbfs) >= 10
+
+    conn = sqlite3.connect(str(corpus_db))
+    conn.executescript(
+        """
+        CREATE TABLE corpus_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE corpus_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            label_ru TEXT NOT NULL,
+            label_key TEXT NOT NULL,
+            class_key TEXT NOT NULL,
+            source_kind TEXT NOT NULL,
+            post_id INTEGER,
+            post_title TEXT NOT NULL,
+            post_url TEXT NOT NULL,
+            post_date TEXT NOT NULL,
+            is_vs INTEGER NOT NULL DEFAULT 0,
+            vs_number INTEGER,
+            deck_code TEXT,
+            card_dbf_ids TEXT NOT NULL DEFAULT ''
+        );
+        """
+    )
+    conn.executemany(
+        "INSERT INTO corpus_meta(key, value) VALUES (?, ?)",
+        [
+            ("built_at", "2026-12-06T00:00:00Z"),
+            ("vs_reports_count", "363"),
+            ("articles_count", "2000"),
+            ("decks_count", "5000"),
+        ],
+    )
+    conn.executemany(
+        """
+        INSERT INTO corpus_entries (
+            label_ru, label_key, class_key, source_kind, post_id,
+            post_title, post_url, post_date, is_vs, vs_number, deck_code, card_dbf_ids
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            (
+                "К'Тун Зи Шаман",
+                "к'тун зи шаман",
+                "shaman",
+                "vs_tab",
+                324825,
+                "Мета-отчет Vicious Syndicate #363",
+                "https://hs-manacost.ru/vicious-syndicate-meta-otchet-363/",
+                "2026-11-29",
+                1,
+                363,
+                sample_code,
+                ",".join(str(d) for d in dbfs),
+            ),
+            (
+                "Рафаам Чернокнижник",
+                "рафаам чернокнижник",
+                "warlock",
+                "vs_mention",
+                324825,
+                "Мета-отчет Vicious Syndicate #363",
+                "https://hs-manacost.ru/vicious-syndicate-meta-otchet-363/",
+                "2026-11-29",
+                1,
+                363,
+                None,
+                "",
+            ),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    # Auth required
+    unauth = client.get("/translate/archetype/suggestions", params={"name": "Rafaam Warlock"})
+    assert unauth.status_code == 401
+
+    # Text/VS stem match
+    res_vs = client.get(
+        "/translate/archetype/suggestions",
+        headers=ADMIN_HEADERS,
+        params={"name": "Rafaam Warlock"},
+    )
+    assert res_vs.status_code == 200
+    body_vs = res_vs.json()
+    assert body_vs["success"] is True
+    assert body_vs["auto"]["label"] == "Рафаам Чернокнижник"
+    assert body_vs["corpusStats"]["vsReports"] == 363
+    assert len(body_vs["manacost"]) >= 1
+    assert body_vs["manacost"][0]["labelRu"] == "Рафаам Чернокнижник"
+    assert body_vs["manacost"][0]["latestVsNumber"] == 363
+    assert body_vs["manacost"][0]["examples"][0]["url"].startswith("https://hs-manacost.ru/")
+
+    # Deck card-overlap match even for opaque English name ("Mystery Shaman")
+    res_deck = client.get(
+        "/translate/archetype/suggestions",
+        headers=ADMIN_HEADERS,
+        params={"name": "Mystery Shaman", "deck_code": sample_code},
+    )
+    assert res_deck.status_code == 200
+    body_deck = res_deck.json()
+    assert len(body_deck["manacost"]) >= 1
+    assert body_deck["manacost"][0]["labelRu"] == "К'Тун Зи Шаман"
+    assert body_deck["manacost"][0]["cardOverlap"] == 1.0
+    assert body_deck["manacost"][0]["matchType"] == "deck_overlap"
+
+
+def test_review_hardening_regressions(isolated_env: Path) -> None:
+    import importlib.util
+
+    from app import archetype_auto, manacost_corpus
+    from app.archetype_labels import _singular_candidate
+
+    # 1. HearthstoneCardResolver must NOT permanently poison itself when files are absent initially,
+    #    and must pick up new/updated HearthstoneJSON files atomically.
+    resolver = archetype_auto.HearthstoneCardResolver()
+    assert resolver.resolve_phrase("faelin") is None
+    (isolated_env / "hearthstonejson.cards.enUS.json").write_text(
+        json.dumps(
+            {
+                "fetched_at": 1796515000.0,
+                "cards": [
+                    {
+                        "dbfId": 74932,
+                        "name": "Ambassador Faelin",
+                        "collectible": True,
+                        "rarity": "LEGENDARY",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (isolated_env / "hearthstonejson.cards.ruRU.json").write_text(
+        json.dumps(
+            {
+                "fetched_at": 1796515000.0,
+                "cards": [
+                    {
+                        "dbfId": 74932,
+                        "name": "Посол Фейлин",
+                        "collectible": True,
+                        "rarity": "LEGENDARY",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    hit = resolver.resolve_phrase("faelin")
+    assert hit is not None
+    assert hit[0] == {"p": "Фейлин"}
+    assert hit[1] == "hsjson_legendary"
+
+    # 2. Corpus URL sanitization (drops javascript:/http:/untrusted hosts),
+    #    safe SQLite URI with '#' in path, and Dice overlap capped <= 1.0 despite duplicate dbfs.
+    hash_dir = isolated_env / "dir#with?hash"
+    hash_dir.mkdir(parents=True)
+    corpus_db = hash_dir / manacost_corpus.CORPUS_FILENAME
+    dbfs = [101, 102, 103, 104, 105, 106, 107, 108, 109, 110]
+    conn = sqlite3.connect(str(corpus_db))
+    conn.executescript(
+        """
+        CREATE TABLE corpus_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE corpus_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            label_ru TEXT NOT NULL,
+            label_key TEXT NOT NULL,
+            class_key TEXT NOT NULL,
+            source_kind TEXT NOT NULL,
+            post_id INTEGER,
+            post_title TEXT NOT NULL,
+            post_url TEXT NOT NULL,
+            post_date TEXT NOT NULL,
+            is_vs INTEGER NOT NULL DEFAULT 0,
+            vs_number INTEGER,
+            deck_code TEXT,
+            card_dbf_ids TEXT NOT NULL DEFAULT ''
+        );
+        """
+    )
+    conn.executemany(
+        "INSERT INTO corpus_meta(key, value) VALUES (?, ?)",
+        [("vs_reports_count", "bad_int"), ("articles_count", "5"), ("decks_count", "2")],
+    )
+    conn.executemany(
+        """
+        INSERT INTO corpus_entries (
+            label_ru, label_key, class_key, source_kind, post_id,
+            post_title, post_url, post_date, is_vs, vs_number, deck_code, card_dbf_ids
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            (
+                "Злой Воин",
+                "злой воин",
+                "warrior",
+                "vs_tab",
+                1,
+                "XSS Test",
+                "javascript:alert(1)",
+                "2026-12-01",
+                1,
+                364,
+                None,
+                ",".join(str(x) for x in [*dbfs, *dbfs]),
+            ),
+            (
+                "Злой Воин",
+                "злой воин",
+                "warrior",
+                "vs_tab",
+                2,
+                "Evil Host",
+                "https://evil.example/phish",
+                "2026-12-01",
+                1,
+                364,
+                None,
+                "",
+            ),
+            (
+                "Злой Воин",
+                "злой воин",
+                "warrior",
+                "vs_tab",
+                3,
+                "Legit VS",
+                "https://hs-manacost.ru/vicious-syndicate-364/",
+                "2026-12-01",
+                1,
+                364,
+                None,
+                "",
+            ),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    suggestions = manacost_corpus.suggest_manacost_translations(
+        "Mystery Warrior",
+        deck_dbf_ids=[*dbfs, *dbfs],
+        corpus_path=corpus_db,
+    )
+    assert len(suggestions) == 1
+    assert suggestions[0]["cardOverlap"] == 1.0
+    assert [ex["url"] for ex in suggestions[0]["examples"]] == [
+        "https://hs-manacost.ru/vicious-syndicate-364/"
+    ]
+    assert manacost_corpus.get_corpus_stats(corpus_db)["vsReports"] == 0
+
+    # 3. Plural singularization ("corpses" -> "corpse") and Tier-3 relaxed guard
+    #    (must not strip modifier-only name down to bare class name).
+    assert _singular_candidate("corpses") == "corpse"
+    assert _singular_candidate("rushes") == "rush"
+    sample_code = "AAECAaoICMODB9C/B4LUB5vUB9DbB4jdB6f3B/OJCAvt5gbgnQexsAePvgfJwAfI5QfX6Qfm/Qe3/gfA/wf7iQgAAA=="
+    by_key = {"dk": (sample_code, "catalog", "DK")}
+    code, _src, _matched, _approx = archetype_coverage._match_local_deck(
+        "BBU DK", by_key, {}, allow_approximate=True
+    )
+    assert code is None
+
+    # 4. Sync script parser hardening (apostrophes in [su_tab], Russian normalization, varint bounds).
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "sync-manacost-corpus.py"
+    spec = importlib.util.spec_from_file_location("sync_manacost_corpus", script_path)
+    assert spec and spec.loader
+    sync_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sync_mod)
+
+    assert sync_mod.normalize_archetype_ru("Метеор Шаман") == ("Метеор Шаман", "shaman")
+    assert sync_mod.normalize_archetype_ru("Чернокнижник на демонах и вепрях") == (
+        "Чернокнижник на демонах и вепрях",
+        "warlock",
+    )
+    assert sync_mod.normalize_archetype_ru("Лок'Холар Друид") == (
+        "Лок'Холар Друид",
+        "druid",
+    )
+    assert sync_mod.normalize_archetype_ru("Большого Шамана") is None
+    tab_match = sync_mod._SU_TAB_RE.search('[su_tab title="К\'Тун Воин"]body[/su_tab]')
+    assert tab_match is not None
+    assert (tab_match.group(1) or tab_match.group(2)) == "К'Тун Воин"
+    # Overflow varint payload must safely return empty tuple
+    assert sync_mod.decode_deck_dbfs_pure("A" + "g" * 40) == ()

@@ -78,8 +78,9 @@ SSO-прокси `archetype.manacost.app`) фиксируются в `updated_by
 
 | Метод | Path | Назначение |
 | --- | --- | --- |
-| `GET` | `/translate/archetype/coverage` | Сверка таблицы с локальными датасетами HSGuru (матчапы, мета, каталоги Стандарта и Вольного; опционально `?include_extra=true`) |
-| `GET` | `/translate/archetype/deck-code` | Подбор кода колоды (`?name=...`, `allow_upstream=true|false`, по умолчанию `true`): кэш → локальные каталоги → `hs_parses.db` → HSGuru (ожидание до 20 с, затем `pending: true`) |
+| `GET` | `/translate/archetype/coverage` | Сверка таблицы с локальными датасетами HSGuru (матчапы, мета, каталоги Стандарта и Вольного; опционально `?include_extra=true`); возвращает расширенный автоперевод, локальные коды колод и подсказки `manacostHint` |
+| `GET` | `/translate/archetype/deck-code` | Подбор кода колоды (`?name=...`, `allow_upstream=true|false`, по умолчанию `true`): кэш → все каталоги HSGuru (включая архив периодов/патчей), стримеры, эспорт, `hs_parses.db` → HSGuru (`legend` + `all`) → похожий локальный архетип (`approximate: true`) |
+| `GET` | `/translate/archetype/suggestions` | Подсказки перевода (`?name=...`, опционально `deck_code`, `limit`): улучшенный автоперевод (правила + выученные термины из словаря + HearthstoneJSON карты и состав колоды) + похожие редакторские переводы из мета-отчётов VS и статей `hs-manacost.ru` (по пересечению карт и русским основам) |
 | `POST` | `/translate/archetype/items` | Создание ручного перевода (`name_en`, `name_ru`) |
 | `PATCH` | `/translate/archetype/items/{item_id}` | Изменение перевода |
 | `DELETE` | `/translate/archetype/items/{item_id}` | Удаление перевода (записывается в историю для отката) |

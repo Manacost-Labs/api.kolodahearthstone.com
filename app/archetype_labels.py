@@ -218,10 +218,20 @@ ARCHETYPE_TERMS: dict[str, dict[str, str]] = {
     "jtu": _q("Ун'Горо"),
     "sou": _q("Ульдум"),
     "att": _q("AtT"),
+    "uu": _q("UU"),
+    "bb": _q("BB"),
+    "ff": _q("FF"),
+    "bf": _q("BF"),
+    "fu": _q("FU"),
     "bbu": _q("BBU"),
+    "bbf": _q("BBF"),
     "bu": _q("BU"),
     "lpg": _q("LPG"),
     "ffu": _q("FFU"),
+    "ffb": _q("FFB"),
+    "fff": _q("FFF"),
+    "uuu": _q("UUU"),
+    "uuf": _q("UUF"),
     "dmh": _q("DMH"),
     "uub": _q("UUB"),
     "bbb": _q("BBB"),
@@ -238,7 +248,9 @@ ARCHETYPE_TERMS: dict[str, dict[str, str]] = {
     "control": _p("Контроль"),
     "combo": _p("Комбо"),
     "midrange": _p("Мидрейндж"),
+    "mid": _p("Мидрейндж"),
     "tempo": _p("Темпо"),
+    "hybrid": _p("Гибрид"),
     "token": _p("Токен"),
     "dude": _p("Токен"),
     "mill": _p("Милл"),
@@ -247,13 +259,23 @@ ARCHETYPE_TERMS: dict[str, dict[str, str]] = {
     "spell": _p("Спелл"),
     "spell damage": _p("СПД"),
     "big spell": _s("на больших заклинаниях"),
+    "small spell": _s("на малых заклинаниях"),
     "big": _p("Большой"),
     "small": _p("Малый"),
     "handbuff": _p("Хэндбафф"),
+    "buff": _p("Бафф"),
     "secret": _p("Секрет"),
     "face": _p("Фейс"),
     "burn": _s("на прямом уроне"),
     "exodia": _p("Экзодия"),
+    "menagerie": _p("Зверинец"),
+    "cube": _p("Куб"),
+    "wheel": _s("с Колесом Смерти"),
+    "excavate": _s("на раскопке"),
+    "mining": _s("на раскопке"),
+    "overheal": _s("на сверхисцелении"),
+    "burgle": _s("на воровстве"),
+    "cutlass": _s("с Призрачной саблей"),
     "clone": _s("на копиях"),
     "copy": _s("на копиях"),
     "cycle": _s("на цикле"),
@@ -282,6 +304,11 @@ ARCHETYPE_TERMS: dict[str, dict[str, str]] = {
     "thief": _s("на воровстве"),
     "corpse": _s("на трупах"),
     "plague": _s("на чуме"),
+    "leech": _s("на пиявках"),
+    "wisp": _s("на огоньках"),
+    "golem": _s("на големах"),
+    "giant": _s("на великанах"),
+    "imp": _s("на бесах"),
     "blood": _s("Крови"),
     "frost": _s("Льда"),
     "unholy": _s("Нечестивости"),
@@ -307,12 +334,33 @@ ARCHETYPE_TERMS: dict[str, dict[str, str]] = {
     "murloc": _s("на мурлоках"),
     "naga": _s("на нагах"),
     "undead": _s("на нежити"),
+    "quilboar": _s("на свинобразах"),
     "treant": _s("на древнях"),
     "totem": _s("на тотемах"),
     "egg": _p("Кхелос"),
     "boar": _s("на Элвиннских вепрях"),
     "elwynn boar": _s("на Элвиннских вепрях"),
     # Cards & heroes.
+    "hooktusk": _p("Кривоклык"),
+    "fyrakk": _p("Фиракк"),
+    "kologarn": _p("Кологарн"),
+    "kil'jaeden": _p("Кил'джеден"),
+    "shudderblock": _p("Дрыжеблок"),
+    "zilliax": _p("Зиллиакс"),
+    "terran": _p("Терран"),
+    "sargeras": _p("Саргерас"),
+    "sonya": _p("Соня"),
+    "skyla": _p("Скайла"),
+    "incindius": _p("Инсиндрий"),
+    "marin": _p("Марин"),
+    "tsunami": _p("Цунами"),
+    "concierge": _p("Консьерж"),
+    "lamplighter": _p("Фонарщик"),
+    "rheastrasza": _p("Реастраза"),
+    "rhea": _p("Реастраза"),
+    "symphony": _s("с Симфонией грехов"),
+    "thaddius": _p("Таддиус"),
+    "wishing well": _s("на желаниях"),
     "c'thun": _p("К'тун"),
     "n'zoth": _p("Н'зот"),
     "y'shaarj": _p("И'Шарадж"),
@@ -611,7 +659,33 @@ def _join_suffixes(suffixes: list[str]) -> str:
     return " ".join(part for part in [*genitive, joined, *with_phrases] if part)
 
 
-def auto_archetype_label(name: str) -> AutoArchetypeLabel | None:
+def _singular_candidate(phrase: str) -> str | None:
+    if " " in phrase or len(phrase) < 4:
+        return None
+    if phrase.endswith("ies") and len(phrase) >= 5:
+        return f"{phrase[:-3]}y"
+    if len(phrase) >= 5 and phrase.endswith(("shes", "ches", "xes", "zes", "sses")):
+        return phrase[:-2]
+    if phrase.endswith("s") and not phrase.endswith("ss"):
+        return phrase[:-1]
+    return None
+
+
+def _lookup_curated_term(phrase: str) -> Mapping[str, str] | None:
+    hit = ARCHETYPE_TERMS.get(phrase)
+    if hit:
+        return hit
+    singular = _singular_candidate(phrase)
+    if singular:
+        return ARCHETYPE_TERMS.get(singular)
+    return None
+
+
+def auto_archetype_label(
+    name: str,
+    *,
+    term_resolver: Callable[[str], Mapping[str, str] | None] | None = None,
+) -> AutoArchetypeLabel | None:
     tokens = _words(name)
     if not tokens:
         return None
@@ -629,7 +703,13 @@ def auto_archetype_label(name: str) -> AutoArchetypeLabel | None:
         matched_size = 0
         while size > 0:
             phrase = " ".join(rest[index : index + size])
-            term = ARCHETYPE_TERMS.get(phrase)
+            term = _lookup_curated_term(phrase)
+            if term is None and term_resolver is not None:
+                term = term_resolver(phrase)
+                if term is None:
+                    singular = _singular_candidate(phrase)
+                    if singular:
+                        term = term_resolver(singular)
             if term:
                 for bucket, key in ((prefix, "p"), (suffix, "s"), (qualifier, "q")):
                     value = term.get(key)
@@ -657,8 +737,12 @@ def auto_archetype_label(name: str) -> AutoArchetypeLabel | None:
     return AutoArchetypeLabel(label=label, unknown=tuple(unknown))
 
 
-def auto_label_fields(name: str) -> dict[str, Any]:
-    auto = auto_archetype_label(name)
+def auto_label_fields(
+    name: str,
+    *,
+    term_resolver: Callable[[str], Mapping[str, str] | None] | None = None,
+) -> dict[str, Any]:
+    auto = auto_archetype_label(name, term_resolver=term_resolver)
     if not auto:
         return {}
     return {"autoLabel": auto.label, "autoComplete": len(auto.unknown) == 0}
@@ -718,11 +802,16 @@ def layer_archetype_translations(
     return {**imported, **FALLBACK_MAP, **manual}
 
 
-def archetype_label(name: str, translations: Mapping[str, str]) -> str:
+def archetype_label(
+    name: str,
+    translations: Mapping[str, str],
+    *,
+    term_resolver: Callable[[str], Mapping[str, str] | None] | None = None,
+) -> str:
     match = match_archetype_translation(name, translations)
     if match and not match.qualifier:
         return match.label
-    auto = auto_archetype_label(name)
+    auto = auto_archetype_label(name, term_resolver=term_resolver)
     if auto and not auto.unknown:
         return auto.label
     if match:
@@ -747,6 +836,7 @@ def translate_archetype_detail(
     table_sources: Mapping[str, str],
     table_english: Mapping[str, str],
     mode: str = "layered",
+    term_resolver: Callable[[str], Mapping[str, str] | None] | None = None,
 ) -> TranslationResult:
     cleaned = clean_name(name)
     if not cleaned:
@@ -799,7 +889,7 @@ def translate_archetype_detail(
             source_type=table_sources.get(key, "blizzcore"),
         )
 
-    auto = auto_archetype_label(cleaned)
+    auto = auto_archetype_label(cleaned, term_resolver=term_resolver)
     if auto and not auto.unknown:
         return TranslationResult(
             source=cleaned,

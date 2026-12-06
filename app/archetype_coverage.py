@@ -1,8 +1,9 @@
-"""Fast local coverage analysis and deck-code resolution for archetype translations.
+"""Fast local coverage analysis, expanded deck-code resolution, and smart suggestions.
 
-Reads HSGuru matchup matrices, meta slices, and archetype deck catalogs directly
-from ``<HS_API_DATA_DIR>/datasets`` with file-identity caching so coverage checks
-run in tens of milliseconds instead of tens of seconds over HTTP.
+Reads HSGuru matchup matrices, meta slices, all deck catalogs (including period/patch
+snapshots), esports/fun/brawl/streamer datasets, and ``hs_parses.db`` with
+file-identity/TTL caching so coverage and deck lookups stay fast and achieve high hit
+rates without blocking the event loop.
 """
 
 from __future__ import annotations
@@ -13,18 +14,22 @@ import logging
 import re
 import sqlite3
 import threading
+import time
 import weakref
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-logger = logging.getLogger(__name__)
-
+from .archetype_auto import (
+    auto_translate_smart,
+    decode_deck_dbf_ids,
+    make_term_resolver,
+)
 from .archetype_labels import (
     archetype_class,
+    archetype_identity,
     archetype_label,
     archetype_translation_key,
-    auto_label_fields,
     clean_name,
     match_archetype_translation,
 )
@@ -36,13 +41,25 @@ from .archetype_translations import (
     save_cached_deck_code,
 )
 from .config import data_dir
-from .db import get_db_connection, get_db_path
+from .db import get_db_path
+from .manacost_corpus import (
+    get_corpus_stats,
+    suggest_manacost_translations,
+    top_manacost_hint,
+)
+
+logger = logging.getLogger(__name__)
 
 CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 MAX_NAME_LENGTH = 180
 _STREAMER_TITLE_RE = re.compile(r"###\s+([^\n#]+?)\s+AAE[A-Za-z0-9+/=]{30,}")
 _STREAMER_CODE_RE = re.compile(
     r"(?<![A-Za-z0-9+/=])(AAE[A-Za-z0-9+/=]{37,})(?![A-Za-z0-9+/=])"
+)
+_RELAX_QUALIFIER_RE = re.compile(
+    r"\b(?:std|xl|renathal|hl|highlander|higlander|lc|jtu|sou|att|old|"
+    r"uu|bb|ff|bf|bu|fu|bbu|bbf|ffu|ffb|fff|uuu|uuf|uub|bbb)\b",
+    re.IGNORECASE,
 )
 
 MATCHUP_DATASETS: tuple[tuple[str, str, str], ...] = (
@@ -77,8 +94,26 @@ EXTRA_DATASETS: tuple[tuple[str, str], ...] = (
     ("hsguru_streamer_decks_legend_1000", "Стримеры"),
 )
 
+EXTRA_DECK_LOOKUP_DATASETS: tuple[tuple[str, str], ...] = (
+    ("hsguru_archetype_analysis", "hsguru_analysis"),
+    ("hsguru_streamer_decks_legend_1000", "hsguru_streamers"),
+    ("hsguru_fun_decks", "hsguru_fun"),
+    ("hsguru_brawl", "hsguru_brawl"),
+    ("hsguru_esports_legacy", "hsguru_esports"),
+    ("hsguru_esports_points", "hsguru_esports"),
+    ("hsguru_esports_tournaments", "hsguru_esports"),
+)
+
 _OBSERVED_CACHE_LOCK = threading.Lock()
 _FILE_PARSE_CACHE: dict[str, tuple[tuple[int, int, int], Any]] = {}
+
+# TTL-cached read-only index of deck tables in hs_parses.db so repeated coverage /
+# deck-code lookups never rescan tens of thousands of rows.
+_PARSES_DB_TTL_SECONDS = 120.0
+_PARSES_DB_LOCK = threading.Lock()
+_PARSES_DB_CACHE: tuple[
+    str, float, dict[str, tuple[str, str, str]], dict[str, tuple[str, str, str]]
+] | None = None
 
 # Per-event-loop state for bounded upstream HSGuru deck-code lookups.
 _MAX_CONCURRENT_UPSTREAM = 3
@@ -265,7 +300,7 @@ def _extract_extra_row(row: Any) -> tuple[str, str | None] | None:
 
 
 def _parse_extra_names(payload: Any) -> list[tuple[str, str | None]]:
-    """Parse real structured shapes of hsguru_brawl, hsguru_fun_decks, and streamer decks."""
+    """Parse structured shapes of hsguru_brawl, fun_decks, analysis, esports, streamer decks."""
     if not isinstance(payload, dict):
         return []
     data = payload.get("data")
@@ -276,13 +311,25 @@ def _parse_extra_names(payload: Any) -> list[tuple[str, str | None]]:
         structured = data.get("structured")
         sources = [data, structured] if isinstance(structured, dict) else [data]
         for container in sources:
-            for key in ("archetypes", "decks", "items", "rows", "fresh_detected"):
+            for key in ("archetypes", "decks", "items", "rows", "fresh_detected", "tournaments"):
                 val = container.get(key)
                 if not isinstance(val, list):
                     continue
                 for entry in val:
                     if isinstance(entry, dict) and isinstance(entry.get("rows"), list):
                         candidates.extend(entry["rows"])
+                    elif isinstance(entry, dict) and isinstance(entry.get("decks"), list):
+                        parent_name = clean_name(
+                            str(entry.get("archetype") or entry.get("name") or "")
+                        )
+                        for deck in entry["decks"]:
+                            if isinstance(deck, dict):
+                                if parent_name and not (
+                                    deck.get("archetype") or deck.get("name")
+                                ):
+                                    candidates.append({**deck, "archetype": parent_name})
+                                else:
+                                    candidates.append(deck)
                     else:
                         candidates.append(entry)
             meta_slices = container.get("meta")
@@ -296,6 +343,218 @@ def _parse_extra_names(payload: Any) -> list[tuple[str, str | None]]:
         if extracted:
             out.append(extracted)
     return out
+
+
+def _catalog_file_priority(path: Path) -> tuple[int, str]:
+    stem = path.stem
+    if stem in (
+        "hsguru_deck_catalog_standard_all",
+        "hsguru_deck_catalog_wild_all",
+    ):
+        return (0, stem)
+    if stem in (
+        "hsguru_deck_catalog_standard_legend",
+        "hsguru_deck_catalog_wild_legend",
+    ):
+        return (1, stem)
+    if "fallback" not in stem:
+        return (2, stem)
+    return (3, stem)
+
+
+def _load_parses_db_deck_index() -> (
+    tuple[dict[str, tuple[str, str, str]], dict[str, tuple[str, str, str]]]
+):
+    """Load read-only deck indexes from hs_parses.db with a 120s in-memory TTL."""
+    global _PARSES_DB_CACHE
+    try:
+        db_file = get_db_path()
+    except OSError:
+        return {}, {}
+    if not db_file.is_file():
+        return {}, {}
+    target_key = str(db_file.resolve())
+    now = time.monotonic()
+    with _PARSES_DB_LOCK:
+        if (
+            _PARSES_DB_CACHE is not None
+            and _PARSES_DB_CACHE[0] == target_key
+            and now - _PARSES_DB_CACHE[1] < _PARSES_DB_TTL_SECONDS
+        ):
+            return _PARSES_DB_CACHE[2], _PARSES_DB_CACHE[3]
+
+    by_key: dict[str, tuple[str, str, str]] = {}
+    by_ident: dict[str, tuple[str, str, str]] = {}
+
+    def _add(raw_name: Any, raw_code: Any, source: str) -> None:
+        name = clean_name(str(raw_name or ""))
+        code = str(raw_code or "").strip()
+        if not name or not code or not DECK_CODE_RE.match(code):
+            return
+        k = archetype_translation_key(name)
+        ident = archetype_identity(name)
+        by_key.setdefault(k, (code, source, name))
+        by_ident.setdefault(ident, (code, source, name))
+
+    queries = (
+        (
+            """
+            SELECT archetype, deck_code FROM decks
+            WHERE archetype IS NOT NULL
+              AND deck_code IS NOT NULL
+              AND LENGTH(deck_code) >= 40
+              AND COALESCE(format, '') != 'Arena'
+            ORDER BY COALESCE(win_rate, 0) DESC, updated_at DESC
+            LIMIT 5000
+            """,
+            "decks_db",
+        ),
+        (
+            """
+            SELECT archetype, deck_code FROM hsguru_streamer_decks
+            WHERE archetype IS NOT NULL AND deck_code IS NOT NULL AND LENGTH(deck_code) >= 40
+            ORDER BY last_played_at DESC, updated_at DESC
+            LIMIT 5000
+            """,
+            "streamer_db",
+        ),
+        (
+            """
+            SELECT deck_name, deck_code FROM hsguru_deck_radar_observations
+            WHERE deck_name IS NOT NULL AND deck_code IS NOT NULL AND LENGTH(deck_code) >= 40
+            ORDER BY rowid DESC
+            LIMIT 5000
+            """,
+            "radar_db",
+        ),
+    )
+
+    try:
+        conn = sqlite3.connect(
+            f"{db_file.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0
+        )
+        try:
+            conn.execute("PRAGMA query_only = ON")
+            for sql, src in queries:
+                try:
+                    for row in conn.execute(sql):
+                        _add(row[0], row[1], src)
+                except sqlite3.Error:
+                    continue
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError):
+        return {}, {}
+
+    with _PARSES_DB_LOCK:
+        _PARSES_DB_CACHE = (target_key, now, by_key, by_ident)
+    return by_key, by_ident
+
+
+def _collect_extended_deck_indexes(
+    datasets_root: Path,
+    *,
+    base_deck_index: dict[str, str] | None = None,
+    base_name_map: dict[str, str] | None = None,
+    cached_codes: dict[str, str] | None = None,
+    include_parses_db: bool = True,
+) -> tuple[dict[str, tuple[str, str, str]], dict[str, tuple[str, str, str]]]:
+    """Build priority-ordered ``(by_key, by_ident)`` maps: ``-> (code, source, matched_name)``."""
+    by_key: dict[str, tuple[str, str, str]] = {}
+    by_ident: dict[str, tuple[str, str, str]] = {}
+
+    def _add(name: str, code: str | None, source: str) -> None:
+        if not name or not code or not DECK_CODE_RE.match(code):
+            return
+        cleaned = clean_name(name)
+        k = archetype_translation_key(cleaned)
+        ident = archetype_identity(cleaned)
+        by_key.setdefault(k, (code, source, cleaned))
+        by_ident.setdefault(ident, (code, source, cleaned))
+
+    if base_deck_index:
+        names = base_name_map or {}
+        for k, code in base_deck_index.items():
+            _add(names.get(k, k), code, "catalog")
+    if cached_codes:
+        names = base_name_map or {}
+        for k, code in cached_codes.items():
+            _add(names.get(k, k), code, "cache")
+
+    # 1. All HSGuru deck catalogs including period/patch snapshots (black_empire_ban, patch_*, etc.).
+    if datasets_root.is_dir():
+        catalog_files = sorted(
+            datasets_root.glob("hsguru_deck_catalog_*.json"),
+            key=_catalog_file_priority,
+        )
+        for path in catalog_files:
+            parsed = _cached_parse(path, _parse_catalog_decks)
+            if not parsed:
+                continue
+            src = "catalog" if _catalog_file_priority(path)[0] <= 1 else "catalog_archive"
+            for name, code in parsed.values():
+                if code:
+                    _add(name, code, src)
+
+        # 2. Extra structured HSGuru datasets (analysis, streamers, fun, brawl, esports).
+        for dataset_id, src in EXTRA_DECK_LOOKUP_DATASETS:
+            rows = _cached_parse(datasets_root / f"{dataset_id}.json", _parse_extra_names)
+            if not rows:
+                continue
+            for name, code in rows:
+                if code:
+                    _add(name, code, src)
+
+    # 3. Read-only hs_parses.db deck tables (decks, streamer decks, radar).
+    if include_parses_db:
+        db_by_key, db_by_ident = _load_parses_db_deck_index()
+        for k, val in db_by_key.items():
+            by_key.setdefault(k, val)
+        for ident, val in db_by_ident.items():
+            by_ident.setdefault(ident, val)
+
+    return by_key, by_ident
+
+
+def _match_local_deck(
+    name_en: str,
+    by_key: dict[str, tuple[str, str, str]],
+    by_ident: dict[str, tuple[str, str, str]],
+    *,
+    allow_approximate: bool = True,
+) -> tuple[str | None, str | None, str | None, bool]:
+    """Return ``(deck_code, source, matched_archetype, approximate)``."""
+    cleaned = clean_name(name_en)
+    key = archetype_translation_key(cleaned)
+    hit = by_key.get(key)
+    if hit:
+        return hit[0], hit[1], hit[2], False
+    ident = archetype_identity(cleaned)
+    hit = by_ident.get(ident)
+    if hit:
+        return hit[0], hit[1], hit[2], False
+
+    if not allow_approximate:
+        return None, None, None, False
+
+    # Tier 3: Strip format/size/set/rune qualifiers (STD, XL, HL, LC, SoU, JtU, UU...)
+    # and match within the exact same class, requiring at least one non-class modifier token.
+    from .archetype_labels import _split_class, _words
+
+    target_class = archetype_class(cleaned)
+    relaxed = clean_name(_RELAX_QUALIFIER_RE.sub(" ", cleaned))
+    if relaxed and relaxed.lower() != cleaned.lower():
+        relaxed_modifiers, _cls_ru, _had_cls = _split_class(_words(relaxed))
+        if relaxed_modifiers:
+            r_key = archetype_translation_key(relaxed)
+            r_ident = archetype_identity(relaxed)
+            candidate = by_key.get(r_key) or by_ident.get(r_ident)
+            if candidate and (
+                not target_class or archetype_class(candidate[2]) == target_class
+            ):
+                return candidate[0], candidate[1], candidate[2], True
+
+    return None, None, None, False
 
 
 def collect_observed_archetypes(
@@ -378,12 +637,23 @@ def analyze_coverage(
     datasets_root: Path | None = None,
     db_path: Path | None = None,
     include_extra: bool = False,
+    corpus_path: Path | None = None,
 ) -> dict[str, Any]:
+    root = datasets_root or (data_dir() / "datasets")
     snapshot = get_dictionary_snapshot(db_path)
     grouped, deck_index = collect_observed_archetypes(
-        datasets_root=datasets_root, include_extra=include_extra
+        datasets_root=root, include_extra=include_extra
     )
     cached_codes = load_all_cached_deck_codes(db_path)
+    base_name_map = {k: str(g["nameEn"]) for k, g in grouped.items()}
+    ext_by_key, ext_by_ident = _collect_extended_deck_indexes(
+        root,
+        base_deck_index=deck_index,
+        base_name_map=base_name_map,
+        cached_codes=cached_codes,
+        include_parses_db=datasets_root is None,
+    )
+    term_resolver = make_term_resolver(snapshot.learned_terms)
 
     items: list[dict[str, Any]] = []
     partial: list[dict[str, Any]] = []
@@ -394,7 +664,19 @@ def analyze_coverage(
         if match and not match.qualifier:
             continue
         ranks = sorted(group["ranks"])
-        deck_code = group["deckCode"] or deck_index.get(key) or cached_codes.get(key)
+        deck_code = group["deckCode"] or deck_index.get(key)
+        deck_source: str | None = "catalog" if deck_code else None
+        if not deck_code and key in cached_codes:
+            deck_code = cached_codes[key]
+            deck_source = "cache"
+        if not deck_code:
+            found_code, found_src, _matched, _approx = _match_local_deck(
+                name_en, ext_by_key, ext_by_ident, allow_approximate=False
+            )
+            if found_code:
+                deck_code = found_code
+                deck_source = found_src
+
         base: dict[str, Any] = {
             "nameEn": name_en,
             "classKey": archetype_class(name_en),
@@ -402,8 +684,22 @@ def analyze_coverage(
         }
         if deck_code:
             base["deckCode"] = deck_code
-        site_label = archetype_label(name_en, snapshot.layered_map)
+            if deck_source:
+                base["deckSource"] = deck_source
+
+        dbfs = decode_deck_dbf_ids(deck_code) if deck_code else ()
+        site_label = archetype_label(
+            name_en, snapshot.layered_map, term_resolver=term_resolver
+        )
         if match:
+            hint = top_manacost_hint(
+                name_en,
+                deck_dbf_ids=dbfs,
+                auto_label=site_label,
+                corpus_path=corpus_path,
+            )
+            if hint:
+                base["manacostHint"] = hint
             partial.append(
                 {
                     **base,
@@ -412,10 +708,30 @@ def analyze_coverage(
                 }
             )
         else:
+            smart = auto_translate_smart(
+                name_en,
+                learned_terms=snapshot.learned_terms,
+                deck_dbf_ids=dbfs,
+            )
+            auto_fields: dict[str, Any] = {}
+            if smart:
+                auto_fields = {
+                    "autoLabel": smart.label,
+                    "autoComplete": smart.complete,
+                    "autoSources": list(smart.sources),
+                }
+            hint = top_manacost_hint(
+                name_en,
+                deck_dbf_ids=dbfs,
+                auto_label=smart.label if smart else site_label,
+                corpus_path=corpus_path,
+            )
+            if hint:
+                base["manacostHint"] = hint
             items.append(
                 {
                     **base,
-                    **auto_label_fields(name_en),
+                    **auto_fields,
                     "siteLabel": site_label,
                 }
             )
@@ -442,57 +758,50 @@ def analyze_coverage(
     }
 
 
-def _lookup_deck_in_parses_db(name_en: str) -> str | None:
-    db_file = get_db_path()
-    if not db_file.is_file():
-        return None
-    try:
-        conn = get_db_connection()
-        try:
-            row = conn.execute(
-                """
-                SELECT deck_code FROM decks
-                WHERE LOWER(archetype) = LOWER(?)
-                  AND deck_code IS NOT NULL
-                  AND LENGTH(deck_code) >= 40
-                ORDER BY COALESCE(win_rate, 0) DESC, updated_at DESC
-                LIMIT 1
-                """,
-                (name_en,),
-            ).fetchone()
-        finally:
-            conn.close()
-    except (sqlite3.Error, OSError):
-        return None
-    if not row:
-        return None
-    code = str(row["deck_code"] or "").strip()
-    return code if DECK_CODE_RE.match(code) else None
-
-
 def _local_deck_code_lookup(
     cleaned: str,
     *,
     datasets_root: Path | None,
     db_path: Path | None,
-) -> tuple[str | None, str | None]:
+    allow_approximate: bool = True,
+) -> tuple[str | None, str | None, str | None, bool]:
     cached = get_cached_deck_code(cleaned, db_path)
     if cached:
-        return cached, "cache"
+        return cached, "cache", cleaned, False
 
-    key = archetype_translation_key(cleaned)
-    _grouped, deck_index = collect_observed_archetypes(datasets_root=datasets_root)
-    if key in deck_index:
-        code = deck_index[key]
-        save_cached_deck_code(cleaned, code, source="catalog", db_path=db_path)
-        return code, "catalog"
+    root = datasets_root or (data_dir() / "datasets")
+    grouped, deck_index = collect_observed_archetypes(datasets_root=root)
+    base_name_map = {k: str(g["nameEn"]) for k, g in grouped.items()}
+    by_key, by_ident = _collect_extended_deck_indexes(
+        root,
+        base_deck_index=deck_index,
+        base_name_map=base_name_map,
+        include_parses_db=datasets_root is None,
+    )
+    code, source, matched, approximate = _match_local_deck(
+        cleaned, by_key, by_ident, allow_approximate=allow_approximate
+    )
+    if code and not approximate:
+        save_cached_deck_code(
+            cleaned, code, source=source or "catalog", db_path=db_path
+        )
+    return code, source, matched, approximate
 
-    from_db = _lookup_deck_in_parses_db(cleaned)
-    if from_db:
-        save_cached_deck_code(cleaned, from_db, source="decks_db", db_path=db_path)
-        return from_db, "decks_db"
 
-    return None, None
+def _hsguru_name_variants(name_en: str) -> list[str]:
+    cleaned = clean_name(name_en)
+    variants = [cleaned]
+    swaps = (
+        (r"\bDH\b", "Demon Hunter"),
+        (r"\bDemon Hunter\b", "DH"),
+        (r"\bDK\b", "Death Knight"),
+        (r"\bDeath Knight\b", "DK"),
+    )
+    for pat, repl in swaps:
+        alt = clean_name(re.sub(pat, repl, cleaned, flags=re.IGNORECASE))
+        if alt and alt.lower() != cleaned.lower() and alt not in variants:
+            variants.append(alt)
+    return variants[:2]
 
 
 async def _fetch_hsguru_deck_code(
@@ -503,26 +812,35 @@ async def _fetch_hsguru_deck_code(
 ) -> str | None:
     from .hsguru_decks import exact_hsguru_decks
 
+    variants = _hsguru_name_variants(name_en)
     async with semaphore:
-        for fmt in ("standard", "wild"):
-            try:
-                rows = await exact_hsguru_decks(name_en, fmt, "legend")
-            except Exception as exc:  # noqa: BLE001 - upstream HTTP/HTML errors must degrade cleanly
-                logger.warning("hsguru deck-code lookup failed for %s (%s): %s", name_en, fmt, exc)
-                rows = []
-            for row in rows or []:
-                code = str(row.get("deck_code") or "").strip()
-                if DECK_CODE_RE.match(code):
-                    await asyncio.to_thread(
-                        save_cached_deck_code,
-                        name_en,
-                        code,
-                        format_name=fmt,
-                        rank_key="legend",
-                        source="hsguru",
-                        db_path=db_path,
+        for variant in variants:
+            for fmt in ("standard", "wild"):
+                # exact_hsguru_decks(..., "legend") already falls back to rank="all"
+                # internally when legend is empty, so one call per (variant, fmt) covers both.
+                try:
+                    rows = await exact_hsguru_decks(variant, fmt, "legend")
+                except Exception as exc:  # noqa: BLE001 - upstream errors degrade cleanly
+                    logger.warning(
+                        "hsguru deck-code lookup failed for %s (%s): %s",
+                        variant,
+                        fmt,
+                        exc,
                     )
-                    return code
+                    rows = []
+                for row in rows or []:
+                    code = str(row.get("deck_code") or "").strip()
+                    if DECK_CODE_RE.match(code):
+                        await asyncio.to_thread(
+                            save_cached_deck_code,
+                            name_en,
+                            code,
+                            format_name=fmt,
+                            rank_key="legend",
+                            source="hsguru",
+                            db_path=db_path,
+                        )
+                        return code
     return None
 
 
@@ -537,25 +855,45 @@ async def resolve_deck_code_for_archetype(
     cleaned = clean_name(name_en)
     key = archetype_translation_key(cleaned)
 
-    # 1-3: All synchronous disk/SQLite lookups run off the event loop.
-    local_code, local_source = await asyncio.to_thread(
+    # 1. Local exact & identity lookup (off the event loop).
+    local_code, local_source, matched_name, approximate = await asyncio.to_thread(
         _local_deck_code_lookup,
         cleaned,
         datasets_root=datasets_root,
         db_path=db_path,
+        allow_approximate=True,
     )
-    if local_code:
-        return {"nameEn": cleaned, "deckCode": local_code, "source": local_source}
+    if local_code and not approximate:
+        return {
+            "nameEn": cleaned,
+            "deckCode": local_code,
+            "source": local_source,
+            "matchedArchetype": matched_name,
+            "approximate": False,
+        }
+
+    # Keep any approximate local match as fallback if upstream HSGuru finds nothing.
+    approx_fallback = (
+        {
+            "nameEn": cleaned,
+            "deckCode": local_code,
+            "source": local_source,
+            "matchedArchetype": matched_name,
+            "approximate": True,
+        }
+        if local_code and approximate
+        else None
+    )
 
     if not allow_upstream:
-        return {"nameEn": cleaned, "deckCode": None}
+        return approx_fallback or {"nameEn": cleaned, "deckCode": None}
 
-    # 4. Bounded, per-loop deduplicated on-demand HSGuru lookup.
+    # 2. Bounded, per-loop deduplicated on-demand HSGuru lookup (legend + all).
     jobs, semaphore = _loop_deck_jobs()
     task = jobs.get(key)
     if task is None or task.done():
         if len(jobs) >= _MAX_INFLIGHT_JOBS:
-            return {"nameEn": cleaned, "deckCode": None, "pending": True}
+            return approx_fallback or {"nameEn": cleaned, "deckCode": None, "pending": True}
         task = asyncio.create_task(
             _fetch_hsguru_deck_code(cleaned, semaphore=semaphore, db_path=db_path)
         )
@@ -567,12 +905,95 @@ async def resolve_deck_code_for_archetype(
             if not done_task.cancelled():
                 exc = done_task.exception()
                 if exc is not None:
-                    logger.warning("background hsguru deck-code task failed for %s: %s", _k, exc)
+                    logger.warning(
+                        "background hsguru deck-code task failed for %s: %s", _k, exc
+                    )
 
         task.add_done_callback(_cleanup)
 
     try:
         code = await asyncio.wait_for(asyncio.shield(task), timeout=wait_seconds)
     except TimeoutError:
-        return {"nameEn": cleaned, "deckCode": None, "pending": True}
-    return {"nameEn": cleaned, "deckCode": code, "source": "hsguru" if code else None}
+        return approx_fallback or {"nameEn": cleaned, "deckCode": None, "pending": True}
+    if code:
+        return {
+            "nameEn": cleaned,
+            "deckCode": code,
+            "source": "hsguru",
+            "matchedArchetype": cleaned,
+            "approximate": False,
+        }
+    return approx_fallback or {"nameEn": cleaned, "deckCode": None, "source": None}
+
+
+def resolve_archetype_suggestions(
+    name_en: str,
+    *,
+    deck_code: str | None = None,
+    limit: int = 6,
+    datasets_root: Path | None = None,
+    db_path: Path | None = None,
+    corpus_path: Path | None = None,
+) -> dict[str, Any]:
+    """Fast local suggestions combining smart auto-translation and hs-manacost.ru corpus."""
+    cleaned = clean_name(name_en)
+    snapshot = get_dictionary_snapshot(db_path)
+
+    resolved_code = deck_code.strip() if deck_code and DECK_CODE_RE.match(deck_code.strip()) else None
+    deck_source: str | None = "provided" if resolved_code else None
+    matched_archetype: str | None = cleaned if resolved_code else None
+    deck_approximate = False
+
+    if not resolved_code:
+        local_code, local_src, local_matched, approx = _local_deck_code_lookup(
+            cleaned,
+            datasets_root=datasets_root,
+            db_path=db_path,
+            allow_approximate=True,
+        )
+        if local_code:
+            resolved_code = local_code
+            deck_source = local_src
+            matched_archetype = local_matched
+            deck_approximate = approx
+
+    dbfs = decode_deck_dbf_ids(resolved_code) if resolved_code else ()
+    smart = auto_translate_smart(
+        cleaned,
+        learned_terms=snapshot.learned_terms,
+        deck_dbf_ids=dbfs,
+    )
+    auto_payload = (
+        {
+            "label": smart.label,
+            "complete": smart.complete,
+            "unknown": list(smart.unknown),
+            "sources": list(smart.sources),
+            "resolvedTerms": list(smart.resolved_terms),
+        }
+        if smart
+        else None
+    )
+
+    extra_ru = [t["ru"] for t in smart.resolved_terms] if smart else []
+    manacost = suggest_manacost_translations(
+        cleaned,
+        deck_dbf_ids=dbfs,
+        auto_label=smart.label if smart else None,
+        extra_ru_terms=extra_ru,
+        limit=limit,
+        corpus_path=corpus_path,
+    )
+
+    return {
+        "success": True,
+        "nameEn": cleaned,
+        "classKey": archetype_class(cleaned),
+        "deckCode": resolved_code,
+        "deckSource": deck_source,
+        "deckApproximate": deck_approximate,
+        "matchedArchetype": matched_archetype,
+        "auto": auto_payload,
+        "manacost": manacost,
+        "corpusStats": get_corpus_stats(corpus_path),
+    }
