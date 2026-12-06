@@ -212,6 +212,40 @@ class OriginalArtSyncTest(unittest.TestCase):
         self.assertEqual((first["published"], second["published"]), (1, 1))
         self.assertEqual(self.requests, [ORIGIN + "BE_001.png", ORIGIN + "BE_002.png"])
 
+    def test_game_cdn_rate_limit_leaves_wiki_mirrors_running(self):
+        self.add_constructed("BE_001", ["wild"])
+        self.add_constructed("BE_002", ["wild"])
+        original = image((900, 1024), "JPEG")
+        info = {
+            "title": "File:Artwork full.jpg",
+            "url": "https://hearthstone.wiki.gg/images/Artwork_full.jpg",
+            "descriptionurl": "https://hearthstone.wiki.gg/wiki/File:Artwork_full.jpg",
+            "width": 900,
+            "height": 1024,
+            "size": len(original),
+            "mime": "image/jpeg",
+            "sha1": hashlib.sha1(original).hexdigest(),
+        }
+
+        def throttled(url):
+            headers = Message()
+            headers["Retry-After"] = "120"
+            raise HTTPError(url, 429, "", headers, None)
+
+        opts = {
+            "wiki_lookup": lambda ids: {key: info for key in ids if key != "BE_001"},
+            "wiki_fetch": lambda *_: original,
+        }
+        same = self.run_sync("constructed", throttled, **opts)
+        self.add_constructed("BE_003", ["standard"])
+        later = self.run_sync(
+            "constructed", throttled, now=NOW + timedelta(seconds=30), **opts
+        )
+
+        self.assertEqual((same["published"], later["published"]), (1, 1))
+        self.assertEqual(self.requests, [ORIGIN + "BE_001.png"])
+        self.assertEqual(self.state["retries"], {})
+
     def test_selects_standard_and_wild_once_preserves_quality_and_publishes_verified_bytes(
         self,
     ):

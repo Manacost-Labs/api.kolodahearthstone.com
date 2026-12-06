@@ -256,12 +256,20 @@ def run(
         "missing": 0,
         "invalid": 0,
         "errors": 0,
+        "deferred": 0,
         "preserved": 0,
         "conflicts": 0,
         "stopped_reason": "done",
     }
     stamp = now.timestamp()
-    if state.get("blocked_until", 0) > stamp:
+
+    def wiki_available():
+        return wiki_lookup is not None and state.get("wiki_blocked_until", 0) <= stamp
+
+    def hsj_available():
+        return state.get("blocked_until", 0) <= stamp
+
+    if not wiki_available() and not hsj_available():
         stats["stopped_reason"] = "rate_limited"
         return stats
     retries = {
@@ -303,11 +311,7 @@ def run(
             staging = Path(temp)
             stats["requested"] += 1
             try:
-                if (
-                    wiki_lookup is not None
-                    and state.get("wiki_blocked_until", 0) <= stamp
-                    and index >= wiki_until
-                ):
+                if wiki_available() and index >= wiki_until:
                     wiki_until = index + BATCH_SIZE
                     ids = [
                         item["card_id"]
@@ -348,6 +352,12 @@ def run(
                     ):
                         pass
                 if art is None or art["status"] != "ready":
+                    if not hsj_available():
+                        if not wiki_available():
+                            stats["stopped_reason"] = "rate_limited"
+                            break
+                        stats["deferred"] += 1
+                        continue
                     if time.monotonic() >= deadline:
                         stats["stopped_reason"] = "budget"
                         break
@@ -355,10 +365,13 @@ def run(
             except HTTPError as exc:
                 if exc.code == 429:
                     remember_rate_limit("blocked_until", exc)
-                    stats["stopped_reason"] = "rate_limited"
-                    break
-                stats["errors"] += 1
-                retries[key] = stamp + ERROR_RETRY_SECONDS
+                    if not wiki_available():
+                        stats["stopped_reason"] = "rate_limited"
+                        break
+                    stats["deferred"] += 1
+                else:
+                    stats["errors"] += 1
+                    retries[key] = stamp + ERROR_RETRY_SECONDS
             except (URLError, TimeoutError, ConnectionError, HTTPException):
                 stats["errors"] += 1
                 retries[key] = stamp + ERROR_RETRY_SECONDS

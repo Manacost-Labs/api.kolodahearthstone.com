@@ -40,8 +40,8 @@ considered for 30 days. Each job caps the artwork subprocess at two minutes,
 and missing art is retried without failing the catalog update.
 The library audit reports missing trinket art as pending during the scheduled
 job, but still fails on broken published URLs. The script honors CDN
-`Retry-After` across catalog jobs, up to 24 hours. A Wiki cooldown does not
-disable the fallback to HearthstoneJSON.
+`Retry-After` across catalog jobs, up to 24 hours per source. A source
+cooldown does not disable the other source.
 
 ## Card text language (`locale`)
 
