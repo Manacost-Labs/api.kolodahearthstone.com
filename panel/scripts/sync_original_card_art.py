@@ -114,7 +114,7 @@ def candidates(conn, scope, now):
     return rows
 
 
-def local_art_is_big_enough(uploads, url):
+def local_art_is_big_enough(uploads, url, card_id):
     if not url:
         return False
     parsed = urlsplit(url)
@@ -132,6 +132,11 @@ def local_art_is_big_enough(uploads, url):
         if not path.is_relative_to(uploads.resolve()):
             return False
         with Image.open(path) as image:
+            # scan_cards.php writes a bounded JPEG derivative at this path, even
+            # when it has to crop a framed render. A 512 px square is not proof
+            # that the raw original has already been published.
+            if name == f"{card_id}.jpg" and image.size == (512, 512):
+                return False
             return (
                 image.format in {"JPEG", "PNG", "WEBP"}
                 and min(image.size) >= MIN_SHORT_SIDE
@@ -265,7 +270,9 @@ def run(
         if stats["requested"] >= limit or started >= deadline:
             stats["stopped_reason"] = "budget"
             break
-        if scope == "battlegrounds" and local_art_is_big_enough(uploads, row[spec.url]):
+        if scope == "battlegrounds" and local_art_is_big_enough(
+            uploads, row[spec.url], card
+        ):
             stats["preserved"] += 1
             continue
         directory.mkdir(parents=True, exist_ok=True)

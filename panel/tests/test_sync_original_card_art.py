@@ -193,6 +193,36 @@ class OriginalArtSyncTest(unittest.TestCase):
         )
         self.assertEqual((self.uploads / "art/good.jpg").read_bytes(), good)
 
+    def test_scanner_square_jpeg_is_upgraded_only_if_a_verified_original_arrives(self):
+        canonical = "/uploads/art/BG_SQUARE.jpg"
+        other = "/uploads/art/verified-wiki.jpg"
+        self.db.conn.executemany(
+            "INSERT INTO battlegrounds_cards VALUES (?,?,?,?)",
+            [("BG_SQUARE", canonical, 1, RECENT), ("BG_OTHER", other, 1, RECENT)],
+        )
+        (self.uploads / "art").mkdir()
+        jpeg = image((512, 512), "JPEG")
+        for path in (canonical, other):
+            (self.uploads / path.removeprefix("/uploads/")).write_bytes(jpeg)
+        first = self.run_sync("battlegrounds", lambda url: None)
+        self.assertEqual(
+            (first["requested"], first["missing"], first["published"]), (1, 1, 0)
+        )
+        self.assertEqual(
+            self.row("battlegrounds_cards", "BG_SQUARE")["art_image"], canonical
+        )
+        self.assertEqual(
+            self.run_sync("battlegrounds", now=NOW + timedelta(days=1))["published"], 1
+        )
+        self.assertEqual(self.requests, [ORIGIN + "BG_SQUARE.png"] * 2)
+        self.assertIn(
+            "BG_SQUARE-hq-", self.row("battlegrounds_cards", "BG_SQUARE")["art_image"]
+        )
+        self.assertEqual(
+            self.row("battlegrounds_cards", "BG_OTHER")["art_image"], other
+        )
+        self.assertEqual((self.uploads / "art/BG_SQUARE.jpg").read_bytes(), jpeg)
+
     def test_libraries_and_heroes_use_the_existing_api_columns(self):
         self.db.conn.execute(
             "INSERT INTO battlegrounds_library_cards (card_id,library,created_at) VALUES ('REWARD','reward',?)",
