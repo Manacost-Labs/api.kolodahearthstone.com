@@ -142,6 +142,39 @@ def test_monthly_usage_is_reserved_atomically_and_enforces_quota(
     assert exhausted.value.status_code == 429
 
 
+def test_reserve_request_avoids_redundant_usage_connection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _store(tmp_path)
+    issued = store.issue(
+        name="Fast path",
+        scopes=["admin"],
+        expires_in_days=30,
+        created_by="test",
+        monthly_quota=10,
+    )
+    store.reserve_request(issued.id)
+    store.complete_request(issued.id, status=500, response_bytes=123)
+
+    conn = store._connect()
+    try:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+        assert conn.execute("PRAGMA synchronous").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+    def fail_usage(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("reserve_request must not open a second connection via usage()")
+
+    monkeypatch.setattr(store, "usage", fail_usage)
+    second = store.reserve_request(issued.id)
+    assert second.request_count == 2
+    assert second.error_count == 1
+    assert second.response_bytes == 123
+    assert second.last_request_at == NOW
+
+
 @pytest.mark.parametrize(
     ("rate", "quota", "code"),
     [

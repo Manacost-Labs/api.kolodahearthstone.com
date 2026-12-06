@@ -5,6 +5,7 @@ import json
 import re
 import secrets
 import sqlite3
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -177,13 +178,14 @@ class ApiTokenStore:
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(str(self.database_path), timeout=15.0)
         connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("PRAGMA busy_timeout=15000")
+        connection.execute("PRAGMA synchronous=NORMAL")
         return connection
 
     def _ensure_schema(self) -> None:
         connection = self._connect()
         try:
+            connection.execute("PRAGMA journal_mode=WAL")
             with connection:
                 connection.execute(
                     """
@@ -445,6 +447,8 @@ class ApiTokenStore:
                 (token_id, month),
             ).fetchone()
             current_count = int(usage_row["request_count"]) if usage_row else 0
+            error_count = int(usage_row["error_count"]) if usage_row else 0
+            response_bytes = int(usage_row["response_bytes"]) if usage_row else 0
             if current_count >= int(row["monthly_quota"]):
                 connection.rollback()
                 raise ApiTokenError(
@@ -464,7 +468,13 @@ class ApiTokenStore:
                 (token_id, month, _format_time(now)),
             )
             connection.commit()
-            return self.usage(token_id, month=month)
+            return ApiTokenUsage(
+                month=month,
+                request_count=current_count + 1,
+                error_count=error_count,
+                response_bytes=response_bytes,
+                last_request_at=now,
+            )
         except ApiTokenError:
             raise
         except Exception:
@@ -582,13 +592,16 @@ class ApiTokenStore:
         )
 
 
+_DEFAULT_STORE_LOCK = threading.Lock()
 _default_store: ApiTokenStore | None = None
 
 
 def get_api_token_store() -> ApiTokenStore:
     global _default_store
     if _default_store is None:
-        _default_store = ApiTokenStore()
+        with _DEFAULT_STORE_LOCK:
+            if _default_store is None:
+                _default_store = ApiTokenStore()
     return _default_store
 
 
