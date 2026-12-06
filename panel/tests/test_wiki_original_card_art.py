@@ -34,6 +34,21 @@ def imageinfo(content):
 
 
 class WikiOriginalArtTest(unittest.TestCase):
+    def test_keeps_full_resolution_wiki_originals_larger_than_game_asset_limit(self):
+        size = (4500, 3653)
+        buffer = io.BytesIO()
+        Image.new("RGB", size, "navy").save(buffer, "JPEG")
+        content = buffer.getvalue()
+        info = imageinfo(content) | {"width": size[0], "height": size[1]}
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            art = wiki.stage_wiki_art(
+                "standard", "BE_094", path, info, lambda *_: content
+            )
+            self.assertEqual(art["status"], "ready")
+            self.assertEqual((art["width"], art["height"]), size)
+            self.assertEqual((path / art["filename"]).read_bytes(), content)
+
     def test_exact_filename_case_is_preserved(self):
         first = imageinfo(original())
         second = first | {"title": "File:Lightcaller Full.jpg"}

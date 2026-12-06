@@ -31,7 +31,8 @@ The existing catalog jobs also mirror original, unframed art for Standard and
 Wild cards, new Battlegrounds cards and heroes, and Battlegrounds library
 entries. The mirror first looks up the exact card ID in Hearthstone Wiki's
 `Card` and `DerivedCard` tables. A Wiki JPEG or PNG must match the original
-file's dimensions, size and SHA-1. If there is no usable Wiki original, the
+file's dimensions, size and SHA-1. The Wiki limit is 36 megapixels and 8 MiB.
+If there is no usable Wiki original, the
 loader checks the exact-card PNG from HearthstoneJSON. Both paths decode the
 image, require at least 512 pixels on the shorter side and reject detectable
 solid white padding rather than cropping or enlarging it. Good existing

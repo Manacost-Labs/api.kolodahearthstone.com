@@ -15,7 +15,6 @@ from urllib.request import ProxyHandler, Request, build_opener
 from backfill_card_art import (
     CARD_ID,
     MAX_BYTES,
-    MAX_PIXELS,
     MIN_SHORT_SIDE,
     PNG_END,
     NoRedirect,
@@ -25,6 +24,7 @@ from PIL import Image
 
 WIKI = "https://hearthstone.wiki.gg"
 BATCH_SIZE = 20
+MAX_WIKI_PIXELS = 36_000_000  # Preserve press originals larger than the game assets.
 FORMATS = {"image/jpeg": ("JPEG", ".jpg"), "image/png": ("PNG", ".png")}
 USER_AGENT = "KolodaArtMirror/1.0 (+https://api.kolodahearthstone.com)"
 
@@ -174,7 +174,7 @@ def verified_info(info):
     return (
         all(type(value) is int for value in (w, h, size))
         and min(w, h) >= MIN_SHORT_SIDE
-        and w * h <= MAX_PIXELS
+        and w * h <= MAX_WIKI_PIXELS
         and 0 < size <= MAX_BYTES
         and isinstance(info.get("mime"), str)
         and info["mime"] in FORMATS
@@ -218,7 +218,10 @@ def stage_wiki_art(group, card_id, directory, info, fetch=fetch_wiki_image):
             image.verify()
         with Image.open(io.BytesIO(content)) as image:
             image.load()
-            if image.convert("RGBA").getchannel("A").getbbox() is None:
+            if (
+                ("A" in image.getbands() or "transparency" in image.info)
+                and image.convert("RGBA").getchannel("A").getbbox() is None
+            ):
                 return record
             if has_white_padding(image):
                 return record | {"status": "white_padding"}
