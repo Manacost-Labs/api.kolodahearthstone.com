@@ -72,10 +72,12 @@ case "$JOB" in
     ;;
   timewarped)
     CMD=("$PYTHON" "$APP_ROOT/scripts/sync_timewarped_cards.py" "--delay-seconds" "0.8" "--jitter-seconds" "0.25")
+    ORIGINAL_ART_SCOPE=timewarped
     SMOKE_URLS=("$API_BASE/timewarped-cards?per_page=1")
     ;;
   timewarped-refresh)
     CMD=("$PYTHON" "$APP_ROOT/scripts/sync_timewarped_cards.py" "--refresh-index" "--refresh-pages" "--delay-seconds" "0.8" "--jitter-seconds" "0.25")
+    ORIGINAL_ART_SCOPE=timewarped
     SMOKE_URLS=("$API_BASE/timewarped-cards?per_page=1")
     ;;
   wiki-meta-missing)

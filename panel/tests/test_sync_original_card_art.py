@@ -47,6 +47,7 @@ class FixtureDB:
         CREATE TABLE constructed_format_cards (card_id TEXT, format_slug TEXT, in_format INTEGER);
         CREATE TABLE battlegrounds_cards (card_id TEXT PRIMARY KEY, art_image TEXT, in_pool INTEGER, created_at TEXT);
         CREATE TABLE battlegrounds_heroes (card_id TEXT PRIMARY KEY, hero_full_art_url TEXT, status TEXT, created_at TEXT);
+        CREATE TABLE battlegrounds_timewarped_cards (card_id TEXT PRIMARY KEY, art_image_url TEXT, status TEXT, created_at TEXT);
         CREATE TABLE battlegrounds_library_cards (
             card_id TEXT, library TEXT, created_at TEXT, local_full_art_url TEXT, full_art_source TEXT,
             full_art_source_url TEXT, full_art_width INTEGER, full_art_height INTEGER, full_art_size INTEGER,
@@ -245,6 +246,26 @@ class OriginalArtSyncTest(unittest.TestCase):
         self.assertEqual((same["published"], later["published"]), (1, 1))
         self.assertEqual(self.requests, [ORIGIN + "BE_001.png"])
         self.assertEqual(self.state["retries"], {})
+
+    def test_mirrors_a_new_timewarped_card_without_replacing_a_verified_one(self):
+        table = "battlegrounds_timewarped_cards"
+        card = "BG34_Giant_047"
+        self.db.conn.executemany(
+            f"INSERT INTO {table} VALUES (?,?,?,?)",
+            [
+                (card, ORIGIN + card + ".png", "ok", RECENT),
+                ("BG34_INCOMPLETE", None, "error", RECENT),
+            ],
+        )
+        self.assertEqual(self.run_sync("timewarped")["published"], 1)
+        url = self.row(table, card)["art_image_url"]
+        self.assertTrue(
+            url.startswith("https://api.kolodahearthstone.com/uploads/art/" + card)
+        )
+        target = self.uploads / url.split("/uploads/", 1)[1]
+        self.assertEqual(target.read_bytes(), self.original)
+        self.assertEqual(self.run_sync("timewarped")["published"], 0)
+        self.assertEqual(self.requests, [ORIGIN + card + ".png"])
 
     def test_selects_standard_and_wild_once_preserves_quality_and_publishes_verified_bytes(
         self,

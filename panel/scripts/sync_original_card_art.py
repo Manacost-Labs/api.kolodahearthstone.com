@@ -66,6 +66,9 @@ SCOPES = {
         ),
     ),
     "battlegrounds": Scope("battlegrounds_cards", "art_image", "art", "bg-card"),
+    "timewarped": Scope(
+        "battlegrounds_timewarped_cards", "art_image_url", "art", "bg-card"
+    ),
     "libraries": Scope(
         "battlegrounds_library_cards",
         "local_full_art_url",
@@ -100,7 +103,7 @@ def candidates(conn, scope, now):
     else:
         possibilities = f"({absent} OR {spec.url} LIKE %s)"
         params.append(ORIG_BASE + "%")
-        if scope == "battlegrounds":
+        if scope in {"battlegrounds", "timewarped"}:
             possibilities = (
                 f"({possibilities} OR {spec.url} LIKE %s OR {spec.url} LIKE %s)"
             )
@@ -109,7 +112,7 @@ def candidates(conn, scope, now):
         params.append(
             (now - timedelta(days=LOOKBACK_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
         )
-        if scope == "heroes":
+        if scope in {"heroes", "timewarped"}:
             where += " AND status='ok'"
     order = "created_at DESC, card_id" + (", library" if scope == "libraries" else "")
     with conn.cursor() as cur:
@@ -175,7 +178,9 @@ def install(staged, destination, uploads, digest):
 def publish(conn, scope, row, artwork, now):
     spec = SCOPES[scope]
     path = f"/uploads/{spec.directory}/{artwork['filename']}"
-    values = {spec.url: PUBLIC_ORIGIN + path if scope == "heroes" else path}
+    values = {
+        spec.url: PUBLIC_ORIGIN + path if scope in {"heroes", "timewarped"} else path
+    }
     if spec.fields:
         width, height, origin, sha1 = spec.fields
         prefix = "wiki_full_art" if scope == "constructed" else "full_art"
@@ -206,7 +211,7 @@ def publish(conn, scope, row, artwork, now):
     )
     if scope == "constructed":
         where += f" AND {membership(spec.table)}"
-    if scope == "heroes":
+    if scope in {"heroes", "timewarped"}:
         where += " AND status='ok'"
     bindings = [*values.values(), *(row[col] for col in expected for _ in range(2))]
     with conn.cursor() as cur:
@@ -299,7 +304,7 @@ def run(
         if stats["requested"] >= limit or started >= deadline:
             stats["stopped_reason"] = "budget"
             break
-        if scope == "battlegrounds" and local_art_is_big_enough(
+        if scope in {"battlegrounds", "timewarped"} and local_art_is_big_enough(
             uploads, row[spec.url], card
         ):
             stats["preserved"] += 1
