@@ -29,7 +29,11 @@ from ..api_tokens import (
     authenticate_api_token,
     extract_api_token,
 )
-from ..archetype_coverage import analyze_coverage, resolve_deck_code_for_archetype
+from ..archetype_coverage import (
+    analyze_coverage,
+    resolve_archetype_suggestions,
+    resolve_deck_code_for_archetype,
+)
 from ..archetype_labels import clean_name
 from ..archetype_translations import (
     CONTROL_CHARS_RE,
@@ -448,6 +452,36 @@ async def archetype_deck_code(
         )
     return await resolve_deck_code_for_archetype(
         cleaned, allow_upstream=allow_upstream
+    )
+
+
+@router.get(
+    "/suggestions",
+    summary="Suggest Russian archetype translations from hs-manacost.ru articles, VS meta-reports, card names, and learned dictionary stems",
+)
+async def archetype_translation_suggestions(
+    response: Response,
+    _principal: AdminPrincipal,
+    name: str = Query(..., min_length=1, max_length=180),
+    deck_code: str | None = Query(default=None, max_length=320),
+    limit: int = Query(6, ge=1, le=12),
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "private, no-store"
+    cleaned = clean_name(name)
+    if (
+        not cleaned
+        or len(cleaned) > MAX_NAME_LENGTH
+        or CONTROL_CHARS_RE.search(cleaned)
+        or not LATIN_RE.search(cleaned)
+    ):
+        raise HTTPException(
+            status_code=400, detail="Нужно английское название архетипа"
+        )
+    return await asyncio.to_thread(
+        resolve_archetype_suggestions,
+        cleaned,
+        deck_code=deck_code,
+        limit=limit,
     )
 
 

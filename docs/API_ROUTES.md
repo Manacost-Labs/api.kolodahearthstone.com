@@ -14,7 +14,8 @@
 | POST | `/translate/archetype/batch` | Public | Пакетный перевод до 1000 названий архетипов (`names`, `mode`, `disambiguate`) |
 | GET | `/translate/archetype/dictionary` | Public | Полный снимок справочника (`items`, `layered_map`, `table_map`, `stats`, `duplicates`) с сильным `ETag` |
 | GET | `/translate/archetype/coverage` | `admin` | Быстрая сверка таблицы с локальными датасетами HSGuru (матчапы, мета, каталоги Стандарта и Вольного) |
-| GET | `/translate/archetype/deck-code` | `admin` | Подбор кода колоды архетипа (`name`): кэш, локальные каталоги, `hs_parses.db`, HSGuru |
+| GET | `/translate/archetype/deck-code` | `admin` | Подбор кода колоды архетипа (`name`): кэш, все локальные каталоги/архивы, `hs_parses.db`, HSGuru (`legend` + `all`), похожий локальный архетип |
+| GET | `/translate/archetype/suggestions` | `admin` | Подсказки перевода (`name`, `deck_code`, `limit`): улучшенный автоперевод (правила, словарь, карты HearthstoneJSON) + похожие переводы из мета-отчётов VS и статей `hs-manacost.ru` |
 | POST | `/translate/archetype/items` | `admin` | Создание ручного перевода архетипа |
 | PATCH | `/translate/archetype/items/{item_id}` | `admin` | Обновление перевода архетипа |
 | DELETE | `/translate/archetype/items/{item_id}` | `admin` | Удаление перевода архетипа (с возможностью отката) |

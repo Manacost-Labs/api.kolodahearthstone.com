@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .archetype_auto import learn_terms_from_rows, make_term_resolver
 from .archetype_labels import (
     FALLBACK_MAP,
     TranslationResult,
@@ -374,6 +375,7 @@ class DictionarySnapshot:
     table_english: dict[str, str]
     stats: dict[str, Any]
     duplicates: tuple[dict[str, Any], ...]
+    learned_terms: Mapping[str, Mapping[str, str]]
 
 
 class _SnapshotCache:
@@ -433,6 +435,7 @@ class _SnapshotCache:
 
         layered_map = layer_archetype_translations(rows)
         duplicates = tuple(find_duplicate_archetype_labels(rows))
+        learned_terms = learn_terms_from_rows(rows)
         stats = {
             "total": len(rows),
             "manual": manual_count,
@@ -449,6 +452,7 @@ class _SnapshotCache:
             table_english=table_english,
             stats=stats,
             duplicates=duplicates,
+            learned_terms=learned_terms,
         )
         with self._lock:
             if (
@@ -492,6 +496,7 @@ def translate_names(
 ) -> tuple[list[TranslationResult], int]:
     snap = snapshot or get_dictionary_snapshot(db_path)
     cleaned_names = [clean_name(name) for name in names if clean_name(name)]
+    resolver = make_term_resolver(snap.learned_terms)
     details = [
         translate_archetype_detail(
             name,
@@ -500,6 +505,7 @@ def translate_names(
             table_sources=snap.table_sources,
             table_english=snap.table_english,
             mode=mode,
+            term_resolver=resolver,
         )
         for name in cleaned_names
     ]
