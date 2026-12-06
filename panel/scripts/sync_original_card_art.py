@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlsplit
@@ -310,7 +311,13 @@ def run(
                         if exc.code == 429:
                             raise
                         wiki_files = {}
-                    except (URLError, TimeoutError, ConnectionError, ValueError):
+                    except (
+                        URLError,
+                        TimeoutError,
+                        ConnectionError,
+                        ValueError,
+                        HTTPException,
+                    ):
                         wiki_files = {}
                 info = wiki_files.get(card)
                 art = None
@@ -322,7 +329,13 @@ def run(
                     except HTTPError as exc:
                         if exc.code == 429:
                             raise
-                    except (URLError, TimeoutError, ConnectionError, ValueError):
+                    except (
+                        URLError,
+                        TimeoutError,
+                        ConnectionError,
+                        ValueError,
+                        HTTPException,
+                    ):
                         pass
                 if art is None or art["status"] != "ready":
                     if time.monotonic() >= deadline:
@@ -337,7 +350,7 @@ def run(
                     break
                 stats["errors"] += 1
                 retries[key] = stamp + ERROR_RETRY_SECONDS
-            except (URLError, TimeoutError, ConnectionError):
+            except (URLError, TimeoutError, ConnectionError, HTTPException):
                 stats["errors"] += 1
                 retries[key] = stamp + ERROR_RETRY_SECONDS
             else:

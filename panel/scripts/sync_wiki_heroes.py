@@ -857,7 +857,7 @@ def save_payload(conn, payload: dict[str, Any], dry_run: bool) -> str:
         "hero_image_url": payload["hero_image_url"],
         "hero_full_art_url": payload["hero_full_art_url"],
         "verified_art_prefix": (
-            f"https://api.kolodahearthstone.com/uploads/art/{payload['card_id']}-hq-"
+            f"https://api.kolodahearthstone.com/uploads/art/{payload['card_id']}-"
         ),
         "hsj_original": HSJ_ORIG_BASE + urllib.parse.quote(payload["card_id"], safe="") + ".png",
         "wiki_page_title": payload["wiki_page_title"],
@@ -911,10 +911,11 @@ def save_payload(conn, payload: dict[str, Any], dry_run: bool) -> str:
                     WHEN BINARY VALUES(hero_full_art_url) = BINARY %(hsj_original)s
                         AND BINARY LEFT(battlegrounds_heroes.hero_full_art_url,
                             CHAR_LENGTH(%(verified_art_prefix)s)) = BINARY %(verified_art_prefix)s
-                        AND CHAR_LENGTH(battlegrounds_heroes.hero_full_art_url)
-                            = CHAR_LENGTH(%(verified_art_prefix)s) + 20
-                        AND BINARY RIGHT(battlegrounds_heroes.hero_full_art_url, 20)
-                            REGEXP '^[0-9a-f]{16}[.]png$'
+                        AND BINARY SUBSTRING(battlegrounds_heroes.hero_full_art_url,
+                            CHAR_LENGTH(%(verified_art_prefix)s) + 1)
+                            REGEXP '^(hq-[0-9a-f]{16}[.]png|wiki-[0-9a-f]{16}[.](jpg|png))$'
+                        AND BINARY RIGHT(battlegrounds_heroes.hero_full_art_url, 4)
+                            IN ('.jpg', '.png')
                     THEN battlegrounds_heroes.hero_full_art_url
                     ELSE COALESCE(NULLIF(VALUES(hero_full_art_url), ''), battlegrounds_heroes.hero_full_art_url)
                 END,

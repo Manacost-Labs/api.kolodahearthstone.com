@@ -34,6 +34,31 @@ def imageinfo(content):
 
 
 class WikiOriginalArtTest(unittest.TestCase):
+    def test_exact_filename_case_is_preserved(self):
+        first = imageinfo(original())
+        second = first | {"title": "File:Lightcaller Full.jpg"}
+
+        def query(params):
+            if params["action"] == "cargoquery":
+                return {
+                    "cargoquery": [
+                        {"title": {"card_id": "BE_000", "art": "Lightcaller_full.jpg"}},
+                        {"title": {"card_id": "BE_001", "art": "Lightcaller_Full.jpg"}},
+                    ]
+                }
+            return {
+                "query": {
+                    "pages": [
+                        {"title": info["title"], "imageinfo": [info]}
+                        for info in (first, second)
+                    ]
+                }
+            }
+
+        mapping = wiki.lookup_originals(["BE_000", "BE_001"], query)
+        self.assertEqual(mapping["BE_000"]["title"], first["title"])
+        self.assertEqual(mapping["BE_001"]["title"], second["title"])
+
     def test_exact_card_lookup_rejects_conflicting_files_and_unrequested_card(self):
         source = imageinfo(original())
         calls = []

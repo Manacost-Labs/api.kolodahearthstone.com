@@ -8,6 +8,7 @@ import unittest
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from email.message import Message
+from http.client import IncompleteRead
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
@@ -178,6 +179,17 @@ class OriginalArtSyncTest(unittest.TestCase):
         self.assertEqual(
             self.row("constructed_cards", "BE_000")["local_wiki_full_art_url"], "/old"
         )
+
+    def test_interrupted_wiki_response_falls_back_to_a_valid_game_image(self):
+        self.add_constructed("BE_001", ["wild"])
+
+        def interrupted(_ids):
+            raise IncompleteRead(b"partial", 40)
+
+        result = self.run_sync("constructed", wiki_lookup=interrupted)
+
+        self.assertEqual(result["published"], 1)
+        self.assertEqual(self.requests, [ORIGIN + "BE_001.png"])
 
     def test_selects_standard_and_wild_once_preserves_quality_and_publishes_verified_bytes(
         self,

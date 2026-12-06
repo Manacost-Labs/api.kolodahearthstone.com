@@ -55,7 +55,9 @@ def query_wiki(params):
 
 
 def title_key(title):
-    return title.replace("_", " ").strip().casefold()
+    # MediaWiki filenames can differ by case after the first character.
+    # Use its explicit normalized aliases in preference to guessing a match.
+    return title.replace("_", " ").strip()
 
 
 def is_wiki_url(url, path_prefix):
@@ -123,14 +125,24 @@ def lookup_originals(card_ids, query=query_wiki):
             "titles": "|".join(sorted(set(unique.values()))),
         }
     )
-    pages = (
-        payload["query"].get("pages")
-        if isinstance(payload.get("query"), dict)
-        else None
-    )
+    result = payload.get("query")
+    pages = result.get("pages") if isinstance(result, dict) else None
     if not isinstance(pages, list):
         return {}
+    aliases = {}
+    conflicting = set()
+    normalized = result.get("normalized")
+    for pair in normalized if isinstance(normalized, list) else ():
+        if not isinstance(pair, dict):
+            continue
+        before, after = pair.get("from"), pair.get("to")
+        if isinstance(before, str) and isinstance(after, str):
+            old, new = title_key(before), title_key(after)
+            if old in aliases and aliases[old] != new:
+                conflicting.add(old)
+            aliases[old] = new
     info_by_title = {}
+    duplicate_titles = set()
     for page in pages:
         if not isinstance(page, dict):
             continue
@@ -144,11 +156,16 @@ def lookup_originals(card_ids, query=query_wiki):
         ):
             info = images[0] | {"title": title}
             if verified_info(info):
-                info_by_title[title_key(title)] = info
+                key = title_key(title)
+                if key in info_by_title and info_by_title[key] != info:
+                    duplicate_titles.add(key)
+                info_by_title[key] = info
     return {
-        card: info_by_title[key]
+        card: info_by_title[canonical]
         for card, title in unique.items()
-        if (key := title_key(title)) in info_by_title
+        if (key := title_key(title)) not in conflicting
+        and (canonical := aliases.get(key, key)) in info_by_title
+        and canonical not in duplicate_titles
     }
 
 
