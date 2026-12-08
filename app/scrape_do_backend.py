@@ -180,6 +180,8 @@ def _scrape_url_sync(
     token = scrape_do_token()
     if not token:
         raise RuntimeError("Scrape.do token is not configured")
+    # Scrape.do implicitly enables rendering for a screenshot.
+    render = render or screenshot
     params = {
         "token": token,
         "url": url,
@@ -353,7 +355,7 @@ def _recorded_scrape_url_sync(url: str, **kwargs) -> ScrapeDoScrape:
     """One Scrape.do HTTP call plus its provider-usage ledger row."""
     if not scrape_do_token():
         return _scrape_url_sync(url, **kwargs)
-    render = bool(kwargs.get("render", True))
+    render = bool(kwargs.get("render", True) or kwargs.get("screenshot", False))
     super_proxy = bool(kwargs.get("super_proxy", False))
     usage = {
         "url": url,
@@ -394,7 +396,7 @@ def _recorded_scrape_url_sync(url: str, **kwargs) -> ScrapeDoScrape:
         )
         raise
     except ScrapeDoBudgetExceeded:
-        raise  # no paid request was sent when the global reservation refused it
+        raise  # the shared ledger owns reservation and uncertain receipt accounting
     except Exception as exc:
         provider_usage.record_call(
             "scrape_do", outcome="failed", reason=type(exc).__name__, **usage
@@ -434,6 +436,11 @@ def scrape_url_sync(url: str, **kwargs) -> ScrapeDoScrape:
         receipt.update(credits=result.request_cost, basis=result.cost_basis, status=result.status_code)
         outcome = "response"
         return replace(result, acquisition_id=identity)
+    except ScrapeDoBudgetExceeded as error:
+        if not error.submitted:
+            receipt.update(credits=0, basis="not_sent")
+            outcome = "budget_refused"
+        raise
     finally:
         _lab_receipt.reset(token)
         finish_attempt(identity, credits=receipt.get("credits"),

@@ -127,7 +127,14 @@ def summary(store: Store, settings: Settings, now: datetime | None = None) -> di
     now = now or datetime.now(UTC)
     start, end = _month(now)
     with store.connect() as conn:
-        rows = [dict(r) for r in conn.execute("SELECT * FROM attempts WHERE started_at>=? AND started_at<?", (start, end))]
+        rows = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT * FROM attempts WHERE started_at>=? AND started_at<? "
+                "AND outcome IS NOT 'budget_refused'",
+                (start, end),
+            )
+        ]
         tracking = conn.execute("SELECT value FROM lab_meta WHERE key='tracking_started_at'").fetchone()
         opening, complete = _opening(conn, start)
         snapshots = conn.execute("SELECT COUNT(*) FROM snapshots WHERE fetched_at>=? AND fetched_at<?", (start,end)).fetchone()[0]

@@ -49,7 +49,9 @@ _REMAINING = "scrape.do-remaining-credits"
 
 
 class ScrapeDoBudgetExceeded(BudgetExceeded):
-    pass
+    def __init__(self, message: str, *, submitted: bool = False) -> None:
+        super().__init__(message)
+        self.submitted = submitted
 
 
 def _integer(value: object) -> int | None:
@@ -314,13 +316,22 @@ def open_budgeted(
     )
     bound = _cost_bound(target_url, render=render, super_proxy=super_proxy)
     attempt = _reserve(token, limit, bound, priority=priority)
+
+    def settle_response(headers: Mapping[str, str], status: int) -> None:
+        try:
+            _settle(attempt, headers, status)
+        except ScrapeDoBudgetExceeded as error:
+            # The request reached the provider even if the receipt journal
+            # could not be updated. Callers must not refund their own holds.
+            raise ScrapeDoBudgetExceeded(str(error), submitted=True) from None
+
     try:
         response = urllib.request.urlopen(request, timeout=timeout)
     except urllib.error.HTTPError as error:
-        _settle(attempt, error.headers or {}, error.code)
+        settle_response(error.headers or {}, error.code)
         raise
     try:
-        _settle(attempt, response.headers or {}, int(response.status))
+        settle_response(response.headers or {}, int(response.status))
     except BaseException:
         response.close()
         raise

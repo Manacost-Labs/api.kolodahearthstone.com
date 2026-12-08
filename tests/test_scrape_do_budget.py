@@ -8,8 +8,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from app.meta_intelligence.budget import BudgetExceeded
+from app.meta_intelligence.budget import BudgetExceeded, begin_attempt, summary
+from app.meta_intelligence.models import Settings
+from app.meta_intelligence.store import Store
 from app.scrape_do_backend import ScrapeDoTransientError, scrape_url_sync
+from app.scrape_do_budget import ScrapeDoBudgetExceeded
 
 
 class Response(io.BytesIO):
@@ -53,6 +56,48 @@ def test_does_not_send_paid_request_when_opening_usage_leaves_no_room(
     monkeypatch.setattr("urllib.request.urlopen", opener)
     with pytest.raises(BudgetExceeded):
         scrape_url_sync("https://www.hsguru.com/meta", render=True)
+
+
+def test_screenshot_auto_render_price_is_reserved_before_send(local_budget, monkeypatch):
+    def opener(request, timeout):
+        if urllib.parse.urlsplit(request.full_url).path == "/info":
+            return snapshot(98)
+        pytest.fail("screenshot is rendered by the provider and can cost 5 credits")
+
+    monkeypatch.setattr("urllib.request.urlopen", opener)
+    with pytest.raises(BudgetExceeded):
+        scrape_url_sync("https://www.hsguru.com/meta", render=False, screenshot=True)
+
+
+@pytest.mark.parametrize("submitted", [False, True])
+def test_meta_lab_only_counts_refusal_if_a_request_was_sent(
+    local_budget, monkeypatch, submitted
+):
+    store = Store()
+    settings = Settings(enabled=True)
+    monkeypatch.setattr(
+        "app.meta_intelligence.budget.begin_attempt",
+        lambda url: begin_attempt(url, store=store, settings=settings),
+    )
+
+    def opener(request, timeout):
+        if urllib.parse.urlsplit(request.full_url).path == "/info":
+            return snapshot(90 if submitted else 100)
+        if not submitted:
+            pytest.fail("pre-flight refusal sent a paid request")
+        return Response(b"fresh", {"Scrape.do-Request-Cost": "5"})
+
+    def settlement_unavailable(*_args):
+        raise ScrapeDoBudgetExceeded("credit ledger unavailable")
+
+    monkeypatch.setattr("urllib.request.urlopen", opener)
+    monkeypatch.setattr("app.scrape_do_budget._settle", settlement_unavailable)
+    with pytest.raises(BudgetExceeded):
+        scrape_url_sync("https://www.hsguru.com/meta", render=True)
+    state = summary(store, settings)
+    assert state["requests"] == int(submitted)
+    assert state["unknown_cost_requests"] == int(submitted)
+    assert state["reserved_or_unknown_credits"] == (settings.reserve if submitted else 0)
 
 
 def test_two_workers_cannot_spend_the_same_final_slot(local_budget, monkeypatch):
