@@ -125,6 +125,7 @@ class _HsReplayTransportState:
     proxy_probe_task: asyncio.Task[str] | None = None
     scrape_do_requests_reserved: int = 0
     scrape_do_credits_reserved: int = 0
+    scrape_do_credit_refusal: ScrapeDoBudgetExceeded | None = None
     query_processing_deadline: float | None = None
     query_processing_failed_keys: set[str] = field(default_factory=set)
     json_cache_transports: dict[str, str] = field(default_factory=dict)
@@ -1122,8 +1123,11 @@ async def _fetch_hsreplay_json_serialized(
     state = _current_transport_state()
     with state.lock:
         processing_failed = key in state.query_processing_failed_keys
+        credit_refusal = state.scrape_do_credit_refusal
     if processing_failed:
         # Waiters on the same key must not repeat the exhausted poll loop.
+        if credit_refusal is not None:
+            raise credit_refusal
         raise HsReplayQueryProcessingError(
             "HSReplay analytics query still processing in this refresh "
             "(upstream_processing)"
@@ -1176,6 +1180,9 @@ async def _fetch_hsreplay_json_serialized(
     )
     with state.lock:
         state.query_processing_failed_keys.add(key)
+        credit_refusal = state.scrape_do_credit_refusal
+    if credit_refusal is not None:
+        raise credit_refusal
     raise HsReplayQueryProcessingError(detail)
 
 
@@ -1192,7 +1199,7 @@ async def _fetch_hsreplay_json_channels(
         else _channel_urls(api_url, source_id=source_id)
     )
     first_proxy_error: ProxyPaymentRequiredError | None = None
-    credit_refusal: ScrapeDoBudgetExceeded | None = None
+    state = _current_transport_state()
     independent_channel_attempted = False
 
     for label, fetch_url in channels:
@@ -1201,6 +1208,8 @@ async def _fetch_hsreplay_json_channels(
             fetch_url,
             source_id,
         )
+        with state.lock:
+            credit_refusal = state.scrape_do_credit_refusal
         if credit_refusal is not None and (proxy_backed or label == "scrape_do"):
             continue
         circuit_error = _current_proxy_circuit_error()
@@ -1325,7 +1334,10 @@ async def _fetch_hsreplay_json_channels(
         except ScrapeDoBudgetExceeded as exc:
             # An independently configured free route remains useful after the
             # budget refuses Scrape.do, but another paid proxy may not replace it.
-            credit_refusal = exc
+            with state.lock:
+                # HTTP 202 can start a new channel pass in this same refresh.
+                if state.scrape_do_credit_refusal is None:
+                    state.scrape_do_credit_refusal = exc
             continue
         except _HsReplayProxyCircuitOpen as exc:
             first_proxy_error = first_proxy_error or exc.proxy_error
@@ -1369,6 +1381,8 @@ async def _fetch_hsreplay_json_channels(
             )
         await asyncio.sleep(api_json_retry_delay_seconds())
 
+    with state.lock:
+        credit_refusal = state.scrape_do_credit_refusal
     if credit_refusal is not None:
         raise credit_refusal
     detail = "Could not fetch HSReplay JSON: " + "; ".join(errors)

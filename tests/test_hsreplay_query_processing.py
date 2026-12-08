@@ -18,6 +18,7 @@ from app.hsreplay_client import (
     is_hsreplay_query_processing,
     reset_hsreplay_refresh_state,
 )
+from app.scrape_do_budget import ScrapeDoBudgetExceeded
 from app.sources import SOURCE_BY_ID, Source
 from app.stale_monitor import find_stale_sources
 from app.storage import dataset_path, save_dataset, save_status, write_json
@@ -100,6 +101,42 @@ def test_processing_202_is_polled_until_hsreplay_returns_data() -> None:
     sleep.assert_awaited_once_with(30.0)
     cache_set.assert_called_once()
     assert cache_set.call_args.args[1] == json.loads(READY)
+
+
+def test_free_processing_poll_cannot_reopen_paid_routing_after_refusal() -> None:
+    refusal = ScrapeDoBudgetExceeded("monthly limit reached")
+    calls = []
+
+    async def fetch(label, _url, **_kwargs):
+        calls.append(label)
+        if calls == ["scrape_do"]:
+            raise refusal
+        if calls == ["scrape_do", "flaresolverr"]:
+            return PROCESSING
+        if label == "curl_cffi":
+            return READY
+        raise TimeoutError("free retry unavailable")
+
+    with (
+        patch(
+            "app.hsreplay_client._channel_urls",
+            return_value=[(label, API_URL) for label in ("scrape_do", "flaresolverr", "curl_cffi")],
+        ),
+        patch(
+            "app.hsreplay_client._channel_uses_residential_proxy",
+            side_effect=lambda label, *_: label == "curl_cffi",
+        ),
+        patch("app.hsreplay_client._fetch_body_with_proxy_probe_gate", side_effect=fetch),
+        patch("app.hsreplay_client.get_cached_hsreplay_json", return_value=None),
+        patch("app.hsreplay_client.hsreplay_json_contract_for_source", return_value=None),
+        patch("app.hsreplay_client.set_cached_hsreplay_json"),
+        patch("app.hsreplay_client.asyncio.sleep", AsyncMock()),
+        pytest.raises(ScrapeDoBudgetExceeded) as error,
+    ):
+        asyncio.run(fetch_hsreplay_json(API_URL, source_id="hsreplay_cards_wild_platinum_patch"))
+
+    assert error.value is refusal
+    assert calls == ["scrape_do", "flaresolverr", "flaresolverr"]
 
 
 def test_processing_202_until_attempts_run_out_raises_upstream_processing() -> None:

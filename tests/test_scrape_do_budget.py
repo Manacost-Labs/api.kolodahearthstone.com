@@ -87,6 +87,50 @@ def test_monthly_cap_reserves_for_provider_price_override(local_budget, monkeypa
         scrape_url_sync("https://www.hsguru.com/meta", render=True)
 
 
+@pytest.mark.parametrize(
+    ("status", "reason", "cost", "basis", "blocked"),
+    [
+        (None, "timeout", 0, "reported", True),
+        (None, "IncompleteRead", 0, "reported", True),
+        (200, None, 1, "estimated", True),
+        (502, "http_502", 0, "reported", False),
+    ],
+)
+def test_opening_reserves_unpriced_legacy_calls_after_account_renewal(
+    local_budget, monkeypatch, status, reason, cost, basis, blocked
+):
+    import time
+    from datetime import UTC, datetime, timedelta
+
+    from app import provider_usage, scrape_do_budget
+
+    target = "https://www.hsguru.com/meta"
+    for known in (200, 200, 200, 100):
+        assert provider_usage.record_call(
+            "scrape_do", url=target, started=time.monotonic(), status=200, cost=known
+        ) is not None
+    assert provider_usage.record_call(
+        "scrape_do", url=target, started=time.monotonic(), status=status,
+        reason=reason, cost=cost, cost_basis=basis,
+    ) is not None
+    now = datetime.now(UTC) + timedelta(seconds=2)
+    monkeypatch.setattr(scrape_do_budget, "_utcnow", lambda: now)
+
+    def opener(request, timeout):
+        if urllib.parse.urlsplit(request.full_url).path == "/info":
+            return snapshot(0)  # Provider billing cycle renewed during the UTC month.
+        if blocked:
+            pytest.fail("unpriced pre-cutover request could exhaust the UTC budget")
+        return Response(b"fresh", {"Scrape.do-Request-Cost": "5"})
+
+    monkeypatch.setattr("urllib.request.urlopen", opener)
+    if blocked:
+        with pytest.raises(BudgetExceeded):
+            scrape_url_sync(target)
+    else:
+        assert scrape_url_sync(target).html == "fresh"
+
+
 @pytest.mark.parametrize("submitted", [False, True])
 def test_meta_lab_only_counts_refusal_if_a_request_was_sent(
     local_budget, monkeypatch, submitted

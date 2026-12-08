@@ -164,9 +164,8 @@ def _reserve(token: str, limit: int, bound: int, *, priority: bool) -> int:
             )
         if row is None:
             allowance, opening = _opening(token)
-            # If the provider renews on a different day, include prior local
-            # charges in this UTC month as well. The maximum is conservative
-            # without double-counting the opening snapshot on a normal cutover.
+            # The local history bounds this month's charges before any
+            # provider renewal, including old requests without priced receipts.
             prior, legacy_pending = _prior_usage(start, now)
             opening = max(opening, prior)
             db.execute(
@@ -209,9 +208,17 @@ def _prior_usage(start: datetime, now: datetime) -> tuple[int, int]:
     if path.exists():
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
             total += db.execute(
-                """SELECT COALESCE(SUM(cost),0) FROM calls
+                """SELECT COALESCE(SUM(
+                       CASE
+                           WHEN cost_basis IS NOT 'reported'
+                             OR (cost=0 AND (http_status IS NULL
+                                 OR http_status NOT IN (401,429,502,510)))
+                           THEN MAX(cost, ?)
+                           ELSE cost
+                       END
+                   ),0) FROM calls
                    WHERE provider='scrape_do' AND day>=? AND ts<?""",
-                (day, now.isoformat()),
+                (MAX_CREDITS_PER_ATTEMPT, day, now.isoformat()),
             ).fetchone()[0]
     # Before the shared budget, ParsesUnix kept a disjoint ledger. Include
     # actual charges and unresolved submissions, not just successful results.

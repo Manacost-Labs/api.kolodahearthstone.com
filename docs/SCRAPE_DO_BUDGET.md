@@ -8,8 +8,13 @@ A provider bill settles that reservation. A network timeout, unreadable
 receipt or process crash cannot release a potentially billed reservation.
 
 The first reservation each month reads the provider's account usage and
-compares that with this month's local provider calls and the legacy ParsesUnix ledger. Unresolved old submissions are added
-separately, including from earlier months. If the opening account
+compares it with a conservative bound from that month's local call history
+and legacy ParsesUnix charges. Timeout and unpriced legacy calls reserve
+the highest published price because the account cycle may already have reset.
+Unresolved ParsesUnix submissions are added separately, including from earlier
+months. A mid-month cutover requires complete local call history for the
+managed service. If earlier spend cannot be bounded, wait for a clean UTC
+month with no unguarded traffic. If the opening account
 usage is unavailable, the configured limiter declines paid calls. The
 provider may have a different renewal date. Its /info response does not
 expose that date, so the opening balance is deliberately conservative and
