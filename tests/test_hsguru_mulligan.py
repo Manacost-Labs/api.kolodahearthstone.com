@@ -771,6 +771,49 @@ def client(isolated):
     return TestClient(app)
 
 
+def test_economy_coin_slice_stays_fresh_between_hourly_refresh_slots(isolated, monkeypatch) -> None:
+    from app.main import app
+
+    monkeypatch.setenv("HS_SCRAPE_DO_ECONOMY", "1")
+    save_dataset(
+        "hsguru_meta_matrix",
+        _matrix({
+            ("standard", "all", "past_week", coin): [("Dragon Warrior", 15000)]
+            for coin in ("any_player", "on_coin")
+        }),
+    )
+    captured = NOW.replace(minute=30)
+    _refresh(now=captured)
+
+    first_slot = captured + timedelta(days=6, minutes=-5)
+    calls: list[str] = []
+    _refresh(now=first_slot, calls=calls)
+    assert all("player_has_coin=yes" not in url for url in calls)
+    params = {
+        "archetype": "Dragon Warrior",
+        "format": "standard",
+        "rank": "all",
+        "period": "past_week",
+        "coin": "on_coin",
+    }
+    http = TestClient(app)
+    monkeypatch.setattr(mulligan, "_now", lambda: captured + timedelta(days=6, minutes=1))
+    before = http.get("/v1/hsguru/mulligan", params=params)
+    assert before.status_code == 200 and before.headers["cache-control"] == "no-store"
+    assert before.json()["meta"]["fetched_at"] == captured.isoformat()
+    assert before.json()["meta"]["stale"] is False
+
+    next_slot = first_slot + timedelta(hours=1)
+    calls.clear()
+    _refresh(now=next_slot, calls=calls)
+    assert any("player_has_coin=yes" in url for url in calls)
+    monkeypatch.setattr(mulligan, "_now", lambda: next_slot)
+    after = http.get("/v1/hsguru/mulligan", params=params).json()
+    assert after["meta"]["fetched_at"] == next_slot.isoformat()
+    assert after["meta"]["stale"] is False
+    assert after["data"]["snapshot_id"] == before.json()["data"]["snapshot_id"]
+
+
 def test_mulligan_endpoint_contract(client) -> None:
     response = client.get(
         "/v1/hsguru/mulligan",

@@ -50,6 +50,7 @@ from . import hsguru_mulligan_store as store
 from .db import get_db_connection, init_db
 from .hsguru_archetype_analysis import CLASS_KEYS, _count, _header, _number
 from .resource_locks import ResourceLocked, ResourceLockSet
+from .scrape_do_budget import economy_enabled
 from .source_state import SourceState
 from .sources import Source
 from .storage import load_dataset, save_dataset, save_status
@@ -193,12 +194,7 @@ class Settings:
         values["transport"] = (
             transport.strip() if transport.strip() in TRANSPORTS else base.transport
         )
-        values["economy"] = os.getenv("HS_SCRAPE_DO_ECONOMY", "").strip().lower() in {
-            "1",
-            "true",
-            "yes",
-            "on",
-        }
+        values["economy"] = economy_enabled()
         return cls(**values)
 
 
@@ -1396,7 +1392,7 @@ def target_is_stale(target: Mapping[str, Any], now: datetime | None = None) -> b
     if checked is None or not target.get("active"):
         return True
     age_hours = ((now or _now()) - checked).total_seconds() / 3600
-    return age_hours > 2 * ttl_hours(target)
+    return age_hours > 2 * ttl_hours(target, economy=economy_enabled())
 
 
 def _find(conn: Any, selector: Selector) -> dict[str, Any] | None:
