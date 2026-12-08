@@ -211,7 +211,8 @@ def test_trending_dispatch_uses_api_adapter_without_changing_protected_tier() ->
     adapter.assert_awaited_once_with(SOURCE)
 
 
-def test_incomplete_free_trending_result_does_not_reopen_paid_browser(monkeypatch, tmp_path):
+@pytest.mark.parametrize("free_json_fails", [False, True])
+def test_trending_refusal_keeps_only_free_browser(monkeypatch, tmp_path, free_json_fails):
     monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HS_SCRAPE_DO_TOKEN", "test-token")
     monkeypatch.setenv("HS_SCRAPE_DO_MONTHLY_CREDIT_LIMIT", "1000")
@@ -237,6 +238,8 @@ def test_incomplete_free_trending_result_does_not_reopen_paid_browser(monkeypatc
     async def direct_after_refusal(url, *, source_id):
         with pytest.raises(ScrapeDoBudgetExceeded):
             check_shared_credit_refusal()
+        if free_json_fails:
+            raise RuntimeError("free JSON unavailable")
         return json.dumps(_payload(MIN_EXPECTED_TRENDING_CLASSES - 1))
 
     direct = AsyncMock(side_effect=direct_after_refusal)
@@ -268,7 +271,8 @@ def test_incomplete_free_trending_result_does_not_reopen_paid_browser(monkeypatc
     assert result["error"] == "ScrapeDoBudgetExceeded"
 
 
-def test_trending_api_failure_falls_through_to_existing_browser_route() -> None:
+@pytest.mark.parametrize("budget_refused", [False, True])
+def test_trending_api_failure_falls_through_to_existing_browser_route(budget_refused) -> None:
     parsed = {
         "source_id": SOURCE.id,
         "site": SOURCE.site,
@@ -297,7 +301,8 @@ def test_trending_api_failure_falls_through_to_existing_browser_route() -> None:
         backend="flaresolverr",
         snapshot=None,
     )
-    api_fetch = AsyncMock(side_effect=RuntimeError("temporary API outage"))
+    failure = ScrapeDoBudgetExceeded("monthly limit") if budget_refused else RuntimeError("temporary API outage")
+    api_fetch = AsyncMock(side_effect=failure)
     browser_fetch = AsyncMock(return_value=browser_result)
     logged_actions: list[str] = []
 
@@ -340,6 +345,7 @@ def test_trending_api_failure_falls_through_to_existing_browser_route() -> None:
     assert status["backend"] == "flaresolverr"
     api_fetch.assert_awaited_once_with(SOURCE)
     browser_fetch.assert_awaited_once()
+    assert browser_fetch.await_args.kwargs.get("proxyless_only", False) is budget_refused
     assert any(
         action == "api.fallback.browser"
         for action in logged_actions

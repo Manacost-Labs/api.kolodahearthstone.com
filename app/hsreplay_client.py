@@ -44,6 +44,7 @@ from .refresh_log import log_action
 from . import provider_usage
 from .scrape_do_backend import ScrapeDoContentError, ScrapeDoRequestError, scrape_url
 from .scrape_do_budget import ScrapeDoBudgetExceeded
+from .scrapers.curl_impersonate import guarded_curl_get
 from .scrapers.http_resilience import (
     DEFAULT_BACKOFF_SECONDS,
     build_fetch_headers,
@@ -609,18 +610,22 @@ def _fetch_text_via_curl_cffi_sync(url: str, source_id: str | None) -> str:
         circuit_error = _current_proxy_circuit_error()
         if proxies and circuit_error is not None:
             raise circuit_error
-        if proxies:
-            _raise_if_credit_refused(_current_transport_state())
         try:
-            response = curl_requests.get(
-                url,
+            options = dict(
                 impersonate="chrome131",
                 proxies=proxies,
                 timeout=request_timeout_seconds(),
-                allow_redirects=True,
                 headers=headers,
                 cookies=cookies or None,
             )
+            if proxies:
+                response = guarded_curl_get(
+                    curl_requests.get, url,
+                    before_send=check_shared_credit_refusal, **options,
+                )
+            else:
+                options["proxies"] = {"all": ""}
+                response = curl_requests.get(url, allow_redirects=True, **options)
             if response.status_code == 407 and proxies:
                 error = ProxyPaymentRequiredError(
                     "Residential proxy rejected the CONNECT request (HTTP 407)",
@@ -648,6 +653,8 @@ def _fetch_text_via_curl_cffi_sync(url: str, source_id: str | None) -> str:
                     response_headers if isinstance(response_headers, Mapping) else None,
                 )
             return response.text
+        except ScrapeDoBudgetExceeded:
+            raise
         except ProxyPaymentRequiredError as exc:
             if proxies:
                 record_hsreplay_proxy_failure(exc)

@@ -226,9 +226,10 @@ async def fetch_html(
     *,
     preferred_backend: str | None = None,
     parse_preview: Callable[[str], dict] | None = None,
+    proxyless_only: bool = False,
 ) -> FetchResult:
     configured_backends = _site_backend_order(source)
-    if not (
+    if not proxyless_only and not (
         "flaresolverr" in configured_backends
         and source_can_use_flaresolverr_without_proxy(source)
     ):
@@ -268,6 +269,8 @@ async def fetch_html(
                 proxy_error = latest_proxy_error
             route_uses_proxy = browser_backend_uses_residential_proxy(source, name)
             if route_uses_proxy:
+                if proxyless_only:
+                    continue
                 try:
                     check_paid_provider_send(source.fetch_url)
                 except ScrapeDoBudgetExceeded as exc:

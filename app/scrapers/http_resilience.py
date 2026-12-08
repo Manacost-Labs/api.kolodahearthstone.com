@@ -131,6 +131,18 @@ def log_http_error(
     logger.error(msg)
 
 
+def _guarded_request_hooks(
+    hooks: dict[str, list[Any]] | None, before_send: Callable[[], None]
+) -> dict[str, list[Any]]:
+    async def guard(_request: httpx.Request) -> None:
+        before_send()
+
+    events = dict(hooks or {})
+    # HTTPX runs request hooks again for redirects and authentication flows.
+    events["request"] = [*events.get("request", ()), guard]
+    return events
+
+
 async def resolve_proxy_egress_ip(
     proxy_url: str | None,
     *,
@@ -139,11 +151,15 @@ async def resolve_proxy_egress_ip(
 ) -> str | None:
     if not proxy_url:
         return None
+    options = {}
+    if before_proxy_send is not None:
+        options["event_hooks"] = _guarded_request_hooks(None, before_proxy_send)
     try:
         async with httpx.AsyncClient(
             proxy=proxy_url,
             timeout=8.0,
             limits=httpx.Limits(max_keepalive_connections=0),
+            **options,
         ) as client:
             if before_proxy_send is not None:
                 before_proxy_send()
@@ -192,8 +208,16 @@ async def resilient_http_get(
     for attempt in range(1, max_attempts + 1):
         current_proxy_url = client_kwargs.get("proxy") or proxy_url
         proxy_used = bool(current_proxy_url)
+        options = client_kwargs
+        if proxy_used and before_proxy_send is not None:
+            options = {
+                **client_kwargs,
+                "event_hooks": _guarded_request_hooks(
+                    client_kwargs.get("event_hooks"), before_proxy_send
+                ),
+            }
         try:
-            async with httpx.AsyncClient(headers=req_headers, **client_kwargs) as client:
+            async with httpx.AsyncClient(headers=req_headers, **options) as client:
                 if proxy_used and before_proxy_send is not None:
                     before_proxy_send()
                 response = await client.get(url)

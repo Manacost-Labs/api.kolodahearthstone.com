@@ -105,6 +105,7 @@ from .refresh_log import (
 )
 from .resource_locks import ResourceLocked, ResourceLockSet
 from .scrape_do_budget import ScrapeDoBudgetExceeded, check_paid_provider_send
+from .source_contracts import allows_browser_fallback
 from .scrapers.browser_pool import PatchrightPool
 from .scrapers.flaresolverr import (
     fetch_via_flaresolverr,
@@ -1569,8 +1570,9 @@ async def _fetch_generic_html(
     source: Source,
     *,
     preferred_backend: str,
+    free_browser_only: bool = False,
 ) -> _GenericHtmlFetch:
-    mode = _configured_parsesunix_mode(source.id)
+    mode = "legacy" if free_browser_only else _configured_parsesunix_mode(source.id)
     shadow_task: asyncio.Task[TransportEvidence] | None = None
     if mode == "shadow":
         shadow_task = asyncio.create_task(
@@ -1616,7 +1618,7 @@ async def _fetch_generic_html(
                 parsesunix_observation=observation,
             )
 
-        if fetch_direct_enabled() and client is not None:
+        if not free_browser_only and fetch_direct_enabled() and client is not None:
             log_action(
                 "http.request.begin",
                 source_id=source.id,
@@ -1644,6 +1646,7 @@ async def _fetch_generic_html(
                 source,
                 preferred_backend=preferred_backend,
                 parse_preview=parse_preview,
+                **({"proxyless_only": True} if free_browser_only else {}),
             )
             body = result.html
             http_status = result.http_status
@@ -2944,6 +2947,7 @@ async def _fetch_source_with_active_lifecycle(
                 )
             return _finish(firecrawl_status)
 
+    credit_refusal: ScrapeDoBudgetExceeded | None = None
     if (
         tier_for(source.id) in API_FIRST_TIERS
         or source.id in API_FIRST_SOURCE_IDS
@@ -3351,7 +3355,20 @@ async def _fetch_source_with_active_lifecycle(
                 level="warn",
             )
         except ScrapeDoBudgetExceeded as exc:
-            return _finish(_record_scrape_do_budget_refusal(source, fetched_at, exc))
+            if (
+                source.site != "hsreplay"
+                or not allows_browser_fallback(source.id, default=False)
+                or blocks_browser_fallback(source.id)
+            ):
+                return _finish(_record_scrape_do_budget_refusal(source, fetched_at, exc))
+            credit_refusal = exc
+            log_action(
+                "api.fallback.browser",
+                source_id=source.id,
+                detail="Budget refused; trying only proxyless browsers",
+                tier=source_tier,
+                level="warn",
+            )
         except Exception as exc:
             import logging
 
@@ -3496,6 +3513,7 @@ async def _fetch_source_with_active_lifecycle(
             client,
             source,
             preferred_backend=preferred_backend,
+            **({"free_browser_only": True} if credit_refusal is not None else {}),
         )
         body = fetched.body
         http_status = fetched.http_status
@@ -3507,6 +3525,8 @@ async def _fetch_source_with_active_lifecycle(
     except ScrapeDoBudgetExceeded as exc:
         return _finish(_record_scrape_do_budget_refusal(source, fetched_at, exc))
     except Exception as exc:
+        if credit_refusal is not None:
+            return _finish(_record_scrape_do_budget_refusal(source, fetched_at, credit_refusal))
         if isinstance(exc, ParsesUnixTransportRejected):
             parsesunix_mode = "parsesunix"
             parsesunix_observation = exc.evidence.telemetry()
@@ -3597,6 +3617,8 @@ async def _fetch_source_with_active_lifecycle(
 
     content_length = len(body.encode("utf-8", errors="replace"))
     if is_cloudflare_challenge(body):
+        if credit_refusal is not None:
+            return _finish(_record_scrape_do_budget_refusal(source, fetched_at, credit_refusal))
         log_action(
             "protection.cloudflare",
             source_id=source.id,
@@ -3640,6 +3662,8 @@ async def _fetch_source_with_active_lifecycle(
         return _finish(status)
 
     if http_status >= 400:
+        if credit_refusal is not None:
+            return _finish(_record_scrape_do_budget_refusal(source, fetched_at, credit_refusal))
         log_action(
             "http.status.error",
             source_id=source.id,
@@ -3705,6 +3729,8 @@ async def _fetch_source_with_active_lifecycle(
             ok = False
             reason = ai_reason or "AI semantic review quarantined candidate"
     if not ok:
+        if credit_refusal is not None:
+            return _finish(_record_scrape_do_budget_refusal(source, fetched_at, credit_refusal))
         log_action(
             "quality.validate.fail",
             source_id=source.id,
