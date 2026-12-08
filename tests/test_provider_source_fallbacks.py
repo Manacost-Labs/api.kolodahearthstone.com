@@ -96,6 +96,46 @@ def test_metastats_budget_denial_stops_residential_without_economy() -> None:
     residential.assert_not_awaited()
 
 
+@pytest.mark.parametrize("cloud_primary", [False, True])
+def test_source_budget_denial_cannot_reenter_generic_paid_backends(
+    tmp_path, monkeypatch, cloud_primary
+) -> None:
+    source = HEARTHARENA_SOURCE
+    monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("app.fetcher._configured_parsesunix_mode", lambda _: "legacy")
+    denied = ScrapeDoBudgetExceeded("monthly limit")
+    with (
+        patch(
+            "app.fetcher.firecrawl_primary_source_ids",
+            return_value={source.id} if cloud_primary else set(),
+        ),
+        patch("app.fetcher.firecrawl_fallback_source_ids", return_value=set()),
+        patch("app.fetcher.blocks_browser_fallback", return_value=False),
+        patch("app.fetcher.send_telegram_alert", new=AsyncMock()),
+        patch("app.fetcher._maybe_stale_data_alert", new=AsyncMock()),
+        patch(
+            "app.fetcher._fetch_generic_html",
+            new=AsyncMock(side_effect=AssertionError("unexpected paid browser route")),
+        ) as browser,
+        patch(
+            "app.firecrawl_backend.scrape_source",
+            new=AsyncMock(side_effect=denied),
+        ) as cloud,
+        patch(
+            "app.fetcher._fetch_hsreplay_api_source",
+            new=AsyncMock(side_effect=denied),
+        ) as specialized,
+    ):
+        status = asyncio.run(fetch_source(None, source))
+
+    browser.assert_not_awaited()
+    assert cloud.await_count == int(cloud_primary)
+    assert specialized.await_count == int(not cloud_primary)
+    assert status["state"] == "fetch_error"
+    assert status["error"] == "ScrapeDoBudgetExceeded"
+    assert status["backend"] == "scrape_do"
+
+
 def _heartharena_html() -> str:
     sections: list[str] = []
     for class_index, class_id in enumerate(

@@ -104,6 +104,7 @@ from .refresh_log import (
     set_refresh_context,
 )
 from .resource_locks import ResourceLocked, ResourceLockSet
+from .scrape_do_budget import ScrapeDoBudgetExceeded
 from .scrapers.browser_pool import PatchrightPool
 from .scrapers.flaresolverr import (
     fetch_via_flaresolverr,
@@ -2396,6 +2397,30 @@ def _enrich_firecrawl_bg_heroes_from_cache(source: Source, parsed: dict[str, Any
     return parsed
 
 
+def _record_scrape_do_budget_refusal(
+    source: Source, fetched_at: str, exc: ScrapeDoBudgetExceeded
+) -> dict[str, Any]:
+    # A refused paid attempt must not be re-routed through a second paid backend.
+    status = _status_payload(
+        source,
+        SourceState.FETCH_ERROR,
+        fetched_at=fetched_at,
+        error=type(exc).__name__,
+        detail=str(exc),
+        backend="scrape_do",
+        used_residential_proxy=False,
+    )
+    log_action(
+        "scrape_do.budget.refused",
+        source_id=source.id,
+        backend="scrape_do",
+        state=SourceState.FETCH_ERROR,
+        level="warn",
+        detail=str(exc),
+    )
+    return _save_failure_status(source, status)
+
+
 async def _try_firecrawl_html(
     source: Source,
     *,
@@ -2670,6 +2695,8 @@ async def _try_firecrawl_html(
             },
         )
         return status
+    except ScrapeDoBudgetExceeded as exc:
+        return _record_scrape_do_budget_refusal(source, fetched_at, exc)
     except Exception as exc:
         log_action(
             "firecrawl.fetch.fail",
@@ -3321,6 +3348,8 @@ async def _fetch_source_with_active_lifecycle(
                 tier=source_tier,
                 level="warn",
             )
+        except ScrapeDoBudgetExceeded as exc:
+            return _finish(_record_scrape_do_budget_refusal(source, fetched_at, exc))
         except Exception as exc:
             import logging
 
