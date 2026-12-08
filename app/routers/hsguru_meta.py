@@ -285,9 +285,13 @@ def hsguru_current_archetypes(
         if acquisition_times
         else dataset.get("fetched_at") or structured.get("fetched_at")
     )
-    max_age_hours = matrix_slice_cadence_hours(
-        catalog_period, current_period=current_period, patch_period=current_patch_period or "",
-    ) if structured.get("scheduled_economy") else 36
+    max_age_hours = 36
+    if structured.get("scheduled_economy"):
+        max_age_hours = matrix_slice_cadence_hours(
+            catalog_period,
+            current_period=current_period,
+            patch_period=current_patch_period or "",
+        ) + MATRIX_STALE_GRACE_HOURS
     response_meta = ApiMeta(
         source_id=SOURCE_ID,
         fetched_at=fetched_at,
