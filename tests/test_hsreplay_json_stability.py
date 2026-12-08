@@ -539,6 +539,68 @@ def test_curl_connect_failure_has_no_retry_and_opens_circuit(status: int) -> Non
     assert hsreplay_proxy_circuit_is_open()
 
 
+def test_curl_retry_does_not_send_after_shared_budget_refusal() -> None:
+    from app.hsreplay_client import _current_transport_state
+
+    refusal = ScrapeDoBudgetExceeded("monthly limit reached")
+    state = _current_transport_state()
+    sends = []
+
+    def get(url, **_kwargs):
+        sends.append(url)
+        with state.lock:
+            state.scrape_do_credit_refusal = refusal
+        return SimpleNamespace(status_code=403, text="Access denied")
+
+    curl_module = ModuleType("curl_cffi")
+    curl_module.requests = SimpleNamespace(get=get)  # type: ignore[attr-defined]
+    with (
+        patch.dict(sys.modules, {"curl_cffi": curl_module}),
+        patch("app.hsreplay_client.hsreplay_cookies_for_fetch", return_value=[]),
+        patch("app.hsreplay_client.assert_proxy_configured"),
+        patch("app.hsreplay_client.http_retry_attempts", return_value=2),
+        patch("app.hsreplay_client.proxy_url_for_source", return_value="http://proxy.invalid:1234"),
+        patch("app.hsreplay_client.burn_proxy_session"),
+        patch("app.hsreplay_client.time.sleep"),
+        pytest.raises(ScrapeDoBudgetExceeded) as error,
+    ):
+        _fetch_text_via_curl_cffi_sync("https://hsreplay.net/api/test", "hsreplay_cards")
+
+    assert error.value is refusal
+    assert sends == ["https://hsreplay.net/api/test"]
+
+
+def test_proxy_diagnostics_do_not_send_after_shared_budget_refusal() -> None:
+    from app.hsreplay_client import _current_transport_state, download_text
+
+    refusal = ScrapeDoBudgetExceeded("monthly limit reached")
+    url = "https://hsreplay.net/api/test"
+    proxy = "http://proxy.invalid:1234"
+    sends = []
+
+    async def get(request_url):
+        sends.append(request_url)
+        state = _current_transport_state()
+        with state.lock:
+            state.scrape_do_credit_refusal = refusal
+        return httpx.Response(403, text="Access denied", request=httpx.Request("GET", request_url))
+
+    client = AsyncMock()
+    client.__aenter__.return_value = client
+    client.get.side_effect = get
+    with (
+        patch("app.hsreplay_client.httpx_client_kwargs", return_value={"proxy": proxy}),
+        patch("app.hsreplay_client.proxy_url_for_source", return_value=proxy),
+        patch("app.hsreplay_client.burn_proxy_session"),
+        patch("app.scrapers.http_resilience.httpx.AsyncClient", return_value=client),
+        pytest.raises(ScrapeDoBudgetExceeded) as error,
+    ):
+        asyncio.run(download_text(url, source_id="hsreplay_cards"))
+
+    assert error.value is refusal
+    assert sends == [url]
+
+
 def test_reset_closes_proxy_circuit() -> None:
     from app.hsreplay_client import record_hsreplay_proxy_failure
 

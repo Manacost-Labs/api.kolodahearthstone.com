@@ -470,6 +470,7 @@ async def download_text(url: str, source_id: str | None = None) -> str:
             proxy_check_url=proxy_check_url(),
             on_session_burn=_burn,
             validate_body=lambda code, body: not is_session_blocked(code, body),
+            before_proxy_send=lambda: _raise_if_credit_refused(_current_transport_state()),
         )
         log_action(
             "http.request.ok",
@@ -594,6 +595,8 @@ def _fetch_text_via_curl_cffi_sync(url: str, source_id: str | None) -> str:
         circuit_error = _current_proxy_circuit_error()
         if proxies and circuit_error is not None:
             raise circuit_error
+        if proxies:
+            _raise_if_credit_refused(_current_transport_state())
         try:
             response = curl_requests.get(
                 url,
@@ -696,6 +699,8 @@ async def fetch_text_via_flaresolverr(url: str, *, source_id: str | None = None)
         extra={"via": "flaresolverr"},
     )
     async with httpx.AsyncClient(timeout=timeout) as client:
+        if proxy:
+            _raise_if_credit_refused(_current_transport_state())
         response = await client.post(flaresolverr_url(), json=payload)
         response.raise_for_status()
         body = response.json()
