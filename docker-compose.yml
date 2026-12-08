@@ -33,6 +33,9 @@ services:
     environment:
       HS_API_BIND_HOST: "0.0.0.0"
       HS_API_PORT: "8000"
+      # Shared by API and scheduled Compose workers through the data volume.
+      HS_SCRAPE_DO_MONTHLY_CREDIT_LIMIT: ${HS_SCRAPE_DO_MONTHLY_CREDIT_LIMIT:-215000}
+      HS_SCRAPE_DO_PRIORITY_CREDIT_RESERVE: ${HS_SCRAPE_DO_PRIORITY_CREDIT_RESERVE:-20000}
       HS_FLARESOLVERR_URL: "http://flaresolverr:8191/v1"
       HS_CLOAKBROWSER_DISPLAY: ":99"
       # Persisted parser-control policy is authoritative. The legacy dated

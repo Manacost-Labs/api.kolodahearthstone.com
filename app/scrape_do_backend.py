@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 from . import provider_usage
 from .config import scrape_do_timeout_seconds, scrape_do_token
+from .scrape_do_budget import ScrapeDoBudgetExceeded, open_budgeted
 
 _lab_receipt: ContextVar[dict | None] = ContextVar("scrape_do_lab_receipt", default=None)
 
@@ -229,9 +230,13 @@ def _scrape_url_sync(
             (_clamp_timeout_ms(timeout_ms) / 1000) + 15,
         )
     try:
-        with urllib.request.urlopen(
+        with open_budgeted(
             request,
             timeout=request_timeout,
+            token=token,
+            target_url=url,
+            render=render,
+            super_proxy=super_proxy,
         ) as response:
             _capture_lab_receipt(response.headers, int(response.status))
             raw = response.read()
@@ -388,6 +393,8 @@ def _recorded_scrape_url_sync(url: str, **kwargs) -> ScrapeDoScrape:
             **usage,
         )
         raise
+    except ScrapeDoBudgetExceeded:
+        raise  # no paid request was sent when the global reservation refused it
     except Exception as exc:
         provider_usage.record_call(
             "scrape_do", outcome="failed", reason=type(exc).__name__, **usage
