@@ -43,6 +43,7 @@ from .refresh_context import (
 from .refresh_log import log_action
 from . import provider_usage
 from .scrape_do_backend import ScrapeDoContentError, ScrapeDoRequestError, scrape_url
+from .scrape_do_budget import ScrapeDoBudgetExceeded
 from .scrapers.http_resilience import (
     DEFAULT_BACKOFF_SECONDS,
     build_fetch_headers,
@@ -1191,6 +1192,7 @@ async def _fetch_hsreplay_json_channels(
         else _channel_urls(api_url, source_id=source_id)
     )
     first_proxy_error: ProxyPaymentRequiredError | None = None
+    credit_refusal: ScrapeDoBudgetExceeded | None = None
     independent_channel_attempted = False
 
     for label, fetch_url in channels:
@@ -1199,6 +1201,8 @@ async def _fetch_hsreplay_json_channels(
             fetch_url,
             source_id,
         )
+        if credit_refusal is not None and (proxy_backed or label == "scrape_do"):
+            continue
         circuit_error = _current_proxy_circuit_error()
         if proxy_backed and circuit_error is not None:
             first_proxy_error = first_proxy_error or circuit_error
@@ -1318,6 +1322,11 @@ async def _fetch_hsreplay_json_channels(
             )
         except _HsReplayQueryStillProcessing:
             raise
+        except ScrapeDoBudgetExceeded as exc:
+            # An independently configured free route remains useful after the
+            # budget refuses Scrape.do, but another paid proxy may not replace it.
+            credit_refusal = exc
+            continue
         except _HsReplayProxyCircuitOpen as exc:
             first_proxy_error = first_proxy_error or exc.proxy_error
             errors.append(f"{label}: skipped after proxy CONNECT failure")
@@ -1360,6 +1369,8 @@ async def _fetch_hsreplay_json_channels(
             )
         await asyncio.sleep(api_json_retry_delay_seconds())
 
+    if credit_refusal is not None:
+        raise credit_refusal
     detail = "Could not fetch HSReplay JSON: " + "; ".join(errors)
     log_action("api.route.fail", source_id=source_id, detail=detail, level="error")
     if first_proxy_error is not None and not independent_channel_attempted:

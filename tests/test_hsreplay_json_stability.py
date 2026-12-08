@@ -32,6 +32,7 @@ from app.scrape_do_backend import (
     ScrapeDoRequestError,
     ScrapeDoScrape,
 )
+from app.scrape_do_budget import ScrapeDoBudgetExceeded
 from app.scrapers.rotator import (
     reset_backend_circuits,
     residential_proxy_circuit_error,
@@ -318,6 +319,47 @@ def test_cost_first_order_uses_scrape_do_before_residential_curl() -> None:
 
     assert result == {"series": {"data": [1]}}
     assert calls == ["flaresolverr", "scrape_do"]
+
+
+@pytest.mark.parametrize("with_free_channel", [False, True])
+def test_scrape_do_budget_denial_skips_paid_hsreplay_json_fallback(
+    with_free_channel: bool,
+) -> None:
+    url = "https://hsreplay.net/api/test"
+    channels = [("scrape_do", url), ("curl_cffi", url)]
+    if with_free_channel:
+        channels.append(("direct_unproxied", url))
+    calls = []
+
+    async def fetch(label: str, *_args, **_kwargs) -> str:
+        calls.append(label)
+        if label == "scrape_do":
+            raise ScrapeDoBudgetExceeded("monthly limit")
+        return '{"series": {"data": [1]}}'
+
+    with (
+        patch("app.hsreplay_client._channel_urls", return_value=channels),
+        patch(
+            "app.hsreplay_client._channel_uses_residential_proxy",
+            side_effect=lambda label, *_: label == "curl_cffi",
+        ),
+        patch("app.hsreplay_client._fetch_body_for_channel", side_effect=fetch),
+        patch("app.hsreplay_client.api_json_retry_delay_seconds", return_value=0),
+        patch("app.hsreplay_client.get_cached_hsreplay_json", return_value=None),
+        patch("app.hsreplay_client.set_cached_hsreplay_json"),
+    ):
+        if with_free_channel:
+            assert asyncio.run(
+                fetch_hsreplay_json(url, source_id="hsreplay_cards_legend_patch")
+            ) == {"series": {"data": [1]}}
+        else:
+            with pytest.raises(ScrapeDoBudgetExceeded):
+                asyncio.run(
+                    fetch_hsreplay_json(url, source_id="hsreplay_cards_legend_patch")
+                )
+
+    expected = ["scrape_do", "direct_unproxied"] if with_free_channel else ["scrape_do"]
+    assert calls == expected
 
 
 def test_cost_first_order_keeps_residential_curl_as_last_fallback() -> None:
