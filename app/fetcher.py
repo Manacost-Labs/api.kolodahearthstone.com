@@ -104,6 +104,8 @@ from .refresh_log import (
     set_refresh_context,
 )
 from .resource_locks import ResourceLocked, ResourceLockSet
+from .scrape_do_budget import ScrapeDoBudgetExceeded, check_paid_provider_send
+from .source_contracts import allows_browser_fallback
 from .scrapers.browser_pool import PatchrightPool
 from .scrapers.flaresolverr import (
     fetch_via_flaresolverr,
@@ -1366,6 +1368,7 @@ async def _fetch_direct(_client: httpx.AsyncClient, source: Source) -> tuple[str
         return {
             "timeout": request_timeout_seconds(),
             "follow_redirects": True,
+            "trust_env": source.site != "hsreplay",
         }
 
     kwargs = _client_kwargs()
@@ -1390,6 +1393,7 @@ async def _fetch_direct(_client: httpx.AsyncClient, source: Source) -> tuple[str
         proxy_check_url=proxy_check_url(),
         on_session_burn=_burn,
         validate_body=lambda code, body: not is_session_blocked(code, body),
+        before_proxy_send=lambda: check_paid_provider_send(url),
     )
 
 
@@ -1566,8 +1570,9 @@ async def _fetch_generic_html(
     source: Source,
     *,
     preferred_backend: str,
+    free_browser_only: bool = False,
 ) -> _GenericHtmlFetch:
-    mode = _configured_parsesunix_mode(source.id)
+    mode = "legacy" if free_browser_only else _configured_parsesunix_mode(source.id)
     shadow_task: asyncio.Task[TransportEvidence] | None = None
     if mode == "shadow":
         shadow_task = asyncio.create_task(
@@ -1613,7 +1618,7 @@ async def _fetch_generic_html(
                 parsesunix_observation=observation,
             )
 
-        if fetch_direct_enabled() and client is not None:
+        if not free_browser_only and fetch_direct_enabled() and client is not None:
             log_action(
                 "http.request.begin",
                 source_id=source.id,
@@ -1641,6 +1646,7 @@ async def _fetch_generic_html(
                 source,
                 preferred_backend=preferred_backend,
                 parse_preview=parse_preview,
+                **({"proxyless_only": True} if free_browser_only else {}),
             )
             body = result.html
             http_status = result.http_status
@@ -2396,6 +2402,30 @@ def _enrich_firecrawl_bg_heroes_from_cache(source: Source, parsed: dict[str, Any
     return parsed
 
 
+def _record_scrape_do_budget_refusal(
+    source: Source, fetched_at: str, exc: ScrapeDoBudgetExceeded
+) -> dict[str, Any]:
+    # A refused paid attempt must not be re-routed through a second paid backend.
+    status = _status_payload(
+        source,
+        SourceState.FETCH_ERROR,
+        fetched_at=fetched_at,
+        error=type(exc).__name__,
+        detail=str(exc),
+        backend="scrape_do",
+        used_residential_proxy=False,
+    )
+    log_action(
+        "scrape_do.budget.refused",
+        source_id=source.id,
+        backend="scrape_do",
+        state=SourceState.FETCH_ERROR,
+        level="warn",
+        detail=str(exc),
+    )
+    return _save_failure_status(source, status)
+
+
 async def _try_firecrawl_html(
     source: Source,
     *,
@@ -2670,6 +2700,8 @@ async def _try_firecrawl_html(
             },
         )
         return status
+    except ScrapeDoBudgetExceeded as exc:
+        return _record_scrape_do_budget_refusal(source, fetched_at, exc)
     except Exception as exc:
         log_action(
             "firecrawl.fetch.fail",
@@ -2915,6 +2947,7 @@ async def _fetch_source_with_active_lifecycle(
                 )
             return _finish(firecrawl_status)
 
+    credit_refusal: ScrapeDoBudgetExceeded | None = None
     if (
         tier_for(source.id) in API_FIRST_TIERS
         or source.id in API_FIRST_SOURCE_IDS
@@ -3321,6 +3354,21 @@ async def _fetch_source_with_active_lifecycle(
                 tier=source_tier,
                 level="warn",
             )
+        except ScrapeDoBudgetExceeded as exc:
+            if (
+                source.site != "hsreplay"
+                or not allows_browser_fallback(source.id, default=False)
+                or blocks_browser_fallback(source.id)
+            ):
+                return _finish(_record_scrape_do_budget_refusal(source, fetched_at, exc))
+            credit_refusal = exc
+            log_action(
+                "api.fallback.browser",
+                source_id=source.id,
+                detail="Budget refused; trying only proxyless browsers",
+                tier=source_tier,
+                level="warn",
+            )
         except Exception as exc:
             import logging
 
@@ -3465,6 +3513,7 @@ async def _fetch_source_with_active_lifecycle(
             client,
             source,
             preferred_backend=preferred_backend,
+            **({"free_browser_only": True} if credit_refusal is not None else {}),
         )
         body = fetched.body
         http_status = fetched.http_status
@@ -3473,7 +3522,11 @@ async def _fetch_source_with_active_lifecycle(
         page_snapshot = fetched.page_snapshot
         parsesunix_mode = fetched.parsesunix_mode
         parsesunix_observation = fetched.parsesunix_observation
+    except ScrapeDoBudgetExceeded as exc:
+        return _finish(_record_scrape_do_budget_refusal(source, fetched_at, exc))
     except Exception as exc:
+        if credit_refusal is not None:
+            return _finish(_record_scrape_do_budget_refusal(source, fetched_at, credit_refusal))
         if isinstance(exc, ParsesUnixTransportRejected):
             parsesunix_mode = "parsesunix"
             parsesunix_observation = exc.evidence.telemetry()
@@ -3564,6 +3617,8 @@ async def _fetch_source_with_active_lifecycle(
 
     content_length = len(body.encode("utf-8", errors="replace"))
     if is_cloudflare_challenge(body):
+        if credit_refusal is not None:
+            return _finish(_record_scrape_do_budget_refusal(source, fetched_at, credit_refusal))
         log_action(
             "protection.cloudflare",
             source_id=source.id,
@@ -3607,6 +3662,8 @@ async def _fetch_source_with_active_lifecycle(
         return _finish(status)
 
     if http_status >= 400:
+        if credit_refusal is not None:
+            return _finish(_record_scrape_do_budget_refusal(source, fetched_at, credit_refusal))
         log_action(
             "http.status.error",
             source_id=source.id,
@@ -3672,6 +3729,8 @@ async def _fetch_source_with_active_lifecycle(
             ok = False
             reason = ai_reason or "AI semantic review quarantined candidate"
     if not ok:
+        if credit_refusal is not None:
+            return _finish(_record_scrape_do_budget_refusal(source, fetched_at, credit_refusal))
         log_action(
             "quality.validate.fail",
             source_id=source.id,
@@ -4491,7 +4550,50 @@ async def _refresh_sources_unlocked(
                 refresh_window_id=refresh_window_id,
             )
 
-    parts_preview = partition_sources(selected)
+    remote_selected = selected
+    local_results: list[dict[str, Any]] = []
+    if respect_section_controls and not is_direct_only_candidate_confirmation():
+        from .hsguru_meta_matrix import SOURCE_ID as MATRIX_SOURCE_ID
+        from .hsguru_meta_matrix import hsguru_meta_economy_enabled
+
+        if hsguru_meta_economy_enabled():
+            from .hsguru_meta_legacy import legacy_meta_scope, publish_scheduled_legacy_meta
+            from .hsguru_post_patch import source_for_current_patch
+            from .post_patch_policy import HSGURU_EARLY_SOURCE_IDS, policy_for
+
+            remote_selected = []
+            try:
+                matrix = (
+                    load_dataset(MATRIX_SOURCE_ID)
+                    if any(s.id in HSGURU_EARLY_SOURCE_IDS and s.category == "meta" for s in selected)
+                    else None
+                )
+            except (OSError, UnicodeError, ValueError):
+                matrix = None
+            for source in selected:
+                if source.id not in HSGURU_EARLY_SOURCE_IDS or source.category != "meta":
+                    remote_selected.append(source)
+                    continue
+                with capture_publication_policy(source.id):
+                    scoped = (
+                        source_for_current_patch(source, cached_matrix=matrix)
+                        if policy_for(source.id) is not None
+                        else source
+                    )
+                    if legacy_meta_scope(scoped) is None:
+                        # Stable legacy URLs leave at least the period implicit.
+                        # Keep the existing acquisition unless every filter is known.
+                        remote_selected.append(source)
+                        continue
+                    local_results.append(await publish_scheduled_legacy_meta(scoped, matrix))
+            if local_results and not remote_selected:
+                try:
+                    record_reliability(local_results)
+                finally:
+                    end_refresh_run()
+                return local_results
+
+    parts_preview = partition_sources(remote_selected)
     backends_lower_preview = [b.lower() for b in fetch_backends()]
     _begin_deferred_ai_collection()
     from .preflight import (
@@ -4508,7 +4610,7 @@ async def _refresh_sources_unlocked(
                 False
                 if direct_confirmation
                 else selection_needs_proxy_preflight(
-                    selected,
+                    remote_selected,
                     configured_backends=backends_lower_preview,
                 )
             ),
@@ -4516,7 +4618,7 @@ async def _refresh_sources_unlocked(
                 False
                 if direct_confirmation
                 else selection_needs_flaresolverr_preflight(
-                    selected,
+                    remote_selected,
                     configured_backends=backends_lower_preview,
                 )
             ),
@@ -4533,8 +4635,9 @@ async def _refresh_sources_unlocked(
                 "state": terminal_state,
                 "failure_reason_code": "preflight",
             }
-            for source in selected
+            for source in remote_selected
         ]
+        terminal_results.extend(local_results)
         record_reliability(terminal_results)
         try:
             _best_effort_log_action(
@@ -4552,7 +4655,7 @@ async def _refresh_sources_unlocked(
             )
             try:
                 await _diagnose_refresh_failure_with_ai(
-                    selected,
+                    remote_selected,
                     phase="preflight",
                     backend="preflight",
                 )
@@ -4588,8 +4691,9 @@ async def _refresh_sources_unlocked(
                     "state": terminal_state,
                     "failure_reason_code": "dependency",
                 }
-                for source in selected
+                for source in remote_selected
             ]
+            terminal_results.extend(local_results)
             record_reliability(terminal_results)
             try:
                 _best_effort_log_action(
@@ -4607,7 +4711,7 @@ async def _refresh_sources_unlocked(
                 )
                 try:
                     await _diagnose_refresh_failure_with_ai(
-                        selected,
+                        remote_selected,
                         phase="dependency",
                         backend="hearthstonejson",
                     )
@@ -4643,7 +4747,7 @@ async def _refresh_sources_unlocked(
             http2=True,
         )
 
-    parts = partition_sources(selected)
+    parts = partition_sources(remote_selected)
     backends_lower = [b.lower() for b in fetch_backends()]
     browser_tiers = bool(parts.browser_patchright or parts.browser_protected)
     use_patchright = bool(parts.browser_patchright) and not fetch_direct_enabled() and (
@@ -4658,7 +4762,7 @@ async def _refresh_sources_unlocked(
     browser_delay = refresh_delay_browser_only()
     proxy_circuit = _RefreshProxyCircuit()
 
-    results: list[dict[str, Any]] = []
+    results: list[dict[str, Any]] = list(local_results)
     phase_error: BaseException | None = None
     try:
         phase_plan = (

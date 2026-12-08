@@ -4,10 +4,13 @@ import asyncio
 import logging
 import re
 import time
-from urllib.parse import urlparse
+from collections.abc import Callable
+from typing import Any
+from urllib.parse import urljoin, urlparse
 
 from ..config import http_retry_attempts, request_timeout_seconds
 from ..proxy_errors import ProxyPaymentRequiredError, proxy_tunnel_error
+from ..scrape_do_budget import ScrapeDoBudgetExceeded, check_paid_provider_send
 from ..sources import Source
 from .base import FetchResult
 from .http_resilience import (
@@ -20,6 +23,26 @@ from .http_resilience import (
 from .proxy import assert_proxy_configured, burn_proxy_session, proxy_url_for_source
 
 logger = logging.getLogger(__name__)
+
+
+def guarded_curl_get(
+    get: Callable[..., Any], url: str, *, before_send: Callable[[], None], **options: Any
+) -> Any:
+    """Keep automatic redirect hops from escaping an explicit paid-send guard."""
+    for _ in range(31):
+        before_send()
+        response = get(url, allow_redirects=False, **options)
+        if response.status_code not in (301, 302, 303, 307, 308):
+            return response
+        location = response.headers.get("location")
+        if not location:
+            return response
+        target = urljoin(url, location)
+        # Preserve current credential scoping when following redirects manually.
+        if urlparse(target)[:2] != urlparse(url)[:2]:
+            raise RuntimeError("Cross-origin redirect on the paid curl route")
+        url = target
+    raise RuntimeError("Too many redirects on the paid curl route")
 
 
 def _fetch_sync(source: Source) -> FetchResult:
@@ -40,14 +63,25 @@ def _fetch_sync(source: Source) -> FetchResult:
             accept="text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         )
         try:
-            response = curl_requests.get(
-                url,
+            options = dict(
                 impersonate="chrome131",
                 proxies=proxies,
                 timeout=request_timeout_seconds(),
-                allow_redirects=True,
                 headers=headers,
             )
+            if proxies and source.site == "hsreplay":
+                response = guarded_curl_get(
+                    curl_requests.get,
+                    url,
+                    before_send=lambda: check_paid_provider_send(url),
+                    **options,
+                )
+            else:
+                # Do not let ambient proxy environment variables turn this
+                # explicitly unproxied HSReplay route into paid egress.
+                if source.site == "hsreplay":
+                    options["proxies"] = {"all": ""}
+                response = curl_requests.get(url, allow_redirects=True, **options)
             last_status = response.status_code
             last_body = response.text or ""
 
@@ -78,7 +112,7 @@ def _fetch_sync(source: Source) -> FetchResult:
                 backend="curl_cffi",
                 http_status=response.status_code,
             )
-        except ProxyPaymentRequiredError:
+        except (ProxyPaymentRequiredError, ScrapeDoBudgetExceeded):
             raise
         except Exception as exc:
             typed_proxy_error = proxy_tunnel_error(

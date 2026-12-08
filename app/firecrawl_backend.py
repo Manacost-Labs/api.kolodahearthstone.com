@@ -53,6 +53,7 @@ from .scrape_do_backend import (
     scrape_url_sync,
 )
 from .meta_intelligence.budget import BudgetExceeded, source_scope, validate_attempt
+from .scrape_do_budget import check_paid_provider_send
 from .scrapers.http_resilience import is_session_blocked
 from .scrapfly_backend import scrape_url_sync as scrapfly_scrape_url_sync
 from .scrapfly_backend import scrapfly_configured
@@ -427,6 +428,8 @@ def _scrape_via_scrapfly(
                 full_screenshot=full_screenshot,
             )
             break
+        except BudgetExceeded:
+            raise
         except Exception as exc:  # noqa: BLE001 - try the next provider profile
             errors.append(
                 f"render_js={render_js},asp={asp}: "
@@ -842,6 +845,7 @@ def _scrape_once(
         },
         method="POST",
     )
+    check_paid_provider_send(source.url)
     try:
         with urllib.request.urlopen(
             request, timeout=(effective_timeout_ms / 1000) + 30
@@ -902,6 +906,8 @@ def _scrape_via_firecrawl(
                 wait_ms=wait_ms,
                 timeout_ms=timeout_ms,
             )
+        except BudgetExceeded:
+            raise
         except Exception as exc:
             status_match = re.search(r"Firecrawl HTTP (\d{3})", str(exc))
             provider_usage.record_call(
@@ -1195,6 +1201,7 @@ def _scrape_cascade(
     failure_observer: ProviderFailureObserver | None,
     scrape_do_profiles: tuple[tuple[bool, bool], ...] | None = None,
 ) -> FirecrawlScrape:
+    check_paid_provider_send(source.url)
     errors: list[str] = []
     skip = frozenset(skip_providers or ())
 
@@ -1333,6 +1340,8 @@ def _scrape_cascade(
                 accept_result=accept_result,
                 attempt_observer=attempt_observer,
             )
+        except BudgetExceeded:
+            raise
         except Exception as exc:  # noqa: BLE001 - provider boundary
             _notify_provider_failure(failure_observer, "firecrawl", exc)
             errors.append(f"firecrawl: {type(exc).__name__}: {str(exc)[:300]}")
@@ -1405,6 +1414,8 @@ def _scrape_cascade(
                 accept_result=accept_result,
                 attempt_observer=attempt_observer,
             )
+        except BudgetExceeded:
+            raise
         except Exception as exc:  # noqa: BLE001 - provider boundary
             _notify_provider_failure(
                 failure_observer,
@@ -1438,6 +1449,8 @@ def _scrape_cascade(
                 accept_result=accept_result,
                 attempt_observer=attempt_observer,
             )
+        except BudgetExceeded:
+            raise
         except Exception as exc:  # noqa: BLE001 - provider boundary
             _notify_provider_failure(failure_observer, "scrapfly", exc)
             errors.append(f"scrapfly: {type(exc).__name__}: {str(exc)[:300]}")

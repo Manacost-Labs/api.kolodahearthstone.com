@@ -27,6 +27,7 @@ from .config import (
     brightdata_unlocker_enabled,
     brightdata_unlocker_zone,
 )
+from .scrape_do_budget import ScrapeDoBudgetExceeded, check_paid_provider_send
 
 BRIGHTDATA_UNLOCKER_URL = "https://api.brightdata.com/request"
 _MAX_RESPONSE_BYTES = 25 * 1024 * 1024
@@ -279,6 +280,7 @@ def scrape_url_sync(
     monthly_limit = brightdata_monthly_billable_limit()
     failure_threshold = brightdata_circuit_failure_threshold()
     cooldown_seconds = brightdata_circuit_cooldown_seconds()
+    check_paid_provider_send(url)
     reservation = reserve_request(
         monthly_limit=monthly_limit,
         circuit_failure_threshold=failure_threshold,
@@ -309,6 +311,7 @@ def scrape_url_sync(
         if timeout_ms is not None:
             caller_timeout = max(30.0, float(timeout_ms) / 1000.0 + 30.0)
             timeout_seconds = min(configured_timeout, caller_timeout)
+        check_paid_provider_send(url)
         request_started = True
         raw, response_headers, response_status = _send(
             request,
@@ -326,9 +329,10 @@ def scrape_url_sync(
                     "Bright Data response failed content validation",
                     billed=debug.billed,
                 )
-    except BrightDataRequestError as exc:
+    except (BrightDataRequestError, ScrapeDoBudgetExceeded) as exc:
+        receipt = exc.billed if isinstance(exc, BrightDataRequestError) else None
         billed = (
-            (exc.billed if exc.billed is not None else debug.billed)
+            (receipt if receipt is not None else debug.billed)
             if request_started
             else False
         )
@@ -343,7 +347,8 @@ def scrape_url_sync(
         # Preserve the conservative billing decision for upper-layer
         # acquisition telemetry. Unknown outcomes after a started request are
         # counted as billable by the state ledger and must be reported alike.
-        exc.billed = billed
+        if isinstance(exc, BrightDataRequestError):
+            exc.billed = billed
         raise
     except Exception:  # noqa: BLE001 - always close the paid-request reservation
         billed = debug.billed if request_started else False

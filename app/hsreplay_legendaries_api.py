@@ -19,6 +19,7 @@ from .hsreplay_client import (
     get_hsreplay_json_target_headers,
 )
 from .publish_gate import validate_candidate_for_publish
+from .scrape_do_budget import ScrapeDoBudgetExceeded
 from .sources import SOURCE_BY_ID, Source
 from .structured import parse_legendary_groups
 from .structured_schema import validate_structured_schema
@@ -726,11 +727,15 @@ async def fetch_legendary_groups(
                     api_payload = candidate
                     break
                 last_error = RuntimeError(f"{url} returned too few groups ({len(built)})")
+            except ScrapeDoBudgetExceeded:
+                raise
             except Exception as exc:
                 last_error = exc
                 continue
         if not groups:
             raise last_error or RuntimeError("card_packages returned no groups")
+    except ScrapeDoBudgetExceeded:
+        raise
     except HsReplayQueryProcessingError:
         # Firecrawl would render the same cold HSReplay query.
         raise

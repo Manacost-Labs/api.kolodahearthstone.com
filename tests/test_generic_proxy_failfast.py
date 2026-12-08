@@ -15,13 +15,22 @@ import pytest
 from app.fetch_routes import source_has_hsreplay_scrape_do_json_route
 from app.fetcher import (
     _RefreshProxyCircuit,
+    _fetch_direct,
     _run_tier_parallel,
     _run_tier_serial_browser,
     fetch_source,
 )
+from app.hsreplay_client import (
+    _fetch_text_via_curl_cffi_sync,
+    remember_shared_credit_refusal,
+    reset_hsreplay_refresh_state,
+)
 from app.proxy_errors import ProxyPaymentRequiredError
+from app.scrape_do_budget import ScrapeDoBudgetExceeded
+from app.scrapers.cloudscraper_client import fetch_via_cloudscraper
 from app.scrapers.curl_impersonate import _fetch_sync
 from app.scrapers.http_resilience import resilient_http_get
+from app.scrapers.navigation import navigate_page
 from app.scrapers.proxy import check_proxy_health
 from app.scrapers.rotator import (
     fetch_html,
@@ -86,6 +95,196 @@ def test_generic_curl_connect_rejection_stops_after_one_attempt(status: int) -> 
 
     assert caught.value.status_code == status
     assert calls == 1
+
+
+def test_generic_curl_rechecks_refusal_on_retry(monkeypatch) -> None:
+    source = SOURCE_BY_ID["hsreplay_decks_trending"]
+    denied = ScrapeDoBudgetExceeded("monthly limit")
+    sends = []
+
+    def get(url, **options):
+        sends.append(options["proxies"])
+        remember_shared_credit_refusal(denied)
+        return SimpleNamespace(status_code=403, url=url, text="Access denied")
+
+    monkeypatch.setitem(sys.modules, "curl_cffi", SimpleNamespace(requests=SimpleNamespace(get=get)))
+    monkeypatch.setattr("app.scrapers.curl_impersonate.assert_proxy_configured", lambda: None)
+    monkeypatch.setattr("app.scrapers.curl_impersonate.http_retry_attempts", lambda: 2)
+    monkeypatch.setattr("app.scrapers.curl_impersonate.time.sleep", lambda _: None)
+    monkeypatch.setattr(
+        "app.scrapers.curl_impersonate.proxy_url_for_source",
+        lambda *_, **__: "http://proxy.invalid:1234",
+    )
+
+    async def run():
+        reset_hsreplay_refresh_state()
+        with pytest.raises(ScrapeDoBudgetExceeded) as caught:
+            await asyncio.to_thread(_fetch_sync, source)
+        assert caught.value is denied
+
+    asyncio.run(run())
+    assert len(sends) == 1
+
+
+def test_proxied_browser_navigation_does_not_retry_after_refusal() -> None:
+    source = SOURCE_BY_ID["hsreplay_decks_trending"]
+    denied = ScrapeDoBudgetExceeded("monthly limit")
+
+    async def blocked(*_args, **_kwargs):
+        remember_shared_credit_refusal(denied)
+        raise TimeoutError("first request was in flight")
+
+    page = SimpleNamespace(goto=AsyncMock(side_effect=blocked))
+
+    async def run():
+        reset_hsreplay_refresh_state()
+        with pytest.raises(ScrapeDoBudgetExceeded) as caught:
+            await navigate_page(page, source, proxy_used=True)
+        assert caught.value is denied
+
+    asyncio.run(run())
+    page.goto.assert_awaited_once()
+
+
+def test_cloudscraper_rechecks_refusal_on_secondary_request(monkeypatch) -> None:
+    source = SOURCE_BY_ID["hsreplay_decks_trending"]
+    denied = ScrapeDoBudgetExceeded("monthly limit")
+    sent = []
+
+    class ChallengeSession:
+        def get(self, url, *, proxies, timeout):
+            self.send(url, proxies=proxies)
+            self.send(url, proxies=proxies)
+
+        def send(self, url, *, proxies):
+            sent.append(url)
+            remember_shared_credit_refusal(denied)
+
+    monkeypatch.setitem(
+        sys.modules, "cloudscraper", SimpleNamespace(create_scraper=lambda **_: ChallengeSession())
+    )
+    monkeypatch.setattr("app.scrapers.cloudscraper_client.assert_proxy_configured", lambda: None)
+    monkeypatch.setattr(
+        "app.scrapers.cloudscraper_client.cloudscraper_proxies",
+        lambda *_, **__: {"https": "http://proxy.invalid:1234"},
+    )
+
+    async def run():
+        reset_hsreplay_refresh_state()
+        with pytest.raises(ScrapeDoBudgetExceeded) as caught:
+            await fetch_via_cloudscraper(source)
+        assert caught.value is denied
+
+    asyncio.run(run())
+    assert sent == [source.fetch_url]
+
+
+@pytest.mark.parametrize("use_proxy", [True, False])
+def test_generic_direct_honors_refusal_only_for_paid_egress(monkeypatch, use_proxy) -> None:
+    source = SOURCE_BY_ID["hsreplay_decks_trending"]
+    denied = ScrapeDoBudgetExceeded("monthly limit")
+    proxy = "http://proxy.invalid:1234" if use_proxy else None
+    client = AsyncMock()
+    client.__aenter__.return_value = client
+    client.get.return_value = SimpleNamespace(status_code=200, text="valid html", url=source.url)
+    monkeypatch.setenv("HS_RESIDENTIAL_PROXY_ENABLED", "1")
+    monkeypatch.setenv("HS_FETCH_PROXY_URL", proxy or "")
+    monkeypatch.setattr("app.scrapers.http_resilience.httpx.AsyncClient", lambda **_: client)
+
+    async def run():
+        reset_hsreplay_refresh_state()
+        remember_shared_credit_refusal(denied)
+        if use_proxy:
+            with pytest.raises(ScrapeDoBudgetExceeded) as caught:
+                await _fetch_direct(client, source)
+            assert caught.value is denied
+            client.get.assert_not_awaited()
+        else:
+            assert (await _fetch_direct(client, source))[:2] == ("valid html", 200)
+            client.get.assert_awaited_once_with(source.fetch_url)
+
+    asyncio.run(run())
+
+
+def test_real_httpx_redirect_rechecks_paid_send(monkeypatch) -> None:
+    source = SOURCE_BY_ID["hsreplay_decks_trending"]
+    denied = ScrapeDoBudgetExceeded("monthly limit")
+    client_type = httpx.AsyncClient
+    sent = []
+
+    def handle(request):
+        sent.append(request.url.path)
+        if len(sent) == 1:
+            remember_shared_credit_refusal(denied)
+            return httpx.Response(302, headers={"Location": "/redirected"})
+        return httpx.Response(200, text="valid html")
+
+    def make_client(**kwargs):
+        kwargs.pop("proxy", None)
+        return client_type(**kwargs, transport=httpx.MockTransport(handle))
+
+    monkeypatch.setattr("app.scrapers.http_resilience.httpx.AsyncClient", make_client)
+    monkeypatch.setenv("HS_RESIDENTIAL_PROXY_ENABLED", "1")
+    monkeypatch.setenv("HS_FETCH_PROXY_URL", "http://proxy.invalid:1234")
+
+    async def run():
+        reset_hsreplay_refresh_state()
+        with pytest.raises(ScrapeDoBudgetExceeded) as caught:
+            await _fetch_direct(None, source)
+        assert caught.value is denied
+
+    asyncio.run(run())
+    assert sent == ["/decks/trending/"]
+
+
+@pytest.mark.parametrize("route", ["html", "json"])
+@pytest.mark.parametrize("refuse_at_redirect", [True, False])
+def test_paid_curl_guards_each_redirect_hop(monkeypatch, route, refuse_at_redirect) -> None:
+    source = SOURCE_BY_ID["hsreplay_decks_trending"]
+    denied = ScrapeDoBudgetExceeded("monthly limit")
+    sent = []
+
+    def get(url, *, allow_redirects, **options):
+        assert options["proxies"]["https"] == "http://proxy.invalid:1234"
+        assert not allow_redirects, "the native redirect loop bypasses the guard"
+        sent.append(url)
+        if len(sent) == 1:
+            if refuse_at_redirect:
+                remember_shared_credit_refusal(denied)
+            return SimpleNamespace(status_code=302, headers={"location": "/redirected"})
+        return SimpleNamespace(status_code=200, url=url, text="valid payload", headers={})
+
+    monkeypatch.setitem(
+        sys.modules, "curl_cffi", SimpleNamespace(requests=SimpleNamespace(get=get))
+    )
+    for module in ["app.scrapers.curl_impersonate", "app.hsreplay_client"]:
+        monkeypatch.setattr(f"{module}.assert_proxy_configured", lambda: None)
+        monkeypatch.setattr(f"{module}.http_retry_attempts", lambda: 1)
+        monkeypatch.setattr(
+            f"{module}.proxy_url_for_source",
+            lambda *_, **__: "http://proxy.invalid:1234",
+        )
+    monkeypatch.setattr("app.hsreplay_client.hsreplay_cookies_for_fetch", list)
+
+    def fetch():
+        if route == "html":
+            return _fetch_sync(source).html
+        return _fetch_text_via_curl_cffi_sync(source.fetch_url, source.id)
+
+    async def run():
+        reset_hsreplay_refresh_state()
+        if refuse_at_redirect:
+            with pytest.raises(ScrapeDoBudgetExceeded) as caught:
+                await asyncio.to_thread(fetch)
+            assert caught.value is denied
+        else:
+            assert await asyncio.to_thread(fetch) == "valid payload"
+
+    asyncio.run(run())
+    assert sent == (
+        [source.fetch_url] if refuse_at_redirect
+        else [source.fetch_url, "https://hsreplay.net/redirected"]
+    )
 
 
 @pytest.mark.parametrize("status", [402, 407])

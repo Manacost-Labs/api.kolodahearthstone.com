@@ -21,6 +21,8 @@ from web_scraper import (
 from web_scraper.budget import BudgetLedger
 from web_scraper.fetchers import RawResponse, UrllibTransport
 from web_scraper.providers.base import (
+    ProviderError,
+    ProviderErrorKind,
     ProviderRequest,
     ProviderResponse,
     ProviderStrategy,
@@ -44,6 +46,7 @@ from .config import (
     user_agent,
 )
 from .refresh_context import reserve_parsesunix_paid_request
+from .scrape_do_budget import ScrapeDoBudgetExceeded, monthly_budget_enabled, open_budgeted
 
 _LIMITERS_LOCK = threading.Lock()
 _LIMITERS: dict[int, threading.BoundedSemaphore] = {}
@@ -274,14 +277,36 @@ async def fetch_direct(
     return await asyncio.to_thread(_fetch_direct_sync, url, contract, headers)
 
 
+class _BudgetedScrapeDoOpener:
+    def __init__(self, token: str) -> None:
+        self._token = token
+
+    def urlopen(self, request, timeout: float):
+        try:
+            return open_budgeted(
+                request,
+                timeout=timeout,
+                token=self._token,
+            )
+        except ScrapeDoBudgetExceeded as exc:
+            raise ProviderError(
+                kind=ProviderErrorKind.QUOTA,
+                message=str(exc),
+                provider="scrape.do",
+                retryable=False,
+            ) from None
+
+
 class _ConfiguredScrapeDoProvider:
     """Expose only operator-approved Scrape.do strategies to the core router."""
 
     name = "scrape.do"
 
     def __init__(self, strategies: tuple[str, ...]) -> None:
+        token = scrape_do_token()
         self._delegate = ScrapeDoProvider(
-            token=scrape_do_token(),
+            token=token,
+            opener=_BudgetedScrapeDoOpener(token),
             max_body_bytes=parsesunix_max_body_bytes(),
         )
         allowed = frozenset(strategies)
@@ -388,6 +413,12 @@ def _fetch_paid_sync(
         return replace(direct, paid_fallback_decision="provider_disabled")
     if not scrape_do_token():
         return replace(direct, paid_fallback_decision="provider_credentials_missing")
+
+    # The independent SDK daily ledger cannot distinguish a pre-send
+    # monthly denial from an unknown paid outcome. Normal paid fetchers use
+    # the shared ledger; keep this optional route direct-only under the cap.
+    if monthly_budget_enabled():
+        return replace(direct, paid_fallback_decision="shared_monthly_budget")
 
     daily_limit = parsesunix_scrape_do_daily_credit_limit()
     request_limit = parsesunix_scrape_do_max_requests_per_refresh()

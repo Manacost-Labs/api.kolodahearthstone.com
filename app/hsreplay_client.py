@@ -43,6 +43,8 @@ from .refresh_context import (
 from .refresh_log import log_action
 from . import provider_usage
 from .scrape_do_backend import ScrapeDoContentError, ScrapeDoRequestError, scrape_url
+from .scrape_do_budget import ScrapeDoBudgetExceeded
+from .scrapers.curl_impersonate import guarded_curl_get
 from .scrapers.http_resilience import (
     DEFAULT_BACKOFF_SECONDS,
     build_fetch_headers,
@@ -124,6 +126,7 @@ class _HsReplayTransportState:
     proxy_probe_task: asyncio.Task[str] | None = None
     scrape_do_requests_reserved: int = 0
     scrape_do_credits_reserved: int = 0
+    scrape_do_credit_refusal: ScrapeDoBudgetExceeded | None = None
     query_processing_deadline: float | None = None
     query_processing_failed_keys: set[str] = field(default_factory=set)
     json_cache_transports: dict[str, str] = field(default_factory=dict)
@@ -159,6 +162,27 @@ def reset_hsreplay_refresh_state() -> None:
     """Start isolated proxy and provider guards for the current refresh task."""
 
     _transport_state.set(_HsReplayTransportState())
+
+
+def _raise_if_credit_refused(state: _HsReplayTransportState) -> None:
+    with state.lock:
+        refusal = state.scrape_do_credit_refusal
+    if refusal is not None:
+        raise refusal
+
+
+def check_shared_credit_refusal() -> None:
+    state = _transport_state.get()
+    if state is not None:
+        _raise_if_credit_refused(state)
+
+
+def remember_shared_credit_refusal(refusal: ScrapeDoBudgetExceeded) -> None:
+    state = _transport_state.get()
+    if state is not None:
+        with state.lock:
+            if state.scrape_do_credit_refusal is None:
+                state.scrape_do_credit_refusal = refusal
 
 
 def record_hsreplay_proxy_failure(exc: ProxyPaymentRequiredError) -> None:
@@ -416,9 +440,13 @@ async def download_text(url: str, source_id: str | None = None) -> str:
     )
 
     def _client_kwargs() -> dict[str, Any]:
-        return httpx_client_kwargs(
+        options = httpx_client_kwargs(
             source_id, timeout=request_timeout_seconds(), page_url=url
         )
+        # Route admission checks only the configured proxy. Do not silently
+        # reintroduce a metered network path through HTTP(S)_PROXY.
+        options["trust_env"] = False
+        return options
 
     kwargs = _client_kwargs()
     proxy_url = proxy_url_for_source(source_id, page_url=url)
@@ -461,6 +489,7 @@ async def download_text(url: str, source_id: str | None = None) -> str:
             proxy_check_url=proxy_check_url(),
             on_session_burn=_burn,
             validate_body=lambda code, body: not is_session_blocked(code, body),
+            before_proxy_send=lambda: _raise_if_credit_refused(_current_transport_state()),
         )
         log_action(
             "http.request.ok",
@@ -586,15 +615,21 @@ def _fetch_text_via_curl_cffi_sync(url: str, source_id: str | None) -> str:
         if proxies and circuit_error is not None:
             raise circuit_error
         try:
-            response = curl_requests.get(
-                url,
+            options = dict(
                 impersonate="chrome131",
                 proxies=proxies,
                 timeout=request_timeout_seconds(),
-                allow_redirects=True,
                 headers=headers,
                 cookies=cookies or None,
             )
+            if proxies:
+                response = guarded_curl_get(
+                    curl_requests.get, url,
+                    before_send=check_shared_credit_refusal, **options,
+                )
+            else:
+                options["proxies"] = {"all": ""}
+                response = curl_requests.get(url, allow_redirects=True, **options)
             if response.status_code == 407 and proxies:
                 error = ProxyPaymentRequiredError(
                     "Residential proxy rejected the CONNECT request (HTTP 407)",
@@ -622,6 +657,8 @@ def _fetch_text_via_curl_cffi_sync(url: str, source_id: str | None) -> str:
                     response_headers if isinstance(response_headers, Mapping) else None,
                 )
             return response.text
+        except ScrapeDoBudgetExceeded:
+            raise
         except ProxyPaymentRequiredError as exc:
             if proxies:
                 record_hsreplay_proxy_failure(exc)
@@ -686,7 +723,9 @@ async def fetch_text_via_flaresolverr(url: str, *, source_id: str | None = None)
         url=url,
         extra={"via": "flaresolverr"},
     )
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+        if proxy:
+            _raise_if_credit_refused(_current_transport_state())
         response = await client.post(flaresolverr_url(), json=payload)
         response.raise_for_status()
         body = response.json()
@@ -783,6 +822,7 @@ async def _fetch_text_via_scrape_do(url: str, *, source_id: str) -> str:
     for attempt in range(1, attempts + 1):
         try:
             async with _scrape_do_gate():
+                _raise_if_credit_refused(_current_transport_state())
                 _reserve_scrape_do_request()
                 try:
                     with provider_usage.usage_source(source_id):
@@ -978,6 +1018,7 @@ async def _fetch_body_with_proxy_probe_gate(
     if circuit_error is not None:
         raise _HsReplayProxyCircuitOpen(circuit_error)
     if probe_completed:
+        _raise_if_credit_refused(state)
         return await _fetch_body_for_channel(label, fetch_url, source_id=source_id)
 
     assert probe_task is not None
@@ -993,15 +1034,13 @@ async def _fetch_body_with_proxy_probe_gate(
         if is_probe_owner:
             raise probe_result
         raise _HsReplayProxyCircuitOpen(probe_result) from probe_result
-    if isinstance(probe_result, BaseException):
-        if is_probe_owner:
-            raise probe_result
-        # An inconclusive transport/origin error completes only the initial
-        # gate. Waiters resume normal parallel channel attempts.
-        return await _fetch_body_for_channel(label, fetch_url, source_id=source_id)
-
     if is_probe_owner:
+        if isinstance(probe_result, BaseException):
+            raise probe_result
         return probe_result
+    # A probe can finish after a concurrent Scrape.do refusal. A waiter must
+    # not open a new paid connection on the basis of its pre-probe check.
+    _raise_if_credit_refused(state)
     return await _fetch_body_for_channel(label, fetch_url, source_id=source_id)
 
 
@@ -1015,6 +1054,7 @@ async def _run_initial_proxy_probe(
     """Run and publish the refresh-owned initial residential probe."""
 
     try:
+        _raise_if_credit_refused(state)
         return await _fetch_body_for_channel(
             label,
             fetch_url,
@@ -1121,8 +1161,11 @@ async def _fetch_hsreplay_json_serialized(
     state = _current_transport_state()
     with state.lock:
         processing_failed = key in state.query_processing_failed_keys
+        credit_refusal = state.scrape_do_credit_refusal
     if processing_failed:
         # Waiters on the same key must not repeat the exhausted poll loop.
+        if credit_refusal is not None:
+            raise credit_refusal
         raise HsReplayQueryProcessingError(
             "HSReplay analytics query still processing in this refresh "
             "(upstream_processing)"
@@ -1175,6 +1218,9 @@ async def _fetch_hsreplay_json_serialized(
     )
     with state.lock:
         state.query_processing_failed_keys.add(key)
+        credit_refusal = state.scrape_do_credit_refusal
+    if credit_refusal is not None:
+        raise credit_refusal
     raise HsReplayQueryProcessingError(detail)
 
 
@@ -1191,6 +1237,7 @@ async def _fetch_hsreplay_json_channels(
         else _channel_urls(api_url, source_id=source_id)
     )
     first_proxy_error: ProxyPaymentRequiredError | None = None
+    state = _current_transport_state()
     independent_channel_attempted = False
 
     for label, fetch_url in channels:
@@ -1199,6 +1246,10 @@ async def _fetch_hsreplay_json_channels(
             fetch_url,
             source_id,
         )
+        with state.lock:
+            credit_refusal = state.scrape_do_credit_refusal
+        if credit_refusal is not None and (proxy_backed or label == "scrape_do"):
+            continue
         circuit_error = _current_proxy_circuit_error()
         if proxy_backed and circuit_error is not None:
             first_proxy_error = first_proxy_error or circuit_error
@@ -1318,6 +1369,11 @@ async def _fetch_hsreplay_json_channels(
             )
         except _HsReplayQueryStillProcessing:
             raise
+        except ScrapeDoBudgetExceeded as exc:
+            # An independently configured free route remains useful after the
+            # budget refuses Scrape.do, but another paid proxy may not replace it.
+            remember_shared_credit_refusal(exc)
+            continue
         except _HsReplayProxyCircuitOpen as exc:
             first_proxy_error = first_proxy_error or exc.proxy_error
             errors.append(f"{label}: skipped after proxy CONNECT failure")
@@ -1360,6 +1416,10 @@ async def _fetch_hsreplay_json_channels(
             )
         await asyncio.sleep(api_json_retry_delay_seconds())
 
+    with state.lock:
+        credit_refusal = state.scrape_do_credit_refusal
+    if credit_refusal is not None:
+        raise credit_refusal
     detail = "Could not fetch HSReplay JSON: " + "; ".join(errors)
     log_action("api.route.fail", source_id=source_id, detail=detail, level="error")
     if first_proxy_error is not None and not independent_channel_attempted:

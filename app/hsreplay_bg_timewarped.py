@@ -36,6 +36,7 @@ from urllib.parse import urlencode
 
 from .cards_index import cards_by_dbfid, cards_by_id
 from .resource_locks import ResourceLocked, ResourceLockSet
+from .scrape_do_budget import ScrapeDoBudgetExceeded
 from .source_state import SourceState
 from .storage import dataset_path, load_dataset, save_dataset, save_status
 
@@ -331,6 +332,8 @@ async def _read_candidate(
             query_url(slice_, premium=premium), f"bg:timewarped:{level}:{slice_.key}"
         )
         rows, bad = parse_payload(payload)
+    except ScrapeDoBudgetExceeded:
+        raise
     except Exception as exc:  # noqa: BLE001 - one slice must not abort the others
         return None, _failure_state(exc), _error_text(exc)
     reasons = check_slice(rows, bad=bad, premium=premium, previous_count=previous_count)
@@ -423,14 +426,31 @@ async def _refresh_unlocked(
     snapshots = _stored_slices(load_dataset(SOURCE_ID))
     results: list[dict[str, Any]] = []
     published: list[str] = []
+    budget_refusal: ScrapeDoBudgetExceeded | None = None
     for slice_ in slices:
-        snapshot, outcome = await _refresh_slice(
-            fetch, slice_, snapshots.get(slice_.key), now or _now()
+        previous = snapshots.get(slice_.key)
+        if budget_refusal is None:
+            try:
+                snapshot, outcome = await _refresh_slice(
+                    fetch, slice_, previous, now or _now()
+                )
+            except ScrapeDoBudgetExceeded as exc:
+                budget_refusal = exc
+            else:
+                results.append(outcome)
+                if snapshot is not None:
+                    snapshots[slice_.key] = snapshot
+                    published.append(slice_.key)
+                continue
+        results.append(
+            {
+                "mmr": slice_.mmr,
+                "period": slice_.period,
+                "state": "scrape_do_budget",
+                "error": _error_text(budget_refusal),
+                "serving_checked_at": (previous or {}).get("checked_at"),
+            }
         )
-        results.append(outcome)
-        if snapshot is not None:
-            snapshots[slice_.key] = snapshot
-            published.append(slice_.key)
 
     finished_at = (now or _now()).isoformat()
     newest = max(

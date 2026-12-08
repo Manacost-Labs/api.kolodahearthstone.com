@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -148,6 +149,12 @@ async def _refresh_all_deck_catalogs_unlocked(
     datasets: dict[str, dict[str, Any]] = {}
     errors: dict[str, str] = {}
     continuations: dict[str, dict[str, Any]] = {}
+    economy = os.getenv("HS_SCRAPE_DO_ECONOMY", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
     specs = (
         ("standard", "legend"),
         ("wild", "legend"),
@@ -213,20 +220,27 @@ async def _refresh_all_deck_catalogs_unlocked(
         datasets[key] = summary
 
     fallbacks: dict[str, dict[str, Any]] = {}
+
+    async def refresh_one_fallback(
+        name: str, key: str, format_name: str, period: str
+    ) -> None:
+        options = {"include_replays": False} if economy else {}
+        try:
+            summary = await refresh_fallback(format_name, period=period, **options)
+        except Exception as exc:
+            errors[key] = _error_summary(exc)
+            return
+        fallbacks[name] = summary
+        failed = summary.get("failed_archetypes") or []
+        if failed:
+            errors[key] = f"{len(failed)} archetypes could not be fetched"
+
     for format_name in ("standard", "wild"):
         if f"{format_name}_all" not in datasets:
             continue
-        key = f"{format_name}_fallback"
-        try:
-            fallbacks[format_name] = await refresh_fallback(
-                format_name, period=run_period
-            )
-        except Exception as exc:
-            errors[key] = _error_summary(exc)
-            continue
-        failed = fallbacks[format_name].get("failed_archetypes") or []
-        if failed:
-            errors[key] = f"{len(failed)} archetypes could not be fetched"
+        await refresh_one_fallback(
+            format_name, f"{format_name}_fallback", format_name, run_period
+        )
 
     try:
         secondary_periods = catalog_periods()
@@ -249,16 +263,7 @@ async def _refresh_all_deck_catalogs_unlocked(
                 continue
             datasets[key] = {"decks": len(rows), "state": "ok"}
             fallback_key = f"{format_name}_fallback_{period}"
-            try:
-                fallbacks[fallback_key] = await refresh_fallback(
-                    format_name, period=period
-                )
-            except Exception as exc:  # noqa: BLE001 - other catalogs still join
-                errors[fallback_key] = _error_summary(exc)
-                continue
-            failed = fallbacks[fallback_key].get("failed_archetypes") or []
-            if failed:
-                errors[fallback_key] = f"{len(failed)} archetypes could not be fetched"
+            await refresh_one_fallback(fallback_key, fallback_key, format_name, period)
 
     archetype_join: dict[str, Any] | None = None
     current_period = current_hsguru_deck_period()
@@ -273,8 +278,11 @@ async def _refresh_all_deck_catalogs_unlocked(
         except Exception as exc:
             errors["archetype_join"] = f"{type(exc).__name__}: {str(exc)[:500]}"
 
+    partial = bool(errors) or any(
+        summary.get("deferred_replay_archetypes") for summary in fallbacks.values()
+    )
     return {
-        "state": "ok" if not errors else "partial",
+        "state": "partial" if partial else "ok",
         "datasets": datasets,
         "errors": errors,
         "continuations": continuations,

@@ -4,6 +4,10 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
+import pytest
+from starlette.applications import Starlette
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from app.main import app
@@ -11,6 +15,7 @@ from app.public_cache import (
     _FETCHED_AT,
     NO_STORE_CACHE_CONTROL,
     PUBLIC_CACHE_CONTROL,
+    PublicCacheMiddleware,
     cache_revision,
 )
 from app.storage import load_dataset, save_dataset
@@ -45,6 +50,131 @@ def test_canonical_v1_get_returns_etag_and_conditional_304() -> None:
     assert second.content == b""
     assert second.headers["etag"] == first.headers["etag"]
     assert second.headers["access-control-allow-origin"] == "https://api.kolodahearthstone.com"
+
+
+def test_matrix_slice_rechecks_staleness_on_conditional_get() -> None:
+    captured = datetime(2026, 12, 8, 0, tzinfo=UTC)
+    fetched_at = captured.isoformat()
+    dataset = {
+        "fetched_at": fetched_at,
+        "data": {"structured": {
+            "scheduled_economy": {"enabled": True},
+            "slices": [{
+                "key": "standard|legend|past_3_hours|any_player",
+                "fetched_at": fetched_at,
+                "rows": [{"games": 100, "archetype": "Fixture"}],
+            }],
+        }},
+    }
+    url = "/v1/hsguru/meta?rank=legend&period=past_3_hours"
+    with (
+        patch("app.routers.hsguru_meta.load_dataset", return_value=dataset),
+        patch("app.routers.models.datetime", wraps=datetime) as clock,
+    ):
+        clock.now.return_value = captured + timedelta(hours=15)
+        first = client.get(url)
+        clock.now.return_value = captured + timedelta(hours=17)
+        second = client.get(url, headers={"If-None-Match": first.headers.get("etag", "*")})
+
+    assert first.status_code == second.status_code == 200
+    assert first.json()["meta"]["stale"] is False
+    assert second.json()["meta"]["stale"] is True
+    assert second.json()["meta"]["fetched_at"] == fetched_at
+    assert second.headers["cache-control"] == NO_STORE_CACHE_CONTROL
+
+
+@pytest.mark.parametrize(("age_hours", "stale"), [(25, False), (29, True)])
+def test_archetype_catalog_rechecks_freshness_on_conditional_get(
+    age_hours: int, stale: bool
+) -> None:
+    captured = datetime(2026, 12, 8, 0, tzinfo=UTC)
+    fetched_at = captured.isoformat()
+    save_dataset(
+        "hsguru_meta_matrix",
+        {
+            "source_id": "hsguru_meta_matrix",
+            "fetched_at": (captured + timedelta(hours=12)).isoformat(),
+            "data": {"structured": {
+                "scheduled_economy": {"enabled": True},
+                "current_catalog": {
+                    "criteria": {"period": "patch_36.0.3", "rank": "all"},
+                    "acquisition": [{"format": "standard", "fetched_at": fetched_at}],
+                    "archetypes": [{"format": "standard", "archetype": "Fixture", "games": 100}],
+                },
+            }},
+        },
+    )
+    url = "/v1/hsguru/archetypes?format=standard"
+    with patch("app.routers.models.datetime", wraps=datetime) as clock:
+        clock.now.return_value = captured + timedelta(hours=23)
+        first = client.get(url)
+        clock.now.return_value = captured + timedelta(hours=age_hours)
+        second = client.get(url, headers={"If-None-Match": first.headers.get("etag", "*")})
+
+    assert first.status_code == second.status_code == 200
+    assert first.json()["meta"]["stale"] is False
+    assert second.json()["meta"]["stale"] is stale
+    assert second.json()["meta"]["fetched_at"] == fetched_at
+    assert second.json()["data"] == first.json()["data"]
+    assert second.headers["cache-control"] == NO_STORE_CACHE_CONTROL
+
+
+@pytest.mark.parametrize("view", ["meta", "decks"])
+def test_brawl_rechecks_freshness_on_conditional_get(view: str) -> None:
+    captured = datetime(2026, 12, 8, 0, tzinfo=UTC)
+    fetched_at = captured.isoformat()
+    rows = [{"archetype": "Fixture", "games": 100}]
+    save_dataset(
+        "hsguru_brawl",
+        {
+            "source_id": "hsguru_brawl",
+            "fetched_at": fetched_at,
+            "data": {"structured": {
+                "meta": [{"key": "all|any_player|any", "rows": rows}],
+                "decks": [{"rank": "all", "rows": rows}],
+            }},
+        },
+    )
+    url = f"/v1/hsguru/brawl/{view}"
+    with patch("app.routers.models.datetime", wraps=datetime) as clock:
+        clock.now.return_value = captured + timedelta(hours=15)
+        first = client.get(url)
+        clock.now.return_value = captured + timedelta(hours=17)
+        second = client.get(url, headers={"If-None-Match": first.headers.get("etag", "*")})
+
+    assert first.status_code == second.status_code == 200
+    assert first.json()["meta"]["stale"] is False
+    assert second.json()["meta"]["stale"] is True
+    assert second.json()["meta"]["fetched_at"] == fetched_at
+    assert second.json()["data"] == first.json()["data"]
+
+
+@pytest.mark.parametrize("path", [
+    "/v1/hsguru/matchups",
+    "/v1/hsguru/matchups/slices",
+    "/v1/hsguru/mulligan",
+    "/v1/hsguru/mulligan/slices",
+    "/v1/hsguru/class-matchups",
+])
+def test_slice_views_do_not_use_dataset_validators_for_time_based_freshness(path: str) -> None:
+    stale = False
+
+    async def serve_slice(_request):
+        return JSONResponse({"meta": {"stale": stale}})
+
+    middleware_client = TestClient(
+        PublicCacheMiddleware(Starlette(routes=[Route(path, serve_slice)]))
+    )
+    first = middleware_client.get(path)
+    stale = True
+    second = middleware_client.get(
+        path, headers={"If-None-Match": first.headers.get("etag", "*")}
+    )
+
+    assert first.status_code == second.status_code == 200
+    assert first.json()["meta"]["stale"] is False
+    assert second.json()["meta"]["stale"] is True
+    assert second.headers["cache-control"] == NO_STORE_CACHE_CONTROL
 
 
 def test_canonical_battlegrounds_uses_dataset_specific_cache_revision() -> None:

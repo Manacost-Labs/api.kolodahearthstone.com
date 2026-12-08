@@ -50,6 +50,7 @@ from . import hsguru_mulligan_store as store
 from .db import get_db_connection, init_db
 from .hsguru_archetype_analysis import CLASS_KEYS, _count, _header, _number
 from .resource_locks import ResourceLocked, ResourceLockSet
+from .scrape_do_budget import economy_enabled
 from .source_state import SourceState
 from .sources import Source
 from .storage import load_dataset, save_dataset, save_status
@@ -176,6 +177,7 @@ class Settings:
     scrape_do_daily_credits: int = 0
     snapshot_days: int = 30
     transport: str = "scrape_do"
+    economy: bool = False
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -183,7 +185,7 @@ class Settings:
         values: dict[str, Any] = {
             name: _env_int(f"HS_HSGURU_MULLIGAN_{name.upper()}", getattr(base, name))
             for name in cls.__dataclass_fields__
-            if name != "transport"
+            if name not in {"transport", "economy"}
         }
         values["concurrency"] = max(1, min(values["concurrency"], MAX_CONCURRENCY))
         values["max_pages"] = max(1, values["max_pages"])
@@ -192,6 +194,7 @@ class Settings:
         values["transport"] = (
             transport.strip() if transport.strip() in TRANSPORTS else base.transport
         )
+        values["economy"] = economy_enabled()
         return cls(**values)
 
 
@@ -622,10 +625,11 @@ def plan_archetype_targets(
                 if games < settings.archetype_min_games:
                     continue
                 targets.append(_target(kind="cards", tier=1, **common))
-                if core:
+                if core and not settings.economy:
                     targets.append(_target(kind="matchups", tier=3, **common))
                 if (
-                    games >= settings.opponent_min_games
+                    not settings.economy
+                    and games >= settings.opponent_min_games
                     and rank in {"all", "legend"}
                     and period == current_period
                 ):
@@ -633,7 +637,11 @@ def plan_archetype_targets(
                         _target(kind="cards", tier=3, opponent_class=opponent, **common)
                         for opponent in OPPONENT_CLASSES
                     )
-            elif core and games >= settings.coin_min_games:
+            elif (
+                core
+                and games >= settings.coin_min_games
+                and (not settings.economy or rank in {"all", "legend"})
+            ):
                 targets.append(_target(kind="cards", tier=2, **common))
     return targets
 
@@ -686,6 +694,8 @@ def _deck_rows(catalogs: Iterable[Any]) -> list[dict[str, Any]]:
 def plan_deck_targets(
     catalogs: Iterable[Any], settings: Settings
 ) -> list[dict[str, Any]]:
+    if settings.economy:
+        return []
     targets: list[dict[str, Any]] = []
     for deck in _deck_rows(catalogs):
         games = int(deck["games"])
@@ -748,13 +758,16 @@ def _is_cumulative(period: str) -> bool:
     return period not in ROLLING_TTL_HOURS
 
 
-def ttl_hours(target: Mapping[str, Any]) -> float:
+def ttl_hours(target: Mapping[str, Any], *, economy: bool = False) -> float:
     period = str(target["period"])
     base = ROLLING_TTL_HOURS.get(period, CUMULATIVE_TTL_HOURS)
-    return float(base * TIER_TTL_FACTOR.get(int(target["tier"]), 2))
+    coin_factor = 2 if economy and target.get("coin") in COIN_QUERY else 1
+    return float(base * TIER_TTL_FACTOR.get(int(target["tier"]), 2) * coin_factor)
 
 
-def due_score(target: Mapping[str, Any], now: datetime) -> float | None:
+def due_score(
+    target: Mapping[str, Any], now: datetime, *, economy: bool = False
+) -> float | None:
     """How overdue a target is (>= 1 means due); ``None`` when not due."""
 
     retry_after = _parse_time(target.get("next_attempt_after"))
@@ -764,9 +777,12 @@ def due_score(target: Mapping[str, Any], now: datetime) -> float | None:
     if success is None:
         return float("inf")
     age_hours = (now - success).total_seconds() / 3600
-    score = age_hours / ttl_hours(target)
+    score = age_hours / ttl_hours(target, economy=economy)
     if score >= 1:
         return score
+    # Keep coin refreshes on their longer cadence even when a patch grows fast.
+    if economy and target.get("coin") in COIN_QUERY:
+        return None
     if _is_cumulative(str(target["period"])) and age_hours >= CUMULATIVE_MIN_AGE_HOURS:
         previous = int(target.get("success_expected_games") or 0)
         expected = int(target.get("expected_games") or 0)
@@ -776,11 +792,11 @@ def due_score(target: Mapping[str, Any], now: datetime) -> float | None:
 
 
 def due_targets(
-    targets: Iterable[Mapping[str, Any]], now: datetime
+    targets: Iterable[Mapping[str, Any]], now: datetime, *, economy: bool = False
 ) -> list[dict[str, Any]]:
     scored = []
     for target in targets:
-        score = due_score(target, now)
+        score = due_score(target, now, economy=economy)
         if score is not None:
             scored.append((score, dict(target)))
     scored.sort(
@@ -1025,10 +1041,10 @@ async def _refresh_unlocked(
     conn = get_db_connection()
     try:
         run_id = store.start_run(conn, started_at=started_at)
-        if planned:
+        if planned or settings.economy:
             store.sync_targets(conn, planned, planned_at=started_at)
         targets = store.active_targets(conn)
-        due = due_targets(targets, started)
+        due = due_targets(targets, started, economy=settings.economy)
         budget_pages = max(1, max_pages or settings.max_pages)
         spent_today = store.scrape_do_credits_since(conn, _utc_day_start(started))
         caps = [
@@ -1305,7 +1321,7 @@ def estimate_plan(
     total = 0.0
     for target in targets:
         group = f"{target['subject_type']}_{target['kind']}_tier{target['tier']}"
-        per_day = 24 / ttl_hours(target)
+        per_day = 24 / ttl_hours(target, economy=settings.economy)
         entry = by_group.setdefault(group, {"targets": 0, "pages_per_day": 0.0})
         entry["targets"] += 1
         entry["pages_per_day"] += per_day
@@ -1376,7 +1392,7 @@ def target_is_stale(target: Mapping[str, Any], now: datetime | None = None) -> b
     if checked is None or not target.get("active"):
         return True
     age_hours = ((now or _now()) - checked).total_seconds() / 3600
-    return age_hours > 2 * ttl_hours(target)
+    return age_hours > 2 * ttl_hours(target, economy=economy_enabled())
 
 
 def _find(conn: Any, selector: Selector) -> dict[str, Any] | None:

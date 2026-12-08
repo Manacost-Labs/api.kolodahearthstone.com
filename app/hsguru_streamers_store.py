@@ -259,35 +259,43 @@ def replace_live(
     streams: Iterable[Mapping[str, Any]],
     *,
     observed_at: str,
+    match_by_id: bool = False,
 ) -> int:
-    """Replace the live snapshot; link streams to known streamers by name."""
+    """Replace the snapshot, including its timestamp even when it is empty."""
 
     count = 0
     with conn:
         conn.execute(f"DELETE FROM {LIVE}")
         for stream in streams:
             login = str(stream["login"]).casefold()
-            match = conn.execute(
-                f"""
-                SELECT id FROM {STREAMERS}
-                WHERE login = ? OR lower(display_name) = lower(?)
-                ORDER BY (login = ?) DESC, last_played_at DESC LIMIT 1
-                """,
-                (login, stream["display_name"], login),
-            ).fetchone()
-            streamer_id = int(match[0]) if match else None
+            if match_by_id:
+                # The Helix client already verified the Twitch user ID against
+                # the requested roster. Never reassign it by alias/display name.
+                streamer_id = int(stream["streamer_id"])
+            else:
+                match = conn.execute(
+                    f"""
+                    SELECT id FROM {STREAMERS}
+                    WHERE login = ? OR lower(display_name) = lower(?)
+                    ORDER BY (login = ?) DESC, last_played_at DESC LIMIT 1
+                    """,
+                    (login, stream["display_name"], login),
+                ).fetchone()
+                streamer_id = int(match[0]) if match else None
             if streamer_id is not None:
                 # The live card carries the real Twitch login, which a
                 # non-Latin display name on /streamer-decks cannot give.
                 conn.execute(
                     f"""
                     UPDATE {STREAMERS} SET login = ?,
-                        twitch_url = COALESCE(twitch_url, ?),
+                        twitch_url = CASE WHEN ? THEN ? ELSE COALESCE(twitch_url, ?) END,
                         language = COALESCE(?, language), updated_at = ?
                     WHERE id = ?
                     """,
                     (
                         login,
+                        match_by_id,
+                        stream["stream_url"],
                         stream["stream_url"],
                         stream.get("language"),
                         observed_at,
@@ -318,6 +326,9 @@ def replace_live(
                 ),
             )
             count += 1
+        conn.execute(
+            f"UPDATE {RUNS} SET live_streams = ? WHERE id = ?", (count, run_id)
+        )
     return count
 
 

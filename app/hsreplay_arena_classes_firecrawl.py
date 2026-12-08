@@ -6,6 +6,7 @@ from typing import Any
 from .firecrawl_backend import scrape_source_with_options
 from .hsreplay_arena_api import fetch_class_stats
 from .hsreplay_auth import hsreplay_cookies_for_fetch
+from .scrape_do_budget import ScrapeDoBudgetExceeded
 from .sources import Source
 
 ARENA_CLASS_BASE = "https://hsreplay.net/arena"
@@ -33,7 +34,7 @@ def _cookie_header() -> str:
     )
 
 
-async def _scrape_class_page(source_id: str, item: dict[str, str], sem: asyncio.Semaphore) -> dict[str, Any]:
+async def _scrape_class_page(source_id: str, item: dict[str, str]) -> dict[str, Any]:
     url = f"{ARENA_CLASS_BASE}/{item['slug']}/"
     source = Source(
         f"{source_id}_{item['slug']}",
@@ -42,16 +43,15 @@ async def _scrape_class_page(source_id: str, item: dict[str, str], sem: asyncio.
         "arena",
         description=f"HSReplay Arena {item['class_name']} class page.",
     )
-    async with sem:
-        scraped = await scrape_source_with_options(
-            source,
-            formats=["markdown", "html"],
-            only_main_content=True,
-            headers={
-                "Cookie": _cookie_header(),
-                "Accept-Language": "en-US,en;q=0.9",
-            },
-        )
+    scraped = await scrape_source_with_options(
+        source,
+        formats=["markdown", "html"],
+        only_main_content=True,
+        headers={
+            "Cookie": _cookie_header(),
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
     return {
         "ok": True,
         "url": url,
@@ -68,14 +68,23 @@ async def fetch_arena_class_pages_firecrawl(source_id: str = "hsreplay_arena_cla
     stats_by_class = {str(row.get("class")): row for row in stats.get("classes") or []}
     errors: list[str] = []
     sem = asyncio.Semaphore(3)
+    # Drain in-flight requests, but do not start queued pages after a refusal.
+    budget_refusal: ScrapeDoBudgetExceeded | None = None
 
     async def build(item: dict[str, str]) -> dict[str, Any]:
+        nonlocal budget_refusal
         firecrawl: dict[str, Any]
-        try:
-            firecrawl = await _scrape_class_page(source_id, item, sem)
-        except Exception as exc:
-            firecrawl = {"ok": False, "url": f"{ARENA_CLASS_BASE}/{item['slug']}/", "error": f"{type(exc).__name__}: {str(exc)[:180]}"}
-            errors.append(f"{item['slug']}: {firecrawl['error']}")
+        async with sem:
+            if budget_refusal is not None:
+                return {}
+            try:
+                firecrawl = await _scrape_class_page(source_id, item)
+            except ScrapeDoBudgetExceeded as exc:
+                budget_refusal = budget_refusal or exc
+                return {}
+            except Exception as exc:
+                firecrawl = {"ok": False, "url": f"{ARENA_CLASS_BASE}/{item['slug']}/", "error": f"{type(exc).__name__}: {str(exc)[:180]}"}
+                errors.append(f"{item['slug']}: {firecrawl['error']}")
         row = stats_by_class.get(item["class"]) or {}
         return {
             **item,
@@ -90,6 +99,8 @@ async def fetch_arena_class_pages_firecrawl(source_id: str = "hsreplay_arena_cla
         }
 
     classes = await asyncio.gather(*[build(item) for item in ARENA_CLASSES])
+    if budget_refusal is not None:
+        raise budget_refusal
     classes.sort(key=lambda row: float(row.get("win_rate") or 0), reverse=True)
     return {
         "type": "arena_class_pages",

@@ -420,6 +420,104 @@ def test_replay_lookups_are_repeated_only_every_three_days(datasets) -> None:
     assert payload["replay_checks"]["Old Druid"] != stale
 
 
+@pytest.mark.parametrize("has_cached_build", [True, False])
+def test_economy_catalog_run_tracks_replay_gaps_without_discarding_cache(
+    datasets, monkeypatch, has_cached_build
+) -> None:
+    from app.hsguru_deck_catalog_refresh import refresh_all_deck_catalogs
+
+    monkeypatch.setenv("HS_SCRAPE_DO_ECONOMY", "1")
+    write, read = datasets
+    fallback_id = "hsguru_deck_catalog_standard_fallback"
+    now = datetime(2026, 12, 8, tzinfo=UTC)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(hsguru_decks, "datetime", FrozenDateTime)
+    recent = (now - timedelta(days=1)).isoformat()
+    replay_row = {
+        **_row("Found Rogue", "FOUND"),
+        "source_id": "hsguru_replays",
+        "games": None,
+        "sample_source": "replays",
+        "sample_period": "black_empire",
+        "sample_fallback_for": "black_empire",
+        "updated_at": (now - timedelta(days=4)).isoformat(),
+    }
+    cached_rows = [replay_row] if has_cached_build else []
+    deferred = (
+        ["Unknown Druid"] if has_cached_build else ["Found Rogue", "Unknown Druid"]
+    )
+    write(
+        fallback_id,
+        {
+            **_catalog(fallback_id, "black_empire", cached_rows),
+            "fetched_at": now.isoformat(),
+            "replay_checks": {"Empty Mage": recent},
+        },
+    )
+    primary = AsyncMock(return_value=[_row("Popular Mage", "POPULAR")])
+    wider = AsyncMock(return_value=_page([]))
+    replays = AsyncMock(return_value=([], 0, [], [], None))
+    with (
+        patch(
+            "app.hsguru_deck_catalog_refresh.current_hsguru_deck_period",
+            return_value="black_empire",
+        ),
+        patch.object(hsguru_decks, "_current_deck_period", return_value="black_empire"),
+        patch.object(
+            hsguru_decks,
+            "_meta_archetypes",
+            side_effect=lambda fmt, **_: (
+                ["Found Rogue", "Empty Mage", "Unknown Druid"]
+                if fmt == "standard"
+                else []
+            ),
+        ),
+        patch.object(hsguru_decks, "_fetch_catalog_chunk", wider),
+        patch.object(hsguru_decks, "_fetch_replay_decks", replays),
+    ):
+        result = asyncio.run(
+            refresh_all_deck_catalogs(
+                refresh=primary,
+                join=lambda: {"joined": True},
+                load_persisted=lambda _: None,
+                catalog_periods=lambda: ("patch_36.6.3",),
+                period_formats=lambda _: ("standard",),
+            )
+        )
+
+    assert set(result["datasets"]) == {
+        "standard_legend",
+        "wild_legend",
+        "standard_all",
+        "wild_all",
+        "standard_all_patch_36.6.3",
+    }
+    assert result["archetype_join"] == {"joined": True}
+    assert wider.await_count > 0
+    replays.assert_not_awaited()
+    assert result["state"] == "partial" and result["errors"] == {}
+    summary = result["fallbacks"]["standard"]
+    assert summary["state"] == "partial" and summary["replay_fetched"] == 0
+    assert summary["deferred_replay_archetypes"] == deferred
+    assert (
+        result["fallbacks"]["standard_fallback_patch_36.6.3"][
+            "deferred_replay_archetypes"
+        ]
+        == deferred
+    )
+    payload = read(fallback_id)
+    assert payload["state"] == "partial"
+    assert payload["zero_sample_archetypes"] == ["Empty Mage"]
+    assert payload["missing_archetypes"] == deferred
+    assert payload["replay_checks"] == {"Empty Mage": recent}
+    assert payload["data"] == cached_rows
+
+
 def test_bans_replays_fall_back_to_the_release_window() -> None:
     with patch.object(
         hsguru_decks, "_current_deck_period", return_value="black_empire"

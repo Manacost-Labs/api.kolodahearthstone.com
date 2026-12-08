@@ -1,8 +1,8 @@
 [Unit]
-Description=Refresh HSGuru Tavern Brawl statistics every three hours
+Description=Refresh HSGuru Tavern Brawl statistics twice a day
 
 [Timer]
-OnCalendar=*-*-* 00/3:50:00 Europe/Warsaw
+OnCalendar=*-*-* 00,12:50:00 Europe/Warsaw
 AccuracySec=5min
 Persistent=false
 

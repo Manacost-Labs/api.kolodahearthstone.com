@@ -131,21 +131,46 @@ def log_http_error(
     logger.error(msg)
 
 
-async def resolve_proxy_egress_ip(proxy_url: str | None, *, check_url: str) -> str | None:
+def _guarded_request_hooks(
+    hooks: dict[str, list[Any]] | None, before_send: Callable[[], None]
+) -> dict[str, list[Any]]:
+    async def guard(_request: httpx.Request) -> None:
+        before_send()
+
+    events = dict(hooks or {})
+    # HTTPX runs request hooks again for redirects and authentication flows.
+    events["request"] = [*events.get("request", ()), guard]
+    return events
+
+
+async def resolve_proxy_egress_ip(
+    proxy_url: str | None,
+    *,
+    check_url: str,
+    before_proxy_send: Callable[[], None] | None = None,
+) -> str | None:
     if not proxy_url:
         return None
+    options = {}
+    if before_proxy_send is not None:
+        options["event_hooks"] = _guarded_request_hooks(None, before_proxy_send)
     try:
         async with httpx.AsyncClient(
             proxy=proxy_url,
             timeout=8.0,
             limits=httpx.Limits(max_keepalive_connections=0),
+            **options,
         ) as client:
+            if before_proxy_send is not None:
+                before_proxy_send()
             response = await client.get(check_url)
             if response.status_code == 407:
                 return "407-proxy-auth"
             response.raise_for_status()
             return response.text.strip()[:64]
     except Exception as exc:
+        if before_proxy_send is not None:
+            before_proxy_send()
         return f"unresolved({type(exc).__name__})"
 
 
@@ -161,6 +186,7 @@ async def resilient_http_get(
     proxy_check_url: str = "https://api.ipify.org",
     on_session_burn: Callable[[], None] | None = None,
     validate_body: Callable[[int, str], bool] | None = None,
+    before_proxy_send: Callable[[], None] | None = None,
 ) -> tuple[str, int, str]:
     """
     GET with exponential backoff, session burn on 403/401/429/WAF HTML, detailed logging.
@@ -171,11 +197,29 @@ async def resilient_http_get(
     last_status: int | None = None
     last_body = ""
 
+    async def proxy_ip(current_proxy: str | None) -> str | None:
+        if before_proxy_send is not None and current_proxy:
+            before_proxy_send()
+            return await resolve_proxy_egress_ip(
+                current_proxy, check_url=proxy_check_url, before_proxy_send=before_proxy_send
+            )
+        return await resolve_proxy_egress_ip(current_proxy, check_url=proxy_check_url)
+
     for attempt in range(1, max_attempts + 1):
         current_proxy_url = client_kwargs.get("proxy") or proxy_url
         proxy_used = bool(current_proxy_url)
+        options = client_kwargs
+        if proxy_used and before_proxy_send is not None:
+            options = {
+                **client_kwargs,
+                "event_hooks": _guarded_request_hooks(
+                    client_kwargs.get("event_hooks"), before_proxy_send
+                ),
+            }
         try:
-            async with httpx.AsyncClient(headers=req_headers, **client_kwargs) as client:
+            async with httpx.AsyncClient(headers=req_headers, **options) as client:
+                if proxy_used and before_proxy_send is not None:
+                    before_proxy_send()
                 response = await client.get(url)
                 last_status = response.status_code
                 last_body = response.text
@@ -188,7 +232,7 @@ async def resilient_http_get(
 
                 if blocked or quality_bad:
                     current_proxy_url = client_kwargs.get("proxy") or proxy_url
-                    ip = await resolve_proxy_egress_ip(current_proxy_url, check_url=proxy_check_url)
+                    ip = await proxy_ip(current_proxy_url)
                     log_http_error(
                         url=url,
                         status_code=response.status_code,
@@ -227,7 +271,7 @@ async def resilient_http_get(
             last_exc = exc
 
         current_proxy_url = client_kwargs.get("proxy") or proxy_url
-        ip = await resolve_proxy_egress_ip(current_proxy_url, check_url=proxy_check_url)
+        ip = await proxy_ip(current_proxy_url)
         log_http_error(
             url=url,
             status_code=last_status,

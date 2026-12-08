@@ -32,6 +32,7 @@ from app.scrape_do_backend import (
     ScrapeDoRequestError,
     ScrapeDoScrape,
 )
+from app.scrape_do_budget import ScrapeDoBudgetExceeded
 from app.scrapers.rotator import (
     reset_backend_circuits,
     residential_proxy_circuit_error,
@@ -226,6 +227,54 @@ def test_strict_direct_transport_ignores_environment_proxy_and_redirects() -> No
     client.get.assert_awaited_once()
 
 
+@pytest.mark.parametrize("channel", ["direct", "flaresolverr"])
+def test_proxyless_fallback_ignores_ambient_proxy_after_real_budget_denial(
+    monkeypatch, tmp_path, channel
+) -> None:
+    monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HS_SCRAPE_DO_TOKEN", "test-token")
+    monkeypatch.setenv("HS_SCRAPE_DO_MONTHLY_CREDIT_LIMIT", "215000")
+    monkeypatch.setenv("HS_SCRAPE_DO_PRIORITY_CREDIT_RESERVE", "0")
+    monkeypatch.setenv("HS_HSREPLAY_JSON_CHANNELS", f"scrape_do,{channel}")
+    monkeypatch.setenv("HS_RESIDENTIAL_PROXY_ENABLED", "0")
+    monkeypatch.setenv("HS_FLARESOLVERR_URL", "http://solver.invalid/v1")
+    for scheme in ("http", "https"):
+        monkeypatch.setenv(f"{scheme}_proxy", "http://residential.invalid:8888")
+        monkeypatch.setenv(f"{scheme.upper()}_PROXY", "http://residential.invalid:8888")
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("app.scrape_do_budget._opening", lambda _: (250000, 215000))
+    monkeypatch.setattr("app.meta_intelligence.budget.begin_attempt", lambda _url: None)
+    monkeypatch.setattr("app.hsreplay_client.hsreplay_cookies_for_fetch", list)
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("the paid send must be refused before I/O")
+
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", forbidden)
+    sends = []
+    dataset = {"data": [{"id": 1}]}
+
+    def transport(**options):
+        def respond(request):
+            sends.append((request.method, bool(options.get("proxy"))))
+            if channel == "flaresolverr":
+                assert "proxy" not in json.loads(request.content)
+                return httpx.Response(200, json={
+                    "status": "ok",
+                    "solution": {"status": 200, "response": json.dumps(dataset)},
+                })
+            return httpx.Response(200, json=dataset)
+
+        return httpx.MockTransport(respond)
+
+    # Keep HTTPX's real environment proxy selection while mocking every send.
+    monkeypatch.setattr("httpx._client.AsyncHTTPTransport", transport)
+    assert asyncio.run(
+        fetch_hsreplay_json("https://hsreplay.net/api/test", source_id="fixture-ambient-proxy")
+    ) == dataset
+    assert sends == [("POST" if channel == "flaresolverr" else "GET", False)]
+
+
 def test_trinket_slice_rejects_decoy_json_before_accepting_valid_channel() -> None:
     calls: list[str] = []
     valid_payload = json.dumps(
@@ -318,6 +367,47 @@ def test_cost_first_order_uses_scrape_do_before_residential_curl() -> None:
 
     assert result == {"series": {"data": [1]}}
     assert calls == ["flaresolverr", "scrape_do"]
+
+
+@pytest.mark.parametrize("with_free_channel", [False, True])
+def test_scrape_do_budget_denial_skips_paid_hsreplay_json_fallback(
+    with_free_channel: bool,
+) -> None:
+    url = "https://hsreplay.net/api/test"
+    channels = [("scrape_do", url), ("curl_cffi", url)]
+    if with_free_channel:
+        channels.append(("direct_unproxied", url))
+    calls = []
+
+    async def fetch(label: str, *_args, **_kwargs) -> str:
+        calls.append(label)
+        if label == "scrape_do":
+            raise ScrapeDoBudgetExceeded("monthly limit")
+        return '{"series": {"data": [1]}}'
+
+    with (
+        patch("app.hsreplay_client._channel_urls", return_value=channels),
+        patch(
+            "app.hsreplay_client._channel_uses_residential_proxy",
+            side_effect=lambda label, *_: label == "curl_cffi",
+        ),
+        patch("app.hsreplay_client._fetch_body_for_channel", side_effect=fetch),
+        patch("app.hsreplay_client.api_json_retry_delay_seconds", return_value=0),
+        patch("app.hsreplay_client.get_cached_hsreplay_json", return_value=None),
+        patch("app.hsreplay_client.set_cached_hsreplay_json"),
+    ):
+        if with_free_channel:
+            assert asyncio.run(
+                fetch_hsreplay_json(url, source_id="hsreplay_cards_legend_patch")
+            ) == {"series": {"data": [1]}}
+        else:
+            with pytest.raises(ScrapeDoBudgetExceeded):
+                asyncio.run(
+                    fetch_hsreplay_json(url, source_id="hsreplay_cards_legend_patch")
+                )
+
+    expected = ["scrape_do", "direct_unproxied"] if with_free_channel else ["scrape_do"]
+    assert calls == expected
 
 
 def test_cost_first_order_keeps_residential_curl_as_last_fallback() -> None:
@@ -495,6 +585,68 @@ def test_curl_connect_failure_has_no_retry_and_opens_circuit(status: int) -> Non
     assert caught.value.status_code == status
     assert calls == 1
     assert hsreplay_proxy_circuit_is_open()
+
+
+def test_curl_retry_does_not_send_after_shared_budget_refusal() -> None:
+    from app.hsreplay_client import _current_transport_state
+
+    refusal = ScrapeDoBudgetExceeded("monthly limit reached")
+    state = _current_transport_state()
+    sends = []
+
+    def get(url, **_kwargs):
+        sends.append(url)
+        with state.lock:
+            state.scrape_do_credit_refusal = refusal
+        return SimpleNamespace(status_code=403, text="Access denied")
+
+    curl_module = ModuleType("curl_cffi")
+    curl_module.requests = SimpleNamespace(get=get)  # type: ignore[attr-defined]
+    with (
+        patch.dict(sys.modules, {"curl_cffi": curl_module}),
+        patch("app.hsreplay_client.hsreplay_cookies_for_fetch", return_value=[]),
+        patch("app.hsreplay_client.assert_proxy_configured"),
+        patch("app.hsreplay_client.http_retry_attempts", return_value=2),
+        patch("app.hsreplay_client.proxy_url_for_source", return_value="http://proxy.invalid:1234"),
+        patch("app.hsreplay_client.burn_proxy_session"),
+        patch("app.hsreplay_client.time.sleep"),
+        pytest.raises(ScrapeDoBudgetExceeded) as error,
+    ):
+        _fetch_text_via_curl_cffi_sync("https://hsreplay.net/api/test", "hsreplay_cards")
+
+    assert error.value is refusal
+    assert sends == ["https://hsreplay.net/api/test"]
+
+
+def test_proxy_diagnostics_do_not_send_after_shared_budget_refusal() -> None:
+    from app.hsreplay_client import _current_transport_state, download_text
+
+    refusal = ScrapeDoBudgetExceeded("monthly limit reached")
+    url = "https://hsreplay.net/api/test"
+    proxy = "http://proxy.invalid:1234"
+    sends = []
+
+    async def get(request_url):
+        sends.append(request_url)
+        state = _current_transport_state()
+        with state.lock:
+            state.scrape_do_credit_refusal = refusal
+        return httpx.Response(403, text="Access denied", request=httpx.Request("GET", request_url))
+
+    client = AsyncMock()
+    client.__aenter__.return_value = client
+    client.get.side_effect = get
+    with (
+        patch("app.hsreplay_client.httpx_client_kwargs", return_value={"proxy": proxy}),
+        patch("app.hsreplay_client.proxy_url_for_source", return_value=proxy),
+        patch("app.hsreplay_client.burn_proxy_session"),
+        patch("app.scrapers.http_resilience.httpx.AsyncClient", return_value=client),
+        pytest.raises(ScrapeDoBudgetExceeded) as error,
+    ):
+        asyncio.run(download_text(url, source_id="hsreplay_cards"))
+
+    assert error.value is refusal
+    assert sends == [url]
 
 
 def test_reset_closes_proxy_circuit() -> None:

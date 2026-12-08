@@ -49,7 +49,12 @@ def test_docker_systemd_installer_covers_every_timer(tmp_path: Path) -> None:
         if line.startswith("enable --now ")
     )
     assert installed_timers == expected_timers
-    assert enabled_timers == expected_timers
+    opt_in_timers = {
+        "hs-data-api-docker-refresh-hsguru-streamers-decks.timer",
+        "hs-data-api-docker-refresh-hsguru-streamers-helix.timer",
+    }
+    assert opt_in_timers <= set(installed_timers)
+    assert enabled_timers == sorted(set(expected_timers) - opt_in_timers)
     assert calls[0] == "daemon-reload"
     assert (staged_systemd / "hs-data-api-docker.service").is_file()
     rebuild_service = (
@@ -416,6 +421,7 @@ FREQUENT_JOB_UNITS = {
     "hs-data-api-docker-plan-convergence": ("4m", "5min"),
     "hs-data-api-docker-reconcile-schedule-ledger": ("4m", "5min"),
     "hs-data-api-docker-refresh-hsguru-streamers": ("34m", "35min"),
+    "hs-data-api-docker-refresh-hsguru-streamers-helix": ("100s", "3min"),
 }
 
 

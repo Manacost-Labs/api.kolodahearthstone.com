@@ -14,12 +14,25 @@ from .storage import load_dataset
 
 PUBLIC_CACHE_CONTROL = "public, max-age=300, stale-while-revalidate=600"
 NO_STORE_CACHE_CONTROL = "no-store"
+_TIME_SENSITIVE_HSGURU_PATHS = frozenset({
+    "/v1/hsguru/meta",
+    "/v1/hsguru/archetypes",
+    "/v1/hsguru/brawl/meta",
+    "/v1/hsguru/brawl/decks",
+    "/v1/hsguru/class-matchups",
+    "/v1/hsguru/matchups",
+    "/v1/hsguru/matchups/slices",
+    "/v1/hsguru/mulligan",
+    "/v1/hsguru/mulligan/slices",
+})
 # A handler sets this on a degraded body (e.g. optional enrichment failed) so
 # the revision ETag never pins it; the header itself is not sent to clients.
 DEGRADED_RESPONSE_HEADER = "x-hs-degraded-response"
 
 
 def _no_store_path(path: str) -> bool:
+    if path.rstrip("/") in _TIME_SENSITIVE_HSGURU_PATHS:
+        return True
     return path.startswith(
         (
             "/v1/constructed/hsguru-deck",
@@ -40,6 +53,9 @@ def _no_store_path(path: str) -> bool:
 
 
 def _cacheable_path(path: str) -> bool:
+    if path.rstrip("/") in _TIME_SENSITIVE_HSGURU_PATHS:
+        # Slice or catalog freshness can change without another publication.
+        return False
     if path.startswith(("/v1/search", "/v1/materials/", "/v1/mcp")):
         return False
     if path.startswith("/v1/constructed/hsguru-deck"):
@@ -186,7 +202,7 @@ def _db_revision(path: str) -> str | None:
 
             return hsguru_matchups_revision()
         if path.startswith(("/v1/hsguru/streamers", "/v1/hsguru/streamer-decks")):
-            from .hsguru_streamers import latest_revision as hsguru_streamers_revision
+            from .hsguru_streamers import cache_revision as hsguru_streamers_revision
 
             return hsguru_streamers_revision()
         if path.startswith(("/v1/hsguru/mulligan", "/v1/hsguru/class-matchups")):

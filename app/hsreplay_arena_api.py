@@ -15,6 +15,7 @@ from .completeness import (
 )
 from .deck_decode import decode_deck_code
 from .hsreplay_client import fetch_hsreplay_json, get_hsreplay_json_target_headers
+from .scrape_do_budget import ScrapeDoBudgetExceeded
 from .storage import load_dataset
 
 logger = logging.getLogger(__name__)
@@ -461,6 +462,8 @@ async def fetch_arena_card_tiers(
                 "backend": "hsreplay_api",
             },
         }
+    except ScrapeDoBudgetExceeded:
+        raise
     except Exception as exc:
         logger.warning("HSReplay arena card tiers API failed for %s: %s", source_id, exc)
         raise RuntimeError(

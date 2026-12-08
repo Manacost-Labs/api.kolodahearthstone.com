@@ -10,6 +10,7 @@ from .completeness import (
 )
 from .firecrawl_backend import scrape_source
 from .hsreplay_client import fetch_hsreplay_json, get_hsreplay_json_target_headers
+from .scrape_do_budget import ScrapeDoBudgetExceeded
 from .sources import Source
 
 HSREPLAY_ANALYTICS_BASE = "https://hsreplay.net/analytics/query"
@@ -198,6 +199,8 @@ async def fetch_hsreplay_meta_archetypes(source: Source) -> dict[str, Any]:
             "markdown_length": len(scraped.markdown),
             "credits_used": scraped.metadata.get("creditsUsed"),
         }
+    except ScrapeDoBudgetExceeded:
+        raise
     except Exception as exc:
         firecrawl_page = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:180]}"}
     cache_key = f"meta-archetypes:{source.fragment or source.id}"

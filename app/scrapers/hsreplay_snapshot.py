@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from ..sources import Source
 
 _EXTRACT_JS = """
@@ -75,13 +77,14 @@ _LOAD_ERROR_MARKERS = (
 )
 
 
-async def dismiss_consent(page) -> None:
+async def dismiss_consent(page, check_egress: Callable[[], None]) -> None:
     for sel in (
         "#onetrust-accept-btn-handler",
         'button:has-text("Consent")',
         'button:has-text("AGREE")',
         'button:has-text("Accept all")',
     ):
+        check_egress()
         try:
             await page.click(sel, timeout=2500)
             await page.wait_for_timeout(1000)
@@ -90,16 +93,17 @@ async def dismiss_consent(page) -> None:
             continue
 
 
-async def scroll_for_lazy_content(page, source: Source) -> None:
+async def scroll_for_lazy_content(page, source: Source, check_egress: Callable[[], None]) -> None:
     scroll_pages = 7 if source.id.startswith("hsreplay_cards_") else 6
     if source.id == "hsreplay_arena_cards_advanced":
         scroll_pages = 15
     for _ in range(scroll_pages):
+        check_egress()
         await page.evaluate("window.scrollBy(0, Math.max(window.innerHeight, 900))")
         await page.wait_for_timeout(1200)
 
 
-async def _wait_data_loaded(page, source: Source) -> None:
+async def _wait_data_loaded(page, source: Source, check_egress: Callable[[], None]) -> None:
     try:
         await page.wait_for_selector("#react-root", state="attached", timeout=15000)
     except Exception:
@@ -123,6 +127,7 @@ async def _wait_data_loaded(page, source: Source) -> None:
             else:
                 return
         for label in ("All Players", "Все игроки", "All Minion Types"):
+            check_egress()
             try:
                 await page.click(f"text={label}", timeout=2000)
                 await page.wait_for_timeout(2000)
@@ -131,14 +136,16 @@ async def _wait_data_loaded(page, source: Source) -> None:
         await page.wait_for_timeout(4000)
 
 
-async def capture_hsreplay_snapshot(page, source: Source) -> dict:
+async def capture_hsreplay_snapshot(
+    page, source: Source, *, check_egress: Callable[[], None]
+) -> dict:
     if source.site != "hsreplay":
         return {}
-    await dismiss_consent(page)
+    await dismiss_consent(page, check_egress)
     await page.wait_for_timeout(3000)
-    await _wait_data_loaded(page, source)
-    await scroll_for_lazy_content(page, source)
-    await _wait_data_loaded(page, source)
+    await _wait_data_loaded(page, source, check_egress)
+    await scroll_for_lazy_content(page, source, check_egress)
+    await _wait_data_loaded(page, source, check_egress)
     await page.wait_for_timeout(2000)
     data = await page.evaluate(_EXTRACT_JS)
     return data if isinstance(data, dict) else {}

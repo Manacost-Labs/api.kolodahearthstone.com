@@ -14,6 +14,7 @@ from app.hearthstone_decks import (
     fetch_hearthstone_decks,
 )
 from app.proxy_errors import ProxyPaymentRequiredError
+from app.scrape_do_budget import ScrapeDoBudgetExceeded
 from app.source_validators import validate_structured
 from app.sources import SOURCE_BY_ID, Source
 from app.structured_schema import StructuredSchemaError, validate_structured_schema
@@ -536,6 +537,29 @@ def test_validated_cloud_lists_avoid_residential_and_reuse_cached_codes() -> Non
     assert all(deck["deck_code_reused"] for deck in structured["decks"])
     assert len(provider_urls) == 2
     assert provider.await_count == 2
+    residential.assert_not_awaited()
+
+
+def test_budget_denial_stops_residential_list_fallback() -> None:
+    with (
+        patch(
+            "app.hearthstone_decks._fetch_wordpress_lists",
+            new=_wordpress_unavailable(),
+        ),
+        patch("app.hearthstone_decks.load_dataset", return_value=_cached_dataset()),
+        patch(
+            "app.hearthstone_decks.scrape_source_with_options",
+            new=AsyncMock(side_effect=ScrapeDoBudgetExceeded("monthly limit")),
+        ) as cloud,
+        patch(
+            "app.hearthstone_decks._fetch_residential_html",
+            new=AsyncMock(return_value=""),
+        ) as residential,
+        pytest.raises(ScrapeDoBudgetExceeded),
+    ):
+        asyncio.run(fetch_hearthstone_decks(SOURCE))
+
+    cloud.assert_awaited_once()
     residential.assert_not_awaited()
 
 

@@ -97,8 +97,7 @@ def hsguru_brawl_meta(
     ),
 ) -> dict[str, Any]:
     """Archetype winrate, popularity, games, turns, duration and climbing speed
-    of the current Tavern Brawl (`format=-1&period=brawl`), refreshed every
-    three hours. `meta.count` is the number of archetypes after `min_games`."""
+    of the current Tavern Brawl (`format=-1&period=brawl`), refreshed twice daily. `meta.count` is the number of archetypes after `min_games`."""
     return _respond(
         BRAWL_SOURCE_ID,
         lambda structured: views.brawl_meta(

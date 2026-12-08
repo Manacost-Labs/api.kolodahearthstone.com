@@ -97,7 +97,7 @@ def test_bg_comp_detail_snapshot() -> None:
     }
 
 
-async def _fake_scrape(_source_id: str, item: dict[str, str], _sem: object) -> dict:
+async def _fake_scrape(_source_id: str, item: dict[str, str]) -> dict:
     return {
         "ok": True,
         "url": f"https://hsreplay.net/arena/{item['slug']}/",

@@ -11,6 +11,7 @@ from ..config import (
     request_timeout_seconds,
 )
 from ..hsreplay_auth import hsreplay_cookies_for_fetch
+from ..scrape_do_budget import check_paid_provider_send
 from ..sources import Source
 from .base import FetchResult
 from .flaresolverr_session import FlareSolverrSession, flaresolverr_request_timeout_ms
@@ -68,7 +69,9 @@ async def fetch_via_flaresolverr(
             payload["wait"] = effective_wait_ms
 
     timeout = httpx.Timeout(request_timeout_seconds() + 30.0)
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+        if proxy:
+            check_paid_provider_send(source.url)
         response = await client.post(flaresolverr_url(), json=payload)
         response.raise_for_status()
         body = response.json()
@@ -102,6 +105,8 @@ async def fetch_via_flaresolverr(
                 retry_payload["wait"] = max(
                     int(retry_payload.get("wait") or 0), base_wait + 15000
                 )
+                if proxy:
+                    check_paid_provider_send(source.url)
                 try:
                     retry_resp = await client.post(
                         flaresolverr_url(), json=retry_payload

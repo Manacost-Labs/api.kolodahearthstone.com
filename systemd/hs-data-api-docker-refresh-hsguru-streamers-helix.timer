@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh Twitch live status every five minutes (opt-in economy mode)
+
+[Timer]
+OnCalendar=*-*-* *:02/5:00 Europe/Warsaw
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

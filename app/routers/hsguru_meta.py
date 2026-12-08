@@ -11,12 +11,21 @@ from ..hsguru_meta_matrix import (
     MIN_GAMES,
     PERIODS,
     SOURCE_ID,
+    matrix_slice_cadence_hours,
 )
 from ..storage import load_dataset
 from .models import ApiMeta, timestamp_is_stale
 
 router = APIRouter(prefix="/v1/hsguru", tags=["v1-hsguru"])
 ANALYSIS_SOURCE_ID = "hsguru_archetype_analysis"
+# The Warsaw slot can be an hour later after DST. Allow the 160-minute
+# collection timeout and five minutes of systemd timer accuracy on top.
+MATRIX_STALE_GRACE_HOURS = 4
+
+
+class HsguruMetaSliceMeta(ApiMeta):
+    expected_refresh_hours: int | None = None
+    stale_after_hours: int | None = None
 
 
 def _dataset_api_meta(
@@ -117,7 +126,7 @@ def hsguru_meta(
         row for row in selected.get("rows") or []
         if int(row.get("games") or 0) >= min_games
     ]
-    fetched_at = dataset.get("fetched_at") or structured.get("fetched_at")
+    fetched_at = selected.get("fetched_at") or dataset.get("fetched_at") or structured.get("fetched_at")
     discovered_patch = str(
         (structured.get("patch_discovery") or {}).get("selected_period") or ""
     )
@@ -138,11 +147,30 @@ def hsguru_meta(
     )
     if current_period not in allowed_periods:
         current_period = discovered_patch
-    response_meta = ApiMeta(
+    economy = structured.get("scheduled_economy")
+    expected_refresh_hours = (
+        matrix_slice_cadence_hours(
+            period,
+            current_period=current_period,
+            patch_period=discovered_patch,
+            rank=rank,
+            coin=coin,
+        )
+        if economy
+        else None
+    )
+    stale_after_hours = (
+        expected_refresh_hours + MATRIX_STALE_GRACE_HOURS
+        if expected_refresh_hours is not None
+        else None
+    )
+    response_meta = HsguruMetaSliceMeta(
         source_id=SOURCE_ID,
         fetched_at=fetched_at,
-        stale=timestamp_is_stale(fetched_at, max_age_hours=36),
+        stale=timestamp_is_stale(fetched_at, max_age_hours=stale_after_hours or 36),
         count=len(items),
+        expected_refresh_hours=expected_refresh_hours,
+        stale_after_hours=stale_after_hours,
     ).model_dump(exclude_none=True)
     response_meta.update(
         {
@@ -151,6 +179,8 @@ def hsguru_meta(
             "current_patch_period": discovered_patch or None,
         }
     )
+    if economy:
+        response_meta["scheduled_economy"] = economy
     return {
         "data": {
             "format": format_name,
@@ -243,11 +273,29 @@ def hsguru_current_archetypes(
 
     rows.sort(key=sort_key, reverse=order == "desc")
     total = len(rows)
-    fetched_at = dataset.get("fetched_at") or structured.get("fetched_at")
+    catalog_period = period or current_period
+    acquisition_times = [
+        item["fetched_at"]
+        for item in catalog.get("acquisition") or []
+        if item.get("fetched_at")
+        and (format_name == "all" or item.get("format") == format_name)
+    ]
+    fetched_at = (
+        min(acquisition_times)
+        if acquisition_times
+        else dataset.get("fetched_at") or structured.get("fetched_at")
+    )
+    max_age_hours = 36
+    if structured.get("scheduled_economy"):
+        max_age_hours = matrix_slice_cadence_hours(
+            catalog_period,
+            current_period=current_period,
+            patch_period=current_patch_period or "",
+        ) + MATRIX_STALE_GRACE_HOURS
     response_meta = ApiMeta(
         source_id=SOURCE_ID,
         fetched_at=fetched_at,
-        stale=timestamp_is_stale(fetched_at, max_age_hours=36),
+        stale=timestamp_is_stale(fetched_at, max_age_hours=max_age_hours),
         count=total,
         limit=limit,
         offset=offset,

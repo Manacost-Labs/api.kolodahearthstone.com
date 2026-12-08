@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from . import provider_usage
 from .config import decodo_api_key, decodo_request_limit
+from .scrape_do_budget import check_paid_provider_send
 from .storage import root_dir
 
 DECODO_URL = "https://data.decodo.com/v1/scrape"
@@ -131,6 +132,7 @@ def scrape_url_sync(
         },
     )
     timeout = min(150.0, max(15.0, (timeout_ms or 60_000) / 1000))
+    check_paid_provider_send(url)
     _reserve_request()
     started = time.monotonic()
     usage = {
@@ -140,6 +142,7 @@ def scrape_url_sync(
         "render": render,
         "cost_basis": "estimated",
     }
+    check_paid_provider_send(url)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)

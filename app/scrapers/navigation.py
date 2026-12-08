@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from ..config import request_timeout_seconds
+from ..scrape_do_budget import check_paid_provider_send
 from ..sources import Source
 from .base import FetchResult
 from .hsreplay_snapshot import capture_hsreplay_snapshot
@@ -97,10 +99,13 @@ async def _wait_content(page, source: Source, timeout_ms: int) -> None:
     await page.wait_for_timeout(3000)
 
 
-async def _apply_cards_filters(page, source: Source) -> None:
+async def _apply_cards_filters(
+    page, source: Source, check_egress: Callable[[], None]
+) -> None:
     if "rankrange=gold" not in (source.fragment or "").lower():
         return
     for label in ("Gold", "GOLD", "Золото"):
+        check_egress()
         try:
             await page.click(f"text={label}", timeout=3000)
             await page.wait_for_timeout(2000)
@@ -114,10 +119,15 @@ async def navigate_page(
     source: Source,
     *,
     backend: str = "patchright",
+    proxy_used: bool = False,
 ) -> FetchResult:
     timeout_ms = int(request_timeout_seconds() * 1000)
     target_url = source.url if source.fragment else source.fetch_url
     api_payloads: list[tuple[str, Any]] = []
+
+    def check_egress() -> None:
+        if proxy_used:
+            check_paid_provider_send(target_url)
 
     async def on_response(response) -> None:
         if response.status != 200 or not _capture_api_response(response.url):
@@ -141,9 +151,11 @@ async def navigate_page(
         wait_until = "networkidle"
     else:
         wait_until = "domcontentloaded"
+    check_egress()
     try:
         await page.goto(target_url, wait_until=wait_until, timeout=timeout_ms)
     except Exception:
+        check_egress()
         await page.goto(target_url, wait_until="domcontentloaded", timeout=timeout_ms)
 
     await _wait_cloudflare(page, timeout_ms)
@@ -152,6 +164,7 @@ async def navigate_page(
     await _wait_content(page, source, timeout_ms)
 
     if source.fragment and "#" not in page.url:
+        check_egress()
         await page.evaluate(
             "(hash) => { window.location.hash = hash; }",
             f"#{source.fragment}",
@@ -161,7 +174,7 @@ async def navigate_page(
         await _wait_content(page, source, min(timeout_ms, 90000))
 
     if source.id.startswith("hsreplay_cards_"):
-        await _apply_cards_filters(page, source)
+        await _apply_cards_filters(page, source, check_egress)
         await page.wait_for_timeout(3000)
 
     try:
@@ -187,6 +200,7 @@ async def navigate_page(
         from ..hsreplay_cards_api import _analytics_card_list_url
 
         api_url = _analytics_card_list_url(source)
+        check_egress()
         try:
             payload = await page.evaluate(
                 """async (url) => {
@@ -201,7 +215,7 @@ async def navigate_page(
         except Exception as exc:
             logger.warning("direct card_list fetch failed: %s", exc)
 
-    snapshot = await capture_hsreplay_snapshot(page, source)
+    snapshot = await capture_hsreplay_snapshot(page, source, check_egress=check_egress)
     html = await page.content()
     return FetchResult(
         html=html,

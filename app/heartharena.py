@@ -11,6 +11,7 @@ from bs4 import BeautifulSoup
 from .cards_index import card_from_id
 from .firecrawl_backend import scrape_source_with_options
 from .proxy_errors import ProxyPaymentRequiredError, proxy_tunnel_error
+from .scrape_do_budget import ScrapeDoBudgetExceeded
 from .scrapers.proxy import httpx_client_kwargs
 from .source_contracts import contract_quality_ok
 from .source_validators import validate_structured
@@ -217,6 +218,8 @@ async def _fetch_heartharena_cloud(source: Source) -> tuple[str, str]:
             if not _heartharena_html_is_usable(html_content):
                 raise RuntimeError("provider response failed the HearthArena contract")
             return html_content, scraped.backend
+        except ScrapeDoBudgetExceeded:
+            raise
         except Exception as exc:  # noqa: BLE001 - try the locale-neutral page
             errors.append(type(exc).__name__)
     raise RuntimeError(
@@ -240,6 +243,8 @@ async def fetch_heartharena_tierlist(source: Source) -> dict[str, Any]:
     errors: list[str] = []
     try:
         html_content, backend = await _fetch_heartharena_cloud(source)
+    except ScrapeDoBudgetExceeded:
+        raise
     except Exception as exc:  # noqa: BLE001 - residential is an independent route
         errors.append(f"cloud:{type(exc).__name__}")
     else:

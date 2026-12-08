@@ -7,6 +7,7 @@ from ..config import (
     scrapling_solve_cloudflare,
     scrapling_timeout_ms,
 )
+from ..scrape_do_budget import check_paid_provider_send
 from ..sources import Source
 from .base import FetchResult
 from .proxy import assert_proxy_configured, residential_proxy_url
@@ -44,6 +45,7 @@ def _scrapling_fetch_sync(source: Source, proxy: str | None) -> FetchResult:
         kwargs["wait_selector_state"] = "attached"
     if proxy:
         kwargs["proxy"] = proxy
+        check_paid_provider_send(target)
     page = StealthyFetcher.fetch(target, **kwargs)
     html = str(getattr(page, "html_content", "") or "")
     if not html.strip():

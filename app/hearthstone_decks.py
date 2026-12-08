@@ -16,6 +16,7 @@ from bs4 import BeautifulSoup
 from .deck_decode import first_deck_code_from_text
 from .firecrawl_backend import FirecrawlScrape, scrape_source_with_options
 from .proxy_errors import ProxyPaymentRequiredError, proxy_tunnel_error
+from .scrape_do_budget import ScrapeDoBudgetExceeded
 from .scrapers.http_resilience import is_session_blocked
 from .scrapers.proxy import httpx_client_kwargs
 from .source_contracts import contract_quality_ok
@@ -575,6 +576,8 @@ async def _fetch_list_page(
             page_url,
             accept_html=accept_html,
         )
+    except ScrapeDoBudgetExceeded:
+        raise
     except Exception as exc:  # noqa: BLE001 - residential is independent
         cloud_error = exc
         logger.warning(

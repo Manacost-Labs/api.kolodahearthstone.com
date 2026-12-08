@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from starlette.testclient import TestClient
@@ -609,6 +610,96 @@ def test_refresh_reads_due_targets_and_skips_fresh_ones(isolated) -> None:
     assert _count(isolated, store.SNAPSHOTS) == 4
 
 
+def test_economy_refresh_prioritizes_archetype_cards_and_keeps_cached_details(
+    isolated, monkeypatch
+) -> None:
+    save_dataset(
+        "hsguru_meta_matrix",
+        _matrix(
+            {
+                ("standard", rank, "black_empire", coin): [("Dragon Warrior", 15000)]
+                for rank in ("all", "legend", "top_5k")
+                for coin in ("any_player", "on_coin", "going_first")
+            }
+        ),
+    )
+    monkeypatch.delenv("HS_SCRAPE_DO_ECONOMY", raising=False)
+    _refresh()
+    monkeypatch.setenv("HS_SCRAPE_DO_ECONOMY", "1")
+    calls: list[str] = []
+    _refresh(now=NOW + timedelta(days=14), calls=calls)
+    filters = [parse_qs(urlparse(url).query) for url in calls]
+    assert all(
+        "archetype" in query and "opponent_class" not in query for query in filters
+    )
+    assert all("/card-stats?" in url for url in calls)
+    assert {query["rank"][0] for query in filters[:3]} == {"all", "legend", "top_5k"}
+    assert all("player_has_coin" not in query for query in filters[:3])
+    assert {
+        (query["rank"][0], query["player_has_coin"][0]) for query in filters[3:]
+    } == {
+        ("all", "yes"),
+        ("all", "no"),
+        ("legend", "yes"),
+        ("legend", "no"),
+    }
+
+    detail = mulligan.get_statistics(
+        mulligan.Selector(
+            kind="cards",
+            subject_type="archetype",
+            format_name="standard",
+            archetype="Dragon Warrior",
+            deck_id=None,
+            rank="top_5k",
+            period="black_empire",
+            coin="on_coin",
+        ),
+    )
+    assert detail is not None and detail["rows"] and detail["active"] is False
+
+
+def test_economy_coin_waits_for_longer_ttl_even_when_cumulative_sample_grows(
+    isolated, monkeypatch
+) -> None:
+    monkeypatch.setenv("HS_SCRAPE_DO_ECONOMY", "true")
+
+    def set_games(games):
+        save_dataset(
+            "hsguru_meta_matrix",
+            _matrix(
+                {
+                    ("standard", "all", "black_empire", coin): [
+                        ("Dragon Warrior", games)
+                    ]
+                    for coin in ("any_player", "on_coin")
+                }
+            ),
+        )
+
+    set_games(5000)
+    _refresh()
+    set_games(10000)
+    calls: list[str] = []
+    _refresh(now=NOW + timedelta(days=8), calls=calls)
+    assert len(calls) == 1 and "player_has_coin" not in calls[0]
+    calls.clear()
+    _refresh(now=NOW + timedelta(days=14), calls=calls)
+    assert len(calls) == 1 and "player_has_coin=yes" in calls[0]
+
+
+def test_economy_empty_plan_does_not_run_previously_scheduled_details(
+    isolated, monkeypatch
+) -> None:
+    monkeypatch.delenv("HS_SCRAPE_DO_ECONOMY", raising=False)
+    _refresh()
+    monkeypatch.setenv("HS_SCRAPE_DO_ECONOMY", "1")
+    save_dataset("hsguru_meta_matrix", _matrix({}))
+    calls: list[str] = []
+    result = _refresh(now=NOW + timedelta(days=14), calls=calls)
+    assert result["targets_due"] == 0 and not calls
+
+
 def test_failures_back_off_and_page_budget_is_reported(isolated) -> None:
     pages = {**PAGES, "card-stats?archetype=": RuntimeError("free=x; paid=budget")}
     result = _refresh(pages, max_pages=3)
@@ -678,6 +769,49 @@ def client(isolated):
     from app.main import app
 
     return TestClient(app)
+
+
+def test_economy_coin_slice_stays_fresh_between_hourly_refresh_slots(isolated, monkeypatch) -> None:
+    from app.main import app
+
+    monkeypatch.setenv("HS_SCRAPE_DO_ECONOMY", "1")
+    save_dataset(
+        "hsguru_meta_matrix",
+        _matrix({
+            ("standard", "all", "past_week", coin): [("Dragon Warrior", 15000)]
+            for coin in ("any_player", "on_coin")
+        }),
+    )
+    captured = NOW.replace(minute=30)
+    _refresh(now=captured)
+
+    first_slot = captured + timedelta(days=6, minutes=-5)
+    calls: list[str] = []
+    _refresh(now=first_slot, calls=calls)
+    assert all("player_has_coin=yes" not in url for url in calls)
+    params = {
+        "archetype": "Dragon Warrior",
+        "format": "standard",
+        "rank": "all",
+        "period": "past_week",
+        "coin": "on_coin",
+    }
+    http = TestClient(app)
+    monkeypatch.setattr(mulligan, "_now", lambda: captured + timedelta(days=6, minutes=1))
+    before = http.get("/v1/hsguru/mulligan", params=params)
+    assert before.status_code == 200 and before.headers["cache-control"] == "no-store"
+    assert before.json()["meta"]["fetched_at"] == captured.isoformat()
+    assert before.json()["meta"]["stale"] is False
+
+    next_slot = first_slot + timedelta(hours=1)
+    calls.clear()
+    _refresh(now=next_slot, calls=calls)
+    assert any("player_has_coin=yes" in url for url in calls)
+    monkeypatch.setattr(mulligan, "_now", lambda: next_slot)
+    after = http.get("/v1/hsguru/mulligan", params=params).json()
+    assert after["meta"]["fetched_at"] == next_slot.isoformat()
+    assert after["meta"]["stale"] is False
+    assert after["data"]["snapshot_id"] == before.json()["data"]["snapshot_id"]
 
 
 def test_mulligan_endpoint_contract(client) -> None:

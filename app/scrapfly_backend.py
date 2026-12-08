@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from . import provider_usage
 from .config import scrapfly_timeout_seconds
+from .scrape_do_budget import ScrapeDoBudgetExceeded, check_paid_provider_send
 from .scrapfly_keys import (
     acquire_scrapfly_key,
     is_scrapfly_credit_error,
@@ -114,6 +115,7 @@ def _scrape_once(
             "Accept": "application/json",
         },
     )
+    check_paid_provider_send(url)
     try:
         with urllib.request.urlopen(
             request,
@@ -238,6 +240,8 @@ def scrape_url_sync(
                 screenshot=screenshot,
                 full_screenshot=full_screenshot,
             )
+        except ScrapeDoBudgetExceeded:
+            raise
         except Exception as exc:
             reason, status = _failure_reason(exc)
             provider_usage.record_call(

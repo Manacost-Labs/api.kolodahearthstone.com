@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 from . import provider_usage
 from .config import scrape_do_timeout_seconds, scrape_do_token
+from .scrape_do_budget import ScrapeDoBudgetExceeded, open_budgeted
 
 _lab_receipt: ContextVar[dict | None] = ContextVar("scrape_do_lab_receipt", default=None)
 
@@ -179,6 +180,8 @@ def _scrape_url_sync(
     token = scrape_do_token()
     if not token:
         raise RuntimeError("Scrape.do token is not configured")
+    # Scrape.do implicitly enables rendering for a screenshot.
+    render = render or screenshot
     params = {
         "token": token,
         "url": url,
@@ -229,9 +232,11 @@ def _scrape_url_sync(
             (_clamp_timeout_ms(timeout_ms) / 1000) + 15,
         )
     try:
-        with urllib.request.urlopen(
+        with open_budgeted(
             request,
             timeout=request_timeout,
+            token=token,
+            target_url=url,
         ) as response:
             _capture_lab_receipt(response.headers, int(response.status))
             raw = response.read()
@@ -348,7 +353,7 @@ def _recorded_scrape_url_sync(url: str, **kwargs) -> ScrapeDoScrape:
     """One Scrape.do HTTP call plus its provider-usage ledger row."""
     if not scrape_do_token():
         return _scrape_url_sync(url, **kwargs)
-    render = bool(kwargs.get("render", True))
+    render = bool(kwargs.get("render", True) or kwargs.get("screenshot", False))
     super_proxy = bool(kwargs.get("super_proxy", False))
     usage = {
         "url": url,
@@ -388,6 +393,8 @@ def _recorded_scrape_url_sync(url: str, **kwargs) -> ScrapeDoScrape:
             **usage,
         )
         raise
+    except ScrapeDoBudgetExceeded:
+        raise  # the shared ledger owns reservation and uncertain receipt accounting
     except Exception as exc:
         provider_usage.record_call(
             "scrape_do", outcome="failed", reason=type(exc).__name__, **usage
@@ -427,6 +434,11 @@ def scrape_url_sync(url: str, **kwargs) -> ScrapeDoScrape:
         receipt.update(credits=result.request_cost, basis=result.cost_basis, status=result.status_code)
         outcome = "response"
         return replace(result, acquisition_id=identity)
+    except ScrapeDoBudgetExceeded as error:
+        if not error.submitted:
+            receipt.update(credits=0, basis="not_sent")
+            outcome = "budget_refused"
+        raise
     finally:
         _lab_receipt.reset(token)
         finish_attempt(identity, credits=receipt.get("credits"),
