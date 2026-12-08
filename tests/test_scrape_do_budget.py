@@ -25,11 +25,19 @@ class Response(io.BytesIO):
 
 @pytest.fixture
 def local_budget(tmp_path, monkeypatch):
+    from app.hsreplay_client import _transport_state
+
     monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HS_SCRAPE_DO_TOKEN", "test-token")
     monkeypatch.setenv("HS_SCRAPE_DO_MONTHLY_CREDIT_LIMIT", "1000")
     monkeypatch.setenv("HS_SCRAPE_DO_PRIORITY_CREDIT_RESERVE", "0")
     monkeypatch.setattr("app.meta_intelligence.budget.begin_attempt", lambda _url: None)
+    # These are independent ledger checks, not all slices of one refresh.
+    refresh_context = _transport_state.set(None)
+    try:
+        yield
+    finally:
+        _transport_state.reset(refresh_context)
 
 
 def snapshot(used: int):
