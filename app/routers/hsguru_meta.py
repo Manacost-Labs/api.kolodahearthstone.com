@@ -18,6 +18,14 @@ from .models import ApiMeta, timestamp_is_stale
 
 router = APIRouter(prefix="/v1/hsguru", tags=["v1-hsguru"])
 ANALYSIS_SOURCE_ID = "hsguru_archetype_analysis"
+# The Warsaw slot can be an hour later after DST. Allow the 160-minute
+# collection timeout and five minutes of systemd timer accuracy on top.
+MATRIX_STALE_GRACE_HOURS = 4
+
+
+class HsguruMetaSliceMeta(ApiMeta):
+    expected_refresh_hours: int | None = None
+    stale_after_hours: int | None = None
 
 
 def _dataset_api_meta(
@@ -140,15 +148,29 @@ def hsguru_meta(
     if current_period not in allowed_periods:
         current_period = discovered_patch
     economy = structured.get("scheduled_economy")
-    max_age_hours = matrix_slice_cadence_hours(
-        period, current_period=current_period, patch_period=discovered_patch,
-        rank=rank, coin=coin,
-    ) if economy else 36
-    response_meta = ApiMeta(
+    expected_refresh_hours = (
+        matrix_slice_cadence_hours(
+            period,
+            current_period=current_period,
+            patch_period=discovered_patch,
+            rank=rank,
+            coin=coin,
+        )
+        if economy
+        else None
+    )
+    stale_after_hours = (
+        expected_refresh_hours + MATRIX_STALE_GRACE_HOURS
+        if expected_refresh_hours is not None
+        else None
+    )
+    response_meta = HsguruMetaSliceMeta(
         source_id=SOURCE_ID,
         fetched_at=fetched_at,
-        stale=timestamp_is_stale(fetched_at, max_age_hours=max_age_hours),
+        stale=timestamp_is_stale(fetched_at, max_age_hours=stale_after_hours or 36),
         count=len(items),
+        expected_refresh_hours=expected_refresh_hours,
+        stale_after_hours=stale_after_hours,
     ).model_dump(exclude_none=True)
     response_meta.update(
         {

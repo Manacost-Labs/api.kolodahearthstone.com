@@ -14,7 +14,7 @@ from bs4 import BeautifulSoup
 from .cards_index import card_from_id
 from .firecrawl_backend import scrape_source_with_options
 from .proxy_errors import ProxyPaymentRequiredError, proxy_tunnel_error
-from .scrape_do_budget import economy_enabled
+from .scrape_do_budget import ScrapeDoBudgetExceeded, economy_enabled
 from .scrapers.proxy import httpx_client_kwargs
 from .source_contracts import contract_quality_ok
 from .sources import Source
@@ -298,6 +298,9 @@ async def _fetch_metastats_class(
                     class_name,
                 ),
             )
+        except ScrapeDoBudgetExceeded:
+            proxy_unavailable.set()
+            raise
         except Exception as exc:  # noqa: BLE001 - residential is independent
             logger.warning(
                 "MetaStats cloud class fetch failed class=%s error=%s",
@@ -353,6 +356,8 @@ async def fetch_metastats_decks(source: Source) -> dict[str, Any]:
     by_class: dict[str, list[dict[str, Any]]] = {}
     class_backends: dict[str, str] = {}
     for class_name, result in zip(CLASSES, results, strict=True):
+        if isinstance(result, ScrapeDoBudgetExceeded):
+            raise result
         if isinstance(result, BaseException):
             logger.warning(
                 "MetaStats class unavailable class=%s error=%s",
@@ -487,6 +492,8 @@ async def fetch_metastats_matchups(source: Source) -> dict[str, Any]:
                 parse_metastats_matchups(candidate),
             ),
         )
+    except ScrapeDoBudgetExceeded:
+        raise
     except Exception as exc:  # noqa: BLE001 - residential is an independent route
         logger.warning(
             "MetaStats cloud matchup fetch failed error=%s",

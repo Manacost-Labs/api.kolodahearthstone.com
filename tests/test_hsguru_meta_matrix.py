@@ -2413,3 +2413,52 @@ def test_v1_matrix_meta_uses_selected_slice_timestamp_and_not_dataset_timestamp(
         == (fetched - timedelta(hours=40)).isoformat()
     )
     assert response.json()["meta"]["stale"] is True
+    assert "expected_refresh_hours" not in response.json()["meta"]
+    assert "stale_after_hours" not in response.json()["meta"]
+
+
+@pytest.mark.parametrize(
+    ("rank", "period", "coin", "cadence", "age", "stale"),
+    [
+        ("legend", "past_3_hours", "any_player", 12, 13, False),
+        ("legend", "past_6_hours", "on_coin", 24, 25, False),
+        ("all", "past_30_days", "any_player", 72, 75.5, False),
+        ("all", "past_30_days", "any_player", 72, 77, True),
+    ],
+)
+def test_v1_economy_freshness_accounts_for_job_runtime_and_dst(
+    monkeypatch, rank, period, coin, cadence, age, stale
+) -> None:
+    now = datetime(2026, 12, 8, 12, tzinfo=UTC)
+    captured = (now - timedelta(hours=age)).isoformat()
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr("app.routers.models.datetime", Clock)
+    dataset = {
+        "fetched_at": now.isoformat(),
+        "data": {
+            "structured": {
+                "scheduled_economy": {"enabled": True},
+                "slices": [
+                    {
+                        "key": f"standard|{rank}|{period}|{coin}",
+                        "fetched_at": captured,
+                        "rows": [_valid_meta_row()],
+                    },
+                ],
+            },
+        },
+    }
+    with patch("app.routers.hsguru_meta.load_dataset", return_value=dataset):
+        response = client.get(f"/v1/hsguru/meta?rank={rank}&period={period}&coin={coin}")
+
+    assert response.status_code == 200
+    meta = response.json()["meta"]
+    assert meta["fetched_at"] == captured
+    assert meta["stale"] is stale
+    assert meta["expected_refresh_hours"] == cadence
+    assert meta["stale_after_hours"] == cadence + 4

@@ -6,6 +6,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 from app.fetcher import (
     _dataset_from_structured,
     _preserve_cached_ok_status,
@@ -19,6 +21,7 @@ from app.heartharena import (
 )
 from app.metastats import CLASSES, fetch_metastats_decks, fetch_metastats_matchups
 from app.proxy_errors import ProxyPaymentRequiredError
+from app.scrape_do_budget import ScrapeDoBudgetExceeded
 from app.scrapers.rotator import (
     reset_backend_circuits,
     residential_proxy_circuit_error,
@@ -53,6 +56,44 @@ RESIDENTIAL_ENV = {
     "HS_RESIDENTIAL_PROXY_ENABLED": "true",
     "HS_FETCH_PROXY_URL": "http://user:pass@geo.iproyal.com:1234",
 }
+
+
+def test_heartharena_budget_denial_stops_alternate_and_residential_routes() -> None:
+    with (
+        patch(
+            "app.heartharena.scrape_source_with_options",
+            new=AsyncMock(side_effect=ScrapeDoBudgetExceeded("monthly limit")),
+        ) as cloud,
+        patch(
+            "app.heartharena._fetch_residential_html", new=AsyncMock(return_value="")
+        ) as residential,
+        pytest.raises(ScrapeDoBudgetExceeded),
+    ):
+        asyncio.run(fetch_heartharena_tierlist(HEARTHARENA_SOURCE))
+
+    cloud.assert_awaited_once()
+    residential.assert_not_awaited()
+
+
+def test_metastats_budget_denial_stops_residential_without_economy() -> None:
+    with (
+        patch.dict("os.environ", {"HS_SCRAPE_DO_ECONOMY": "0"}),
+        patch(
+            "app.metastats.scrape_source_with_options",
+            new=AsyncMock(side_effect=ScrapeDoBudgetExceeded("monthly limit")),
+        ),
+        patch(
+            "app.metastats._fetch_residential_html", new=AsyncMock(return_value="")
+        ) as residential,
+    ):
+        for fetch, source in (
+            (fetch_metastats_decks, METASTATS_SOURCE),
+            (fetch_metastats_matchups, METASTATS_MATCHUPS_SOURCE),
+        ):
+            with pytest.raises(ScrapeDoBudgetExceeded):
+                asyncio.run(fetch(source))
+
+    residential.assert_not_awaited()
 
 
 def _heartharena_html() -> str:

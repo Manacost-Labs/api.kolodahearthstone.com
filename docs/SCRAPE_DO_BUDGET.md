@@ -53,6 +53,11 @@ Compose enables HS_SCRAPE_DO_ECONOMY by default. Scheduled Meta Matrix
 refreshes vary by window. Cached slices retain their original publication
 timestamps. All advertised short-window combinations remain collectible:
 All and Legend without a coin split run every 12 hours and others daily.
+For economy snapshots, `GET /v1/hsguru/meta` supplies two optional numeric
+fields in `meta`: `expected_refresh_hours` for the selected slice's 12-, 24-
+or 72-hour schedule, and `stale_after_hours` with four hours of margin for
+collection time, timer jitter and Warsaw daylight-saving changes. The
+`stale` flag is based on the latter and the real `fetched_at` timestamp.
 Early legacy Meta
 views are derived only when the patch, rank and minimum sample match a
 validated Matrix slice. Stable upstream views with unspecified parameters
