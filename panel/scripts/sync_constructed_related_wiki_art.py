@@ -5,7 +5,6 @@ import argparse
 import hashlib
 import json
 import mimetypes
-import os
 import re
 import subprocess
 import time
@@ -16,11 +15,13 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from sync_constructed_related_cards import connect_db, json_list, load_php_config, utc_now
+from backfill_card_art import NoRedirect
+from wiki_http import fetch_bytes
+from wiki_original_card_art import is_wiki_url
 
 
 APP_ROOT = Path(__file__).resolve().parents[1]
 WIKI_API = "https://hearthstone.wiki.gg/api.php"
-SCRAPE_DO_ENDPOINT = "https://api.scrape.do"
 UPLOAD_DIR = APP_ROOT / "uploads" / "constructed-related-wiki-full-art"
 UPLOAD_URL = "/uploads/constructed-related-wiki-full-art"
 USER_AGENT = "db.kolodahs.ru-wiki-full-art-sync/1.0 (admin@kolodahs.ru)"
@@ -36,45 +37,18 @@ class PayloadRejected(RuntimeError):
     """A downloaded original failed validation; existing local art is kept."""
 
 
-class ScrapeDoFetchError(RuntimeError):
-    def __init__(self, message: str, *, status_code: int = 0) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-
-
-def scrape_do_fetch(
-    target_url: str,
+def wiki_fetch(
+    url: str,
     *,
-    headers: dict[str, str] | None = None,
-    timeout: float = 180,
+    headers: dict[str, str],
+    timeout: float,
 ) -> bytes:
-    token = str(os.environ.get("HS_SCRAPE_DO_TOKEN") or "").strip()
-    if not token:
-        raise ScrapeDoFetchError("Scrape.do token is not configured")
-    query = {
-        "token": token,
-        "url": target_url,
-        "render": "false",
-        "retryTimeout": "30000",
-    }
-    request_headers: dict[str, str] = {}
-    if headers:
-        query["extraHeaders"] = "true"
-        request_headers = {f"Sd-{name}": value for name, value in headers.items()}
-    request = urllib.request.Request(
-        SCRAPE_DO_ENDPOINT + "?" + urllib.parse.urlencode(query),
-        headers=request_headers,
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read()
-    except HTTPError as exc:
-        raise ScrapeDoFetchError(
-            f"Scrape.do HTTP {exc.code}",
-            status_code=int(exc.code),
-        ) from None
-    except (URLError, TimeoutError):
-        raise ScrapeDoFetchError("Scrape.do transport error") from None
+    if not (is_wiki_url(url, "/images/") or (
+        is_wiki_url(url, "/api.php") and urllib.parse.urlsplit(url).path == "/api.php"
+    )):
+        raise ValueError("Unexpected Wiki URL")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    return fetch_bytes(urllib.request.Request(url, headers=headers), timeout, opener=opener.open)
 
 
 def canonical_title(value: str) -> str:
@@ -96,7 +70,7 @@ def wiki_api(params: dict[str, Any]) -> dict[str, Any]:
     last_error: Exception | None = None
     for attempt in range(5):
         try:
-            body = scrape_do_fetch(
+            body = wiki_fetch(
                 WIKI_API + "?" + urllib.parse.urlencode(query),
                 headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
                 timeout=90,
@@ -111,10 +85,11 @@ def wiki_api(params: dict[str, Any]) -> dict[str, Any]:
                     raise RuntimeError(f"MediaWiki API maxlag: {error}")
                 raise RuntimeError(f"MediaWiki API error: {error}")
             return payload
-        except ScrapeDoFetchError as exc:
+        except HTTPError:
+            # The direct HTTP helper has already honored any Retry-After.
+            raise
+        except (URLError, TimeoutError) as exc:
             last_error = exc
-            if exc.status_code not in {0, 429, 500, 502, 503, 504}:
-                raise
         except (json.JSONDecodeError, RuntimeError) as exc:
             last_error = exc
             if isinstance(exc, RuntimeError) and "maxlag" not in str(exc):
@@ -402,31 +377,31 @@ def download_original(
     if dry_run or skip_downloads:
         return local_url, True, dict(info)
 
-    # imageinfo.url already points at the immutable original file. Appending
-    # download parameters can make the CDN return a recompressed derivative
-    # whose size and SHA-1 no longer match MediaWiki metadata.
+    # The direct CDN may recompress imageinfo.url unless the original is
+    # requested explicitly. Keep the revision query in the Wiki's URL.
     original_url = str(info["url"])
-    content = scrape_do_fetch(
-        original_url,
+    separator = "&" if "?" in original_url else "?"
+    mime = str(info.get("mime") or "")
+    content = wiki_fetch(
+        original_url + separator + "format=original",
         headers={
             "User-Agent": USER_AGENT,
-            "Accept": "image/*",
+            "Accept": mime or "image/*",
             "Accept-Encoding": "identity",
         },
         timeout=180,
     )
     expected_size = int(info.get("size") or 0)
-    if expected_size and len(content) < expected_size * 0.5:
+    if expected_size and len(content) != expected_size:
         raise PayloadRejected(
-            f"Wiki full-art payload is unexpectedly small for {card['card_id']}: "
-            f"{len(content)} < {expected_size}"
+            f"Wiki full-art size mismatch for {card['card_id']}: "
+            f"{len(content)} != {expected_size}"
         )
-    mime = str(info.get("mime") or "")
     if not valid_image(content, mime):
         raise PayloadRejected(f"Unexpected Wiki full-art payload for {card['card_id']} ({mime})")
     expected_sha1 = str(info.get("sha1") or "")
     actual_sha1 = hashlib.sha1(content).hexdigest()
-    if expected_sha1 and len(content) == expected_size and actual_sha1 != expected_sha1:
+    if expected_sha1 and actual_sha1 != expected_sha1:
         raise PayloadRejected(
             f"Wiki full-art SHA-1 mismatch for {card['card_id']}: {actual_sha1} != {expected_sha1}"
         )
