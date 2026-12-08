@@ -9,18 +9,20 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import sqlite3
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
-from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
 from http.client import HTTPException
 from typing import Any
 
 from . import provider_usage
+from .config import parsesunix_state_dir
 from .meta_intelligence.budget import BudgetExceeded
 from .storage import root_dir
 
@@ -44,9 +46,6 @@ _STANDARD_HOSTS = frozenset(
 _UNKNOWN_MAX = 200
 _COST = "scrape.do-request-cost"
 _REMAINING = "scrape.do-remaining-credits"
-# Keep a cross-month margin for unfinished calls at rollover, independent of
-# when the new month is first initialized or how the provider settles a call.
-_ROLLOVER_MARGIN = timedelta(hours=1)
 
 
 class ScrapeDoBudgetExceeded(BudgetExceeded):
@@ -68,12 +67,25 @@ def _integer(value: object) -> int | None:
     return None
 
 
+def economy_enabled() -> bool:
+    return os.getenv("HS_SCRAPE_DO_ECONOMY", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
 def _limit() -> int:
     raw = os.getenv("HS_SCRAPE_DO_MONTHLY_CREDIT_LIMIT")
     value = _integer(raw) if raw is not None else 0
     if value is None:
         raise ScrapeDoBudgetExceeded("Invalid Scrape.do monthly limit configuration")
     return value
+
+
+def monthly_budget_enabled() -> bool:
+    return _limit() > 0
 
 
 def _utcnow() -> datetime:
@@ -130,7 +142,11 @@ def _transaction():
                 )"""
             )
             conn.execute(
-                "CREATE INDEX IF NOT EXISTS budget_attempts_start ON attempts(started)"
+                "CREATE INDEX IF NOT EXISTS budget_attempts_pending "
+                "ON attempts(period) WHERE settled IS NULL"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS budget_attempts_settled ON attempts(settled)"
             )
             yield conn
             conn.execute("COMMIT")
@@ -155,6 +171,13 @@ def _reserve(token: str, limit: int, bound: int, *, priority: bool) -> int:
             "SELECT local_used, observed_used, pending, stopped FROM cycles WHERE period=?",
             (period,),
         ).fetchone()
+        price_drift = db.execute(
+            "SELECT 1 FROM cycles WHERE stopped=1 LIMIT 1"
+        ).fetchone()
+        if price_drift:
+            raise ScrapeDoBudgetExceeded(
+                "Scrape.do paid calls paused after an unexpected price"
+            )
         if row is None:
             allowance, opening = _opening(token)
             # If the provider renews on a different day, include prior local
@@ -168,15 +191,17 @@ def _reserve(token: str, limit: int, bound: int, *, priority: bool) -> int:
             )
             row = (opening, opening, 0, 0)
         local, observed, pending, stopped = row
-        carry = db.execute(
+        unresolved = db.execute(
             """SELECT COALESCE(SUM(bound),0) FROM attempts
-               WHERE started>=? AND started<? AND (settled IS NULL OR settled>=?)""",
-            (
-                (start - _ROLLOVER_MARGIN).isoformat(),
-                start.isoformat(),
-                start.isoformat(),
-            ),
+               WHERE period<? AND settled IS NULL""",
+            (period,),
         ).fetchone()[0]
+        late = db.execute(
+            """SELECT COALESCE(SUM(MAX(bound,COALESCE(billed,0))),0)
+               FROM attempts WHERE settled>=? AND period<?""",
+            (start.isoformat(), period),
+        ).fetchone()[0]
+        carry = unresolved + late
         if stopped or max(local, observed) + pending + carry + bound > ceiling:
             blocked = True
         else:
@@ -193,17 +218,34 @@ def _reserve(token: str, limit: int, bound: int, *, priority: bool) -> int:
 
 
 def _prior_usage(start: datetime, now: datetime) -> int:
+    total = 0.0
+    day = start.date().isoformat()
     path = provider_usage.db_path()
-    if not path.exists():
-        return 0
-    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
-        return int(
-            db.execute(
+    if path.exists():
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            total += db.execute(
                 """SELECT COALESCE(SUM(cost),0) FROM calls
-               WHERE provider='scrape_do' AND day>=? AND ts<?""",
-                (start.date().isoformat(), now.isoformat()),
+                   WHERE provider='scrape_do' AND day>=? AND ts<?""",
+                (day, now.isoformat()),
             ).fetchone()[0]
-        )
+    # Before the shared budget, ParsesUnix kept a disjoint ledger. Include
+    # actual charges and unresolved submissions, not just successful results.
+    legacy = parsesunix_state_dir() / "provider_budget.sqlite3"
+    if legacy.exists():
+        with closing(
+            sqlite3.connect(legacy.resolve().as_uri() + "?mode=ro", uri=True)
+        ) as db:
+            total += db.execute(
+                """SELECT COALESCE(SUM(CAST(credits AS REAL)),0) FROM usage_events
+                   WHERE provider='scrape.do' AND day>=?""",
+                (day,),
+            ).fetchone()[0]
+            total += db.execute(
+                """SELECT COALESCE(SUM(CAST(credits AS REAL)),0) FROM reservations
+                   WHERE provider='scrape.do' AND day>=? AND state IN ('SUBMITTED','UNKNOWN')""",
+                (day,),
+            ).fetchone()[0]
+    return math.ceil(total)
 
 
 def _settle(attempt: int, headers: Mapping[str, str], status: int) -> None:
@@ -215,8 +257,6 @@ def _settle(attempt: int, headers: Mapping[str, str], status: int) -> None:
     # is not evidence that the charge was zero.
     if cost is None and _COST not in values and status in (401, 429, 502):
         cost = 0
-    if cost is None and remaining is None:
-        return
     with _transaction() as db:
         row = db.execute(
             "SELECT period, bound FROM attempts WHERE id=? AND settled IS NULL",
@@ -234,6 +274,12 @@ def _settle(attempt: int, headers: Mapping[str, str], status: int) -> None:
                 (allowance - remaining, period),
             )
         if cost is None:
+            # The provider did answer. Keep the whole bound for this month
+            # but don't carry it past a later boundary, unlike a lost call.
+            db.execute(
+                "UPDATE attempts SET settled=? WHERE id=?",
+                (_utcnow().isoformat(), attempt),
+            )
             return
         db.execute(
             """UPDATE cycles SET local_used=local_used+?, pending=pending-?,

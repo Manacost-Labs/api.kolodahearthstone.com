@@ -8,15 +8,21 @@ A provider bill settles that reservation. A network timeout, unreadable
 receipt or process crash cannot release a potentially billed reservation.
 
 The first reservation each month reads the provider's account usage and
-compares that with this month's local provider calls. If the opening account
+compares that with this month's local provider calls and the legacy ParsesUnix ledger. If the opening account
 usage is unavailable, the configured limiter declines paid calls. The
 provider may have a different renewal date. Its /info response does not
 expose that date, so the opening balance is deliberately conservative and
 the local budget is not the provider's subscription quota. An unexpected
-price above the reserved bound stops further paid attempts in the period.
+price above the reserved bound stops further paid attempts pending operator review.
 Known standard-domain prices are bounded by the documented profile, while
 other domains reserve 200 credits. Reassess the bound before opting into
 special provider-side pricing.
+
+Before activating this configuration, stop scheduling new old-revision jobs
+and drain any running old-revision workers. A still-running unguarded
+container is not governed by the new SQLite budget. With the shared cap
+enabled, ParsesUnix remains direct-only rather than submitting an independent
+SDK reservation that cannot distinguish a pre-send refusal.
 
 HS_SCRAPE_DO_MONTHLY_CREDIT_LIMIT controls the local ceiling. The Compose
 default is 215000; non-Compose clients need an explicit value to enable the

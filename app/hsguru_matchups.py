@@ -324,6 +324,24 @@ def _parse_time(value: Any) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+def _collection_ttl_hours(format_name: str, period: str) -> float:
+    from .scrape_do_budget import economy_enabled
+
+    ttl = ttl_hours(format_name, period)
+    if economy_enabled():
+        floor = {
+            "past_3_hours": 3,
+            "past_6_hours": 3,
+            "past_day": 6,
+            "past_3_days": 12,
+            "past_week": 24,
+            "past_2_weeks": 48,
+            "past_30_days": 48,
+        }.get(period_class(period), 24)
+        return max(ttl, float(floor))
+    return ttl
+
+
 def due_score(target: Mapping[str, Any], now: datetime) -> float | None:
     """How overdue a slice is (>= 1 means due); ``None`` when not due."""
 
@@ -333,7 +351,7 @@ def due_score(target: Mapping[str, Any], now: datetime) -> float | None:
     success = _parse_time(target.get("last_success_at"))
     if success is None:
         return float("inf")
-    ttl = ttl_hours(str(target["format"]), str(target["period"]))
+    ttl = _collection_ttl_hours(str(target["format"]), str(target["period"]))
     age_hours = (now - success).total_seconds() / 3600
     if age_hours + DUE_SLACK_HOURS < ttl:
         return None

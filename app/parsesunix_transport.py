@@ -46,7 +46,7 @@ from .config import (
     user_agent,
 )
 from .refresh_context import reserve_parsesunix_paid_request
-from .scrape_do_budget import ScrapeDoBudgetExceeded, open_budgeted
+from .scrape_do_budget import ScrapeDoBudgetExceeded, monthly_budget_enabled, open_budgeted
 
 _LIMITERS_LOCK = threading.Lock()
 _LIMITERS: dict[int, threading.BoundedSemaphore] = {}
@@ -417,6 +417,12 @@ def _fetch_paid_sync(
         return replace(direct, paid_fallback_decision="provider_disabled")
     if not scrape_do_token():
         return replace(direct, paid_fallback_decision="provider_credentials_missing")
+
+    # The independent SDK daily ledger cannot distinguish a pre-send
+    # monthly denial from an unknown paid outcome. Normal paid fetchers use
+    # the shared ledger; keep this optional route direct-only under the cap.
+    if monthly_budget_enabled():
+        return replace(direct, paid_fallback_decision="shared_monthly_budget")
 
     daily_limit = parsesunix_scrape_do_daily_credit_limit()
     request_limit = parsesunix_scrape_do_max_requests_per_refresh()

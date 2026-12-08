@@ -201,12 +201,12 @@ _SCHEDULES: tuple[_ScheduleSpec, ...] = (
     ),
     _ScheduleSpec(
         id="refresh-hsguru-brawl",
-        label="Каждые 3 часа в :50 — Потасовка HSGuru",
+        label="В 00:50 и 12:50 — Потасовка HSGuru",
         systemd_unit="hs-data-api-docker-refresh-hsguru-brawl.timer",
-        on_calendar=("*-*-* 00/3:50:00 Europe/Warsaw",),
+        on_calendar=("*-*-* 00,12:50:00 Europe/Warsaw",),
         source_ids=frozenset({"hsguru_brawl"}),
         recurrence="daily",
-        local_times=_times(*((hour, 50) for hour in range(0, 24, 3))),
+        local_times=_times((0, 50), (12, 50)),
     ),
     _ScheduleSpec(
         id="refresh-hsguru-esports",

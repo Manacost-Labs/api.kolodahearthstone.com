@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from app.meta_intelligence.budget import BudgetExceeded
-from app.scrape_do_backend import scrape_url_sync
+from app.scrape_do_backend import ScrapeDoTransientError, scrape_url_sync
 
 
 class Response(io.BytesIO):
@@ -180,3 +180,78 @@ def test_priority_reserve_never_bypasses_the_hard_limit(local_budget, monkeypatc
             )
         with pytest.raises(BudgetExceeded):
             scrape_url_sync("https://www.hsguru.com/meta", render=True)
+
+
+def test_unresolved_request_carries_across_month_even_after_one_hour(
+    local_budget, monkeypatch
+):
+    from datetime import UTC, datetime
+
+    from app import scrape_do_budget
+
+    moment = datetime(2026, 11, 30, 21, tzinfo=UTC)
+    monkeypatch.setattr(scrape_do_budget, "_utcnow", lambda: moment)
+
+    def opener(request, timeout):
+        if urllib.parse.urlsplit(request.full_url).path == "/info":
+            return snapshot(0 if moment.month == 11 else 95)
+        raise TimeoutError("receipt unknown")
+
+    monkeypatch.setattr("urllib.request.urlopen", opener)
+    with pytest.raises(ScrapeDoTransientError, match="timed out"):
+        scrape_url_sync("https://www.hsguru.com/meta", render=True)
+    moment = datetime(2026, 12, 1, 2, tzinfo=UTC)
+    with pytest.raises(BudgetExceeded):
+        scrape_url_sync("https://www.hsguru.com/meta", render=True)
+
+
+def test_late_price_drift_blocks_new_month(local_budget, monkeypatch):
+    from datetime import UTC, datetime
+
+    from app import scrape_do_budget
+
+    moment = datetime(2026, 11, 30, 23, 58, tzinfo=UTC)
+    monkeypatch.setattr(scrape_do_budget, "_utcnow", lambda: moment)
+
+    def opener(request, timeout):
+        nonlocal moment
+        if urllib.parse.urlsplit(request.full_url).path == "/info":
+            return snapshot(2)
+        moment = datetime(2026, 12, 1, 0, 0, 30, tzinfo=UTC)
+        return Response(b"fresh", {"Scrape.do-Request-Cost": "8"})
+
+    monkeypatch.setattr("urllib.request.urlopen", opener)
+    scrape_url_sync("https://www.hsguru.com/meta", render=True)
+    with pytest.raises(BudgetExceeded):
+        scrape_url_sync("https://www.hsguru.com/meta", render=False)
+
+
+def test_opening_usage_includes_legacy_parsesunix_charges(
+    local_budget, monkeypatch, tmp_path
+):
+    import sqlite3
+    from datetime import UTC, datetime
+
+    from web_scraper.budget import BudgetLedger
+
+    from app import scrape_do_budget
+
+    moment = datetime(2026, 12, 8, 12, tzinfo=UTC)
+    monkeypatch.setattr(scrape_do_budget, "_utcnow", lambda: moment)
+    path = tmp_path / "parsesunix" / "provider_budget.sqlite3"
+    path.parent.mkdir()
+    BudgetLedger(path, daily_credit_limit=100)
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "INSERT INTO usage_events(request_id, day, provider, credits, money) VALUES(?,?,?,?,?)",
+            ("old-call", "2026-12-01", "scrape.do", "98", "0"),
+        )
+
+    def opener(request, timeout):
+        if urllib.parse.urlsplit(request.full_url).path == "/info":
+            return snapshot(2)
+        pytest.fail("legacy charges were not accounted for")
+
+    monkeypatch.setattr("urllib.request.urlopen", opener)
+    with pytest.raises(BudgetExceeded):
+        scrape_url_sync("https://www.hsguru.com/meta", render=True)

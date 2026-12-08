@@ -14,6 +14,7 @@ from bs4 import BeautifulSoup
 from .cards_index import card_from_id
 from .firecrawl_backend import scrape_source_with_options
 from .proxy_errors import ProxyPaymentRequiredError, proxy_tunnel_error
+from .scrape_do_budget import economy_enabled
 from .scrapers.proxy import httpx_client_kwargs
 from .source_contracts import contract_quality_ok
 from .sources import Source
@@ -209,6 +210,14 @@ async def _fetch_cloud_html(
     *,
     accept_html: Callable[[str], bool],
 ) -> tuple[str, str]:
+    if economy_enabled():
+        async with httpx.AsyncClient(timeout=20, trust_env=False, follow_redirects=False) as client:
+            response = await client.get(source.url, headers=_HTML_HEADERS)
+            response.raise_for_status()
+        if not accept_html(response.text):
+            raise RuntimeError("MetaStats direct response failed source validation")
+        return response.text, "direct"
+
     # Deliberately pass no request headers or cookies: this keeps Bright Data
     # eligible while preventing authentication material from entering its path.
     scraped = await scrape_source_with_options(
@@ -298,6 +307,7 @@ async def _fetch_metastats_class(
 
         if (
             not _metastats_class_html_is_usable(html_content, class_name)
+            and not economy_enabled()
             and not proxy_unavailable.is_set()
         ):
             try:
@@ -485,6 +495,8 @@ async def fetch_metastats_matchups(source: Source) -> dict[str, Any]:
 
     cloud_candidate = parse_metastats_matchups(html_content)
     if not _metastats_contract_is_usable(source.id, cloud_candidate):
+        if economy_enabled():
+            raise RuntimeError("MetaStats matchups failed the direct source contract")
         try:
             html_content = await _fetch_residential_html(source.id, source.url)
             backend = "residential_httpx"

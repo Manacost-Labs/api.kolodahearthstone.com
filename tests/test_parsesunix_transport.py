@@ -411,3 +411,20 @@ def test_rendered_hsguru_page_with_cloudflare_runtime_marker_is_valid() -> None:
 
     assert evidence.transport_validated is True
     assert evidence.verdict == "OK"
+
+
+def test_managed_monthly_budget_skips_the_separate_paid_ledger(monkeypatch, tmp_path):
+    _configure_paid_canary(monkeypatch, tmp_path)
+    monkeypatch.setenv("HS_SCRAPE_DO_MONTHLY_CREDIT_LIMIT", "215000")
+    FakeTransport.response = _soft_block_response()
+    monkeypatch.setattr(parsesunix_transport, "UrllibTransport", FakeTransport)
+
+    begin_refresh_run()
+    try:
+        evidence = asyncio.run(parsesunix_transport.fetch("https://example.com", HTML_CONTRACT))
+    finally:
+        end_refresh_run()
+
+    assert FakeScrapeDoProvider.calls == 0
+    assert evidence.paid_requests == 0
+    assert evidence.paid_fallback_decision == "shared_monthly_budget"
