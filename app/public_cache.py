@@ -186,7 +186,7 @@ def _db_revision(path: str) -> str | None:
 
             return hsguru_matchups_revision()
         if path.startswith(("/v1/hsguru/streamers", "/v1/hsguru/streamer-decks")):
-            from .hsguru_streamers import latest_revision as hsguru_streamers_revision
+            from .hsguru_streamers import cache_revision as hsguru_streamers_revision
 
             return hsguru_streamers_revision()
         if path.startswith(("/v1/hsguru/mulligan", "/v1/hsguru/class-matchups")):

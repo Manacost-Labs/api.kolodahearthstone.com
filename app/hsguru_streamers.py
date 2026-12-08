@@ -51,12 +51,13 @@ from . import hsguru_streamers_store as store
 from .db import get_db_connection, init_db
 from .resource_locks import ResourceLocked, ResourceLockSet
 from .source_state import SourceState
-from .sources import Source
+from .sources import SOURCE_BY_ID, Source
 from .storage import load_dataset, save_dataset, save_status
 
 logger = logging.getLogger(__name__)
 
 SOURCE_ID = "hsguru_streamers"
+LIVE_LOCK_ID = f"{SOURCE_ID}:live"
 PAGE_SOURCE_ID = f"{SOURCE_ID}:page"
 HSGURU = "https://www.hsguru.com"
 TWITCH = "https://www.twitch.tv"
@@ -114,6 +115,15 @@ def _env_int(
     return max(minimum, min(maximum, value))
 
 
+def economy_enabled() -> bool:
+    return os.environ.get("HS_HSGURU_STREAMERS_ECONOMY", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
 @dataclass(frozen=True)
 class Settings:
     concurrency: int = MAX_CONCURRENCY
@@ -124,6 +134,7 @@ class Settings:
     profile_concurrency: int = 1
     deadline_seconds: int = 25 * 60
     languages: tuple[str, ...] = ("ru",)
+    economy: bool = False
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -131,8 +142,9 @@ class Settings:
         values: dict[str, Any] = {
             name: _env_int(f"HS_HSGURU_STREAMERS_{name.upper()}", getattr(base, name))
             for name in cls.__dataclass_fields__
-            if name != "languages"
+            if name not in ("languages", "economy")
         }
+        values["economy"] = economy_enabled()
         values["concurrency"] = max(1, min(values["concurrency"], MAX_CONCURRENCY))
         values["profile_concurrency"] = max(1, min(values["profile_concurrency"], 3))
         values["backfill_days"] = max(1, values["backfill_days"])
@@ -781,13 +793,17 @@ async def _refresh_unlocked(
             if watermark
             else started - timedelta(days=settings.backfill_days)
         ).isoformat()
-        live_task = asyncio.create_task(
-            _read_live(fetch, settings=settings, fetched_at=started)
+        live_task = (
+            None
+            if settings.economy
+            else asyncio.create_task(
+                _read_live(fetch, settings=settings, fetched_at=started)
+            )
         )
         walk = await _walk_decks(
             fetch, cutoff=cutoff, settings=settings, deadline=deadline
         )
-        live = await live_task
+        live = await live_task if live_task is not None else None
         deck_counts = store.upsert_decks(conn, walk["rows"], seen_at=_now().isoformat())
         live_count = (
             store.replace_live(conn, run_id, live, observed_at=started_at)
@@ -812,12 +828,21 @@ async def _refresh_unlocked(
         failed_parts = [
             name
             for name, failed in (
-                ("live", live is None),
-                ("decks", walk["stop_reason"] is not None and walk["pages"] == 0),
+                ("live", live_task is not None and live is None),
+                (
+                    "decks",
+                    not walk["complete"]
+                    if settings.economy
+                    else walk["stop_reason"] is not None and walk["pages"] == 0,
+                ),
             )
             if failed
         ]
-        state = SourceState.FETCH_ERROR if len(failed_parts) == 2 else SourceState.OK
+        state = (
+            SourceState.FETCH_ERROR
+            if len(failed_parts) == 2 or (settings.economy and failed_parts)
+            else SourceState.OK
+        )
         summary = {
             "finished_at": finished_at,
             "state": "ok"
@@ -836,12 +861,13 @@ async def _refresh_unlocked(
             "profiles_ok": profile_counts["ok"],
             "scrape_do_credits": scrape_do.credits,
             "stop_reason": walk["stop_reason"]
-            or ("live_failed" if live is None else None),
+            or ("live_failed" if "live" in failed_parts else None),
             "detail": {
                 "failed_parts": failed_parts,
                 "profiles_due": profile_counts["due"],
                 "pruned": pruned,
                 "watermark": watermark,
+                "live_source": "separate_helix_job" if settings.economy else "hsguru",
             },
         }
         store.finish_run(conn, run_id, summary)
@@ -932,8 +958,10 @@ async def refresh_hsguru_streamers(
 ) -> dict[str, Any]:
     """Read who is live, new streamer decks and due Twitch profiles."""
 
+    settings = settings or Settings.from_env()
     locks = ResourceLockSet(
-        [SOURCE_ID], metadata={"operation": "refresh_hsguru_streamers"}
+        [SOURCE_ID] if settings.economy else [SOURCE_ID, LIVE_LOCK_ID],
+        metadata={"operation": "refresh_hsguru_streamers"},
     )
     try:
         locks.acquire()
@@ -946,7 +974,7 @@ async def refresh_hsguru_streamers(
         }
     try:
         return await _refresh_unlocked(
-            settings=settings or Settings.from_env(),
+            settings=settings,
             fetch_hsguru=fetch_hsguru,
             fetch_twitch=fetch_twitch,
             now=now,
@@ -1019,6 +1047,10 @@ def _since(days: int | None, now: datetime | None) -> str | None:
     if not days:
         return None
     return ((now or _now()) - timedelta(days=days)).isoformat()
+
+
+def _live_cutoff(now: datetime | None = None) -> str:
+    return ((now or _now()) - timedelta(minutes=LIVE_STALE_MINUTES)).isoformat()
 
 
 def _deck_filters(
@@ -1162,13 +1194,14 @@ def public_streamer(
 
 
 async def _live_by_streamer(
-    fetch: Fetch, tables: Tables, ids: Sequence[int]
+    fetch: Fetch, tables: Tables, ids: Sequence[int], *, now: datetime | None = None
 ) -> dict[int, dict[str, Any]]:
     if not ids:
         return {}
-    params: dict[str, Any] = {}
+    params: dict[str, Any] = {"live_cutoff": _live_cutoff(now)}
     rows = await fetch(
-        f"SELECT * FROM {tables.live} WHERE streamer_id IN {_in('id', ids, params)}",
+        f"SELECT * FROM {tables.live} WHERE streamer_id IN {_in('id', ids, params)} "
+        "AND observed_at >= :live_cutoff",
         params,
     )
     return {int(row["streamer_id"]): row for row in rows}
@@ -1243,7 +1276,11 @@ async def list_streamers(
 ) -> dict[str, Any]:
     """Streamers with decks in the window, live ones first, with their last decks."""
 
-    params: dict[str, Any] = {"limit": limit, "offset": offset}
+    params: dict[str, Any] = {
+        "limit": limit,
+        "offset": offset,
+        "live_cutoff": _live_cutoff(now),
+    }
     deck_where = _deck_filters(
         params,
         format_name=format_name,
@@ -1274,7 +1311,8 @@ async def list_streamers(
             GROUP BY d.streamer_id
         ) AS f ON f.streamer_id = s.id
         LEFT JOIN (
-            SELECT DISTINCT streamer_id FROM {tables.live} WHERE streamer_id IS NOT NULL
+            SELECT DISTINCT streamer_id FROM {tables.live}
+            WHERE streamer_id IS NOT NULL AND observed_at >= :live_cutoff
         ) AS l ON l.streamer_id = s.id
         WHERE {" AND ".join(where)}
     """
@@ -1290,7 +1328,7 @@ async def list_streamers(
     )
     total_rows = await fetch(f"SELECT COUNT(*) AS total {base}", params)
     ids = [int(row["id"]) for row in rows]
-    live = await _live_by_streamer(fetch, tables, ids)
+    live = await _live_by_streamer(fetch, tables, ids, now=now)
     recent: dict[int, list[dict[str, Any]]] = {}
     if ids and decks_per_streamer > 0:
         deck_params: dict[str, Any] = {"per_streamer": decks_per_streamer}
@@ -1544,19 +1582,29 @@ async def streaming_now(
         where.append("l.streamer_id IS NOT NULL")
     streams = await fetch(
         f"""
-        SELECT l.*, s.id AS known_id, s.display_name AS known_name, s.login AS known_login,
+        SELECT l.*, snapshot.observed_at AS snapshot_at,
+               s.id AS known_id, s.display_name AS known_name, s.login AS known_login,
                s.avatar_url, s.youtube_url, s.x_url, s.links_json, s.followers,
                s.language AS streamer_language, s.decks_total, s.last_played_at,
                s.description, s.twitch_url, s.profile_state, s.profile_checked_at
-        FROM {tables.live} AS l LEFT JOIN {tables.streamers} AS s ON s.id = l.streamer_id
-        WHERE {" AND ".join(where)}
+        FROM (
+            SELECT MAX(started_at) AS observed_at FROM {tables.runs}
+            WHERE live_streams IS NOT NULL
+        ) AS snapshot
+        LEFT JOIN {tables.live} AS l ON {" AND ".join(where)}
+        LEFT JOIN {tables.streamers} AS s ON s.id = l.streamer_id
         ORDER BY l.viewers DESC NULLS LAST, l.id
         """,
         params,
     )
+    # Keep the observation even for a successful empty or filtered-out view.
+    # Reading both in one statement avoids pairing old rows with a newer observation.
+    observed = streams[0]["snapshot_at"] if streams else None
+    stale = observed is None or observed < _live_cutoff(now)
+    streams = [row for row in streams if row["login"] is not None]
     ids = sorted({int(row["streamer_id"]) for row in streams if row.get("streamer_id")})
     current: dict[int, dict[str, Any]] = {}
-    if ids:
+    if ids and not stale:
         deck_params: dict[str, Any] = {}
         decks = await fetch(
             f"""
@@ -1571,13 +1619,12 @@ async def streaming_now(
             deck_params,
         )
         current = {int(row["streamer_id"]): row for row in decks}
-    observed = max((str(row["observed_at"]) for row in streams), default=None)
     items = []
     for row in streams:
         live = _public_live(row)
         streamer_id = row.get("streamer_id")
         deck_row = current.get(int(streamer_id)) if streamer_id else None
-        deck = public_deck(deck_row, live=row) if deck_row else None
+        deck = public_deck(deck_row, live=row) if deck_row and not stale else None
         if deck and not deck["on_current_stream"]:
             deck = None
         stream_mode, mode_source = (
@@ -1622,11 +1669,6 @@ async def streaming_now(
         )
         if len(items) >= limit:
             break
-    stale = (
-        observed is None
-        or observed
-        < ((now or _now()) - timedelta(minutes=LIVE_STALE_MINUTES)).isoformat()
-    )
     return {
         "items": items,
         "total": len(items),
@@ -1635,16 +1677,45 @@ async def streaming_now(
     }
 
 
-def latest_revision() -> str | None:
-    """Finish time of the last run, for public cache validators."""
-
+def _public_revisions() -> dict[str, Any]:
     try:
         rows = _sqlite_all(
-            f"SELECT MAX(finished_at) AS finished_at FROM {store.RUNS}", {}
+            f"""
+            SELECT MAX(finished_at) AS revision,
+                   MAX(CASE WHEN decks_complete = 1 THEN finished_at END) AS deck_at,
+                   MAX(CASE WHEN live_streams IS NOT NULL THEN started_at END) AS live_at
+            FROM {store.RUNS}
+            """,
+            {},
         )
-    except Exception:  # noqa: BLE001 - a cache key must not fail the request
+    except Exception:  # noqa: BLE001 - a metadata lookup must not fail a request
+        return {}
+    return rows[0] if rows else {}
+
+
+def latest_deck_refresh() -> str | None:
+    """When the last complete deck walk finished, independent of live polls."""
+    return _public_revisions().get("deck_at")
+
+
+def deck_refresh_is_stale(
+    fetched_at: str | None, *, now: datetime | None = None
+) -> bool:
+    return fetched_at is None or datetime.fromisoformat(fetched_at) < (
+        (now or _now()) - timedelta(hours=SOURCE_BY_ID[SOURCE_ID].stale_hours or 2)
+    )
+
+
+def cache_revision() -> str | None:
+    """Invalidate on deck/live writes and when their freshness changes with time."""
+    revisions = _public_revisions()
+    revision, live_at = revisions.get("revision"), revisions.get("live_at")
+    if revision is None and live_at is None:
         return None
-    return str(rows[0]["finished_at"]) if rows and rows[0]["finished_at"] else None
+    now = _now()
+    live_stale = live_at is None or live_at < _live_cutoff(now)
+    deck_stale = deck_refresh_is_stale(revisions.get("deck_at"), now=now)
+    return f"{revision}:{live_at}:{live_stale}:{deck_stale}"
 
 
 def coverage_report(*, runs: int = 10) -> dict[str, Any]:

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Path, Query
@@ -9,15 +8,15 @@ from fastapi import APIRouter, HTTPException, Path, Query
 from ..hsguru_streamers import (
     SOURCE_ID,
     coverage_report,
+    deck_refresh_is_stale,
     get_streamer,
-    latest_revision,
+    latest_deck_refresh,
     list_streamers,
     recent_decks,
     sqlite_fetch,
     streamer_decks,
     streaming_now,
 )
-from ..sources import SOURCE_BY_ID
 from . import hsguru_streamers_examples as examples
 from .models import ApiMeta
 
@@ -56,7 +55,7 @@ CLASS_QUERY = Query(None, description="Upper-case class key, e.g. PRIEST.")
 LANGUAGE_QUERY = Query(
     None,
     pattern=r"^[a-z]{2}$",
-    description="Two-letter stream language HSGuru knows (by default only ru is read).",
+    description="Two-letter stream language reported by the configured live source.",
 )
 MODE_QUERY = Query(None, description="HSGuru mode, or the current deck's format.")
 KNOWN_QUERY = Query(False, description="Only streamers HSGuru has decks of.")
@@ -69,15 +68,14 @@ STREAMER_PATH = Path(
 )
 
 
-def _meta(*, count: int, stale: bool | None = None, **extra: Any) -> dict[str, Any]:
-    fetched_at = latest_revision()
-    if stale is None:
-        source = SOURCE_BY_ID[SOURCE_ID]
-        stale = fetched_at is None or datetime.fromisoformat(fetched_at) < datetime.now(
-            UTC
-        ) - timedelta(hours=source.stale_hours or 2)
+def _meta(*, count: int, **extra: Any) -> dict[str, Any]:
+    fetched_at = latest_deck_refresh()
     return ApiMeta(
-        source_id=SOURCE_ID, fetched_at=fetched_at, stale=stale, count=count, **extra
+        source_id=SOURCE_ID,
+        fetched_at=fetched_at,
+        stale=deck_refresh_is_stale(fetched_at),
+        count=count,
+        **extra,
     ).model_dump(exclude_none=True)
 
 
@@ -241,8 +239,10 @@ async def hsguru_streaming_now(
 ) -> dict[str, Any]:
     """Live Hearthstone streams, with the deck played on the current broadcast.
 
-    Ordered by viewers. `mode` is HSGuru's mode or, when HSGuru does not know it,
-    the format of the deck played after the stream started (`mode_source=deck`).
+    Ordered by viewers. Economy mode only polls known Hearthstone channels via
+    Twitch Helix. Twitch does not report the Hearthstone mode. When a mode
+    isn't available from the source, it can be inferred from a deck played
+    after the stream started (`mode_source=deck`).
     `streamer` is set for streamers HSGuru has decks of. `meta.stale` is true when
     the last read is older than 20 minutes. Never cached.
     """
@@ -250,6 +250,11 @@ async def hsguru_streaming_now(
     data = await streaming_now(
         sqlite_fetch, language=language, mode=mode, known_only=known, limit=limit
     )
-    meta = _meta(count=data["total"], stale=data["stale"])
+    meta = ApiMeta(
+        source_id=SOURCE_ID,
+        fetched_at=data["observed_at"],
+        stale=data["stale"],
+        count=data["total"],
+    ).model_dump(exclude_none=True)
     meta["observed_at"] = data["observed_at"]
     return {"data": data["items"], "meta": meta}

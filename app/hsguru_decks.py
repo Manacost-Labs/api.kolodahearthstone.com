@@ -1730,6 +1730,7 @@ async def refresh_hsguru_fallback_deck_catalog(
     format_name: str,
     *,
     period: str | None = None,
+    include_replays: bool = True,
 ) -> dict[str, Any]:
     """Give every archetype without a ``period`` build one from elsewhere.
 
@@ -1740,6 +1741,8 @@ async def refresh_hsguru_fallback_deck_catalog(
     ``period`` and those windows. Rows keep the window and source they came
     from. Builds fetched within ``_FALLBACK_REUSE_SECONDS`` are reused instead
     of paid for again. Once ``period`` gains a build, the all-rank catalog wins.
+    When replay requests are disabled, keep usable cached replay rows and
+    report unverified archetypes separately from confirmed empty results.
     """
     if format_name not in {"standard", "wild"}:
         raise ValueError("Unsupported HSGuru catalog format")
@@ -1759,6 +1762,7 @@ async def refresh_hsguru_fallback_deck_catalog(
         "with_decks": 0,
         "decks": 0,
         "zero_sample_archetypes": [],
+        "deferred_replay_archetypes": [],
         "failed_archetypes": [],
         "credits_used": 0,
     }
@@ -1782,18 +1786,24 @@ async def refresh_hsguru_fallback_deck_catalog(
         and 0
         <= age
         <= (
-            _REPLAY_REUSE_SECONDS
+            (_REPLAY_REUSE_SECONDS if include_replays else _ALL_CATALOG_MAX_AGE_SECONDS)
             if row.get("sample_source") == "replays"
             else _FALLBACK_REUSE_SECONDS
         )
     ]
-    previous_payload = (
-        read_json(dataset_path(_catalog_source_id(format_name, "fallback", period)))
-        if previous is not None
-        and previous.collection_version == _CATALOG_COLLECTION_VERSION
+    source_id = _catalog_source_id(format_name, "fallback", period)
+    # A previous attempt can confirm empty replays without producing any rows.
+    try:
+        previous_payload = read_json(dataset_path(source_id))
+    except (OSError, ValueError):
+        previous_payload = None
+    previous_checks = (
+        previous_payload.get("replay_checks")
+        if isinstance(previous_payload, dict)
+        and previous_payload.get("period") == period
+        and previous_payload.get("collection_version") == _CATALOG_COLLECTION_VERSION
         else None
-    ) or {}
-    previous_checks = previous_payload.get("replay_checks")
+    )
     recent_replay_checks = {
         _key(str(name)): str(checked_at)
         for name, checked_at in (
@@ -1875,7 +1885,10 @@ async def refresh_hsguru_fallback_deck_catalog(
         and key not in failed_keys
         and key not in recent_replay_checks
     ]
-    replay_windows = _replay_windows(period)
+    deferred_replays = [] if include_replays else replay_pending
+    if not include_replays:
+        replay_pending = []
+    replay_windows = _replay_windows(period) if include_replays else ()
     collect(
         replay_pending,
         await asyncio.gather(
@@ -1894,10 +1907,13 @@ async def refresh_hsguru_fallback_deck_catalog(
     merged = _merge_catalog_rows(reused_rows, borrowed_rows, rows)
     covered_keys = {_key(str(row.get("archetype") or "")) for row in merged}
     failed_keys = {_key(name) for name in failed}
+    deferred_keys = {_key(name) for name in deferred_replays}
     zero_sample = [
         name
         for name in replay_targets
-        if (key := _key(name)) not in covered_keys and key not in failed_keys
+        if (key := _key(name)) not in covered_keys
+        and key not in failed_keys
+        and key not in deferred_keys
     ]
     checked_at = datetime.now(UTC).isoformat()
     asked_keys = {_key(name) for name in replay_pending}
@@ -1906,14 +1922,14 @@ async def refresh_hsguru_fallback_deck_catalog(
         for name in zero_sample
         if _key(name) in recent_replay_checks or _key(name) in asked_keys
     }
-    source_id = _catalog_source_id(format_name, "fallback", period)
     provider_backends = list(dict.fromkeys(backends))
+    state = "partial" if failed or deferred_replays else "ok"
     write_json(
         dataset_path(source_id),
         {
             "source_id": source_id,
             "collection_version": _CATALOG_COLLECTION_VERSION,
-            "state": "ok" if not failed else "partial",
+            "state": state,
             "fetched_at": datetime.now(UTC).isoformat(),
             "backend": (
                 provider_backends[0]
@@ -1945,7 +1961,8 @@ async def refresh_hsguru_fallback_deck_catalog(
                 "attempts": attempts,
                 "candidate_rows": len(rows),
             },
-            "missing_archetypes": failed,
+            "missing_archetypes": [*failed, *deferred_replays],
+            "deferred_replay_archetypes": deferred_replays,
             "zero_sample_archetypes": zero_sample,
             # Archetypes whose replays listed no build, and when they were
             # last asked; they are asked again after _REPLAY_REUSE_SECONDS.
@@ -1955,7 +1972,7 @@ async def refresh_hsguru_fallback_deck_catalog(
     )
     _catalog_memory.clear()
     summary.update(
-        state="ok" if not failed else "partial",
+        state=state,
         targets=len(replay_targets),
         reused=len(reused_keys),
         fetched=len(pending) + len(replay_pending),
@@ -1964,6 +1981,7 @@ async def refresh_hsguru_fallback_deck_catalog(
         with_decks=len(covered_keys),
         decks=len(merged),
         zero_sample_archetypes=zero_sample,
+        deferred_replay_archetypes=deferred_replays,
         failed_archetypes=failed,
         credits_used=credits,
     )

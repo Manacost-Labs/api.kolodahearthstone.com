@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Install and enable every Docker-backed API systemd unit shipped by the repo.
+# Install Docker-backed API systemd units shipped by the repo.
 # deploy-server.sh runs this on every deploy, so a timer that was already
-# installed and deliberately disabled stays disabled; new timers are enabled.
+# installed and deliberately disabled stays disabled. Opt-in timers preserve
+# their host activation state, including on first install.
 set -euo pipefail
 umask 0022
 
@@ -40,6 +41,12 @@ done
 "$SYSTEMCTL_BIN" daemon-reload
 enabled=0
 for timer in "${timers[@]}"; do
+  case "$timer" in
+    hs-data-api-docker-refresh-hsguru-streamers-decks.timer|hs-data-api-docker-refresh-hsguru-streamers-helix.timer)
+      echo "Leaving opt-in activation unchanged for $timer."
+      continue
+      ;;
+  esac
   if [[ -n "${preinstalled[$timer]:-}" ]] \
     && [[ "$("$SYSTEMCTL_BIN" is-enabled "$timer" 2>/dev/null || true)" == "disabled" ]]; then
     echo "Keeping $timer disabled (disabled before this install)."

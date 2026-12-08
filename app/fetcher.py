@@ -4491,7 +4491,50 @@ async def _refresh_sources_unlocked(
                 refresh_window_id=refresh_window_id,
             )
 
-    parts_preview = partition_sources(selected)
+    remote_selected = selected
+    local_results: list[dict[str, Any]] = []
+    if respect_section_controls and not is_direct_only_candidate_confirmation():
+        from .hsguru_meta_matrix import SOURCE_ID as MATRIX_SOURCE_ID
+        from .hsguru_meta_matrix import hsguru_meta_economy_enabled
+
+        if hsguru_meta_economy_enabled():
+            from .hsguru_meta_legacy import legacy_meta_scope, publish_scheduled_legacy_meta
+            from .hsguru_post_patch import source_for_current_patch
+            from .post_patch_policy import HSGURU_EARLY_SOURCE_IDS, policy_for
+
+            remote_selected = []
+            try:
+                matrix = (
+                    load_dataset(MATRIX_SOURCE_ID)
+                    if any(s.id in HSGURU_EARLY_SOURCE_IDS and s.category == "meta" for s in selected)
+                    else None
+                )
+            except (OSError, UnicodeError, ValueError):
+                matrix = None
+            for source in selected:
+                if source.id not in HSGURU_EARLY_SOURCE_IDS or source.category != "meta":
+                    remote_selected.append(source)
+                    continue
+                with capture_publication_policy(source.id):
+                    scoped = (
+                        source_for_current_patch(source, cached_matrix=matrix)
+                        if policy_for(source.id) is not None
+                        else source
+                    )
+                    if legacy_meta_scope(scoped) is None:
+                        # Stable legacy URLs leave at least the period implicit.
+                        # Keep the existing acquisition unless every filter is known.
+                        remote_selected.append(source)
+                        continue
+                    local_results.append(await publish_scheduled_legacy_meta(scoped, matrix))
+            if local_results and not remote_selected:
+                try:
+                    record_reliability(local_results)
+                finally:
+                    end_refresh_run()
+                return local_results
+
+    parts_preview = partition_sources(remote_selected)
     backends_lower_preview = [b.lower() for b in fetch_backends()]
     _begin_deferred_ai_collection()
     from .preflight import (
@@ -4508,7 +4551,7 @@ async def _refresh_sources_unlocked(
                 False
                 if direct_confirmation
                 else selection_needs_proxy_preflight(
-                    selected,
+                    remote_selected,
                     configured_backends=backends_lower_preview,
                 )
             ),
@@ -4516,7 +4559,7 @@ async def _refresh_sources_unlocked(
                 False
                 if direct_confirmation
                 else selection_needs_flaresolverr_preflight(
-                    selected,
+                    remote_selected,
                     configured_backends=backends_lower_preview,
                 )
             ),
@@ -4533,8 +4576,9 @@ async def _refresh_sources_unlocked(
                 "state": terminal_state,
                 "failure_reason_code": "preflight",
             }
-            for source in selected
+            for source in remote_selected
         ]
+        terminal_results.extend(local_results)
         record_reliability(terminal_results)
         try:
             _best_effort_log_action(
@@ -4552,7 +4596,7 @@ async def _refresh_sources_unlocked(
             )
             try:
                 await _diagnose_refresh_failure_with_ai(
-                    selected,
+                    remote_selected,
                     phase="preflight",
                     backend="preflight",
                 )
@@ -4588,8 +4632,9 @@ async def _refresh_sources_unlocked(
                     "state": terminal_state,
                     "failure_reason_code": "dependency",
                 }
-                for source in selected
+                for source in remote_selected
             ]
+            terminal_results.extend(local_results)
             record_reliability(terminal_results)
             try:
                 _best_effort_log_action(
@@ -4607,7 +4652,7 @@ async def _refresh_sources_unlocked(
                 )
                 try:
                     await _diagnose_refresh_failure_with_ai(
-                        selected,
+                        remote_selected,
                         phase="dependency",
                         backend="hearthstonejson",
                     )
@@ -4643,7 +4688,7 @@ async def _refresh_sources_unlocked(
             http2=True,
         )
 
-    parts = partition_sources(selected)
+    parts = partition_sources(remote_selected)
     backends_lower = [b.lower() for b in fetch_backends()]
     browser_tiers = bool(parts.browser_patchright or parts.browser_protected)
     use_patchright = bool(parts.browser_patchright) and not fetch_direct_enabled() and (
@@ -4658,7 +4703,7 @@ async def _refresh_sources_unlocked(
     browser_delay = refresh_delay_browser_only()
     proxy_circuit = _RefreshProxyCircuit()
 
-    results: list[dict[str, Any]] = []
+    results: list[dict[str, Any]] = list(local_results)
     phase_error: BaseException | None = None
     try:
         phase_plan = (

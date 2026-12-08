@@ -235,6 +235,27 @@ class CliTest(unittest.TestCase):
 
         self.assertEqual(exit_code, 10)
 
+    def test_scheduled_matrix_treats_validated_cadence_scope_as_success(self) -> None:
+        result = {
+            "ok": True,
+            "state": "ok",
+            "published": True,
+            "complete": False,
+            "scheduled_targets_complete": True,
+            "fresh_candidate_published": False,
+        }
+        with (
+            patch("app.parser_control.is_source_scheduled_enabled", return_value=True),
+            patch(
+                "app.hsguru_meta_matrix.refresh_hsguru_meta_matrix",
+                new=AsyncMock(return_value=result),
+            ) as refresh,
+        ):
+            exit_code = cli.main(["refresh-hsguru-meta-matrix", "--scheduled"])
+
+        refresh.assert_awaited_once_with(concurrency=2, scheduled=True)
+        self.assertEqual(exit_code, 0)
+
     def test_scheduled_matrix_with_lkg_is_handled_degradation(self) -> None:
         result = {
             "ok": False,

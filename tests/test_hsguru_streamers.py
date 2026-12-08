@@ -702,3 +702,266 @@ def test_twitch_app_shell_is_retried_not_marked_missing(isolated) -> None:
         .fetchone()
     )
     assert tuple(row) == ("failed", "profile_data_missing")
+
+
+def test_economy_deck_refresh_preserves_live_snapshot_and_watermark(isolated) -> None:
+    from contextlib import closing
+
+    from app.db import get_db_connection
+    from app.storage import load_dataset
+
+    _live_world(isolated)
+    fake = FakeHsguru(
+        [deck_row(streamer_id=96748115, name="patrix01_", deck_id=4, played=NOW)],
+        {},  # Neither HSGuru live page is available in economy mode.
+    )
+
+    async def decks_only(url: str, kind: str) -> tuple[str, int]:
+        assert kind == "decks"
+        return await fake(url, kind)
+
+    result = asyncio.run(
+        streamers.refresh_hsguru_streamers(
+            settings=_settings(economy=True),
+            fetch_hsguru=decks_only,
+            now=NOW + timedelta(minutes=30),
+            profiles=False,
+        )
+    )
+    assert result["ok"] and result["published"] and result["decks_new"] == 1
+    assert result["decks_cutoff"] == "2026-10-25T14:00:00+00:00"
+    with closing(get_db_connection()) as conn:
+        assert store.deck_watermark(conn) == "2026-10-25T16:30:00+00:00"
+    observed = asyncio.run(
+        streamers.streaming_now(streamers.sqlite_fetch, now=NOW + timedelta(minutes=30))
+    )
+    assert observed["observed_at"] == NOW.isoformat() and observed["stale"]
+
+    # A partial page walk is useful history, but does not publish fresh coverage.
+    fetched_at = load_dataset(streamers.SOURCE_ID)["fetched_at"]
+    fake.rows = _history(
+        100, newest=NOW + timedelta(minutes=59), step=timedelta(seconds=30)
+    )
+    partial = asyncio.run(
+        streamers.refresh_hsguru_streamers(
+            settings=_settings(economy=True, max_deck_pages=1),
+            fetch_hsguru=decks_only,
+            now=NOW + timedelta(hours=1),
+            profiles=False,
+        )
+    )
+    assert partial["deck_rows"] == 50 and partial["decks_complete"] == 0
+    assert not partial["ok"] and not partial["published"]
+    assert load_dataset(streamers.SOURCE_ID)["fetched_at"] == fetched_at
+    with closing(get_db_connection()) as conn:
+        assert store.deck_watermark(conn) == "2026-10-25T16:30:00+00:00"
+
+
+def _helix_response(user_id: str, *, game_id: str = "138585") -> dict:
+    return {
+        "id": f"100{user_id}",
+        "user_id": user_id,
+        "user_login": f"channel_{user_id}",
+        "user_name": "Twitch Display",
+        "game_id": game_id,
+        "game_name": "Hearthstone" if game_id == "138585" else "Other Game",
+        "type": "live",
+        "title": "A real title",
+        "tags": ["English"],
+        "viewer_count": 123,
+        "started_at": "2026-10-25T15:40:00Z",
+        "language": "en",
+        "thumbnail_url": "https://static-cdn.jtvnw.net/previews/{width}x{height}.jpg",
+        "tag_ids": [],
+        "is_mature": False,
+    }
+
+
+def _poll_helix(handler, *, now=NOW, client_id="fake-id", client_secret="fake-secret"):
+    import httpx
+
+    from app import hsguru_streamers_helix as helix
+
+    async def poll():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await helix.refresh_live(
+                client_id=client_id, client_secret=client_secret, client=client, now=now
+            )
+
+    return asyncio.run(poll())
+
+
+def _check_token_request(request):
+    from urllib.parse import parse_qs
+
+    assert request.method == "POST"
+    assert request.url == "https://id.twitch.tv/oauth2/token"
+    assert parse_qs(request.content.decode()) == {
+        "client_id": ["fake-id"],
+        "client_secret": ["fake-secret"],
+        "grant_type": ["client_credentials"],
+    }
+
+
+def test_helix_snapshot_links_by_twitch_id_and_keeps_real_deck_attribution(
+    isolated,
+) -> None:
+    import httpx
+
+    from app.storage import load_dataset
+
+    _live_world(isolated)
+    initial_dataset = load_dataset(streamers.SOURCE_ID)
+    at = NOW + timedelta(minutes=5)
+
+    def serve(request):
+        if request.method == "POST":
+            _check_token_request(request)
+            return httpx.Response(
+                200, json={"access_token": "fixture-token", "token_type": "bearer"}
+            )
+        assert (
+            request.url.host == "api.twitch.tv" and request.url.path == "/helix/streams"
+        )
+        assert request.headers["Authorization"] == "Bearer fixture-token"
+        assert request.headers["Client-Id"] == "fake-id"
+        assert set(request.url.params.get_list("user_id")) == {"96748115", "2"}
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    _helix_response("96748115"),
+                    _helix_response("2", game_id="20"),
+                ],
+                "pagination": {},
+            },
+        )
+
+    result = _poll_helix(serve, now=at)
+    assert result["published"] and result["live_streams"] == 1
+    assert load_dataset(streamers.SOURCE_ID) == initial_dataset
+    data = asyncio.run(streamers.streaming_now(streamers.sqlite_fetch, now=at))
+    assert data["observed_at"] == at.isoformat() and not data["stale"]
+    [item] = data["items"]
+    assert (
+        item["login"],
+        item["streamer"]["id"],
+        item["viewers"],
+        item["language"],
+    ) == ("channel_96748115", 96748115, 123, "en")
+    assert item["thumbnail_url"].endswith("/440x248.jpg")
+    assert item["started_at"] == "2026-10-25T15:40:00+00:00"
+    assert item["current_deck"]["deck_id"] == 1
+    assert (item["mode"], item["mode_source"]) == ("standard", "deck")
+
+
+@pytest.mark.parametrize("failure", ["credentials", "rate_limit", "incomplete"])
+def test_failed_helix_does_not_replace_rows_or_move_observation(
+    isolated, failure
+) -> None:
+    import httpx
+
+    _live_world(isolated)
+    at = NOW + timedelta(minutes=21)
+
+    def serve(request):
+        assert failure != "credentials", (
+            "Missing credentials must not issue any requests"
+        )
+        if request.method == "POST":
+            return httpx.Response(200, json={"access_token": "fixture-token"})
+        if failure == "rate_limit":
+            return httpx.Response(429)
+        return httpx.Response(
+            200, json={"data": [], "pagination": {"cursor": "unread"}}
+        )
+
+    result = _poll_helix(
+        serve, now=at, client_secret="" if failure == "credentials" else "fake-secret"
+    )
+    assert not result["published"]
+    data = asyncio.run(streamers.streaming_now(streamers.sqlite_fetch, now=at))
+    assert data["stale"] and data["observed_at"] == NOW.isoformat()
+    assert {item["login"] for item in data["items"]} == {
+        "patrix01_",
+        "kyuhyomi",
+        "bgonly",
+    }
+    assert all(item["current_deck"] is None for item in data["items"])
+    live = asyncio.run(
+        streamers.list_streamers(streamers.sqlite_fetch, live_only=True, now=at)
+    )
+    assert live["total"] == 0
+
+
+def test_a_successful_empty_helix_snapshot_is_fresh_even_with_filters(isolated) -> None:
+    import httpx
+
+    _live_world(isolated)
+    at = NOW + timedelta(minutes=5)
+
+    def serve(request):
+        if request.method == "POST":
+            return httpx.Response(200, json={"access_token": "fixture-token"})
+        return httpx.Response(200, json={"data": [], "pagination": {}})
+
+    assert _poll_helix(serve, now=at)["live_streams"] == 0
+    data = asyncio.run(
+        streamers.streaming_now(streamers.sqlite_fetch, now=at, language="ru")
+    )
+    assert data == {
+        "items": [],
+        "total": 0,
+        "observed_at": at.isoformat(),
+        "stale": False,
+    }
+
+
+def test_rest_keeps_deck_freshness_separate_from_live_observations(
+    isolated, monkeypatch
+) -> None:
+    import httpx
+
+    from app.main import app
+
+    clock = NOW
+    monkeypatch.setattr(streamers, "_now", lambda: clock)
+    _live_world(isolated)
+    clock += timedelta(minutes=5)
+
+    def serve(request):
+        if request.method == "POST":
+            return httpx.Response(200, json={"access_token": "fixture-token"})
+        return httpx.Response(
+            200, json={"data": [_helix_response("96748115")], "pagination": {}}
+        )
+
+    assert _poll_helix(serve, now=clock)["published"]
+    api = TestClient(app)
+    live = api.get("/v1/hsguru/streaming-now").json()
+    decks = api.get("/v1/hsguru/streamer-decks?days=0").json()
+    assert (
+        live["meta"]["fetched_at"] == live["meta"]["observed_at"] == clock.isoformat()
+    )
+    assert not live["meta"]["stale"]
+    assert decks["meta"]["fetched_at"] == NOW.isoformat()
+
+
+def test_streamer_etag_expires_live_status_even_without_a_database_write(
+    isolated, monkeypatch
+) -> None:
+    from app.main import app
+
+    clock = NOW
+    monkeypatch.setattr(streamers, "_now", lambda: clock)
+    _live_world(isolated)
+    api = TestClient(app)
+    url = "/v1/hsguru/streamers?live=true&days=0"
+    first = api.get(url)
+    assert first.json()["meta"]["count"] == 2
+    etag = first.headers["etag"]
+    assert api.get(url, headers={"If-None-Match": etag}).status_code == 304
+
+    clock += timedelta(minutes=21)
+    conditional = api.get(url, headers={"If-None-Match": etag})
+    assert conditional.status_code == 200 and conditional.json()["data"] == []

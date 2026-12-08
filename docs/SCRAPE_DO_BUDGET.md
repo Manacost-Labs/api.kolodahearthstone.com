@@ -45,3 +45,26 @@ scrape-do-budget.sqlite3 on the shared data volume in read-only mode:
 
 The conservative exposure is max(local_used, observed_used) plus pending
 reservations and any recently started calls carried over from last month.
+
+## Economy mode and HearthPulse
+
+Compose enables HS_SCRAPE_DO_ECONOMY by default. Scheduled Meta Matrix
+refreshes vary by window. Cached slices retain their original publication
+timestamps, and archive-only slices are marked stale. Early legacy Meta
+views are derived only when the patch, rank and minimum sample match a
+validated Matrix slice. Stable upstream views with unspecified parameters
+are not silently replaced by different filters.
+
+Scheduled Mulligan prioritizes archetypes and reduces coin detail. Existing
+exact-deck and opponent snapshots remain readable. The primary HSGuru deck
+catalog continues to refresh. The scheduled secondary job reuses cached
+replay builds and stops requesting new replay pages. Firestone's existing
+Legend / last-patch snapshots remain an independent recommendation source;
+they are not published under HSGuru IDs.
+
+The streamer Deck and Helix timers are installed but deliberately not
+auto-enabled. Do not switch off the old timer until both Twitch application
+settings are configured and a Helix update succeeds. Twitch cannot infer
+the actual Hearthstone mode or deck. Keep the 5-minute HSGuru timer on
+until the replacement is verified. Once switching, do not overlap the two
+deck timers. The separate Deck Radar recovery job is not the live poller.

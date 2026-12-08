@@ -2273,3 +2273,211 @@ def test_v1_hsguru_meta_serves_a_coin_slice() -> None:
     assert response.status_code == 200
     assert response.json()["data"]["coin"] == "going_first"
     assert [row["archetype"] for row in response.json()["data"]["items"]] == ["Zoolock"]
+
+
+def test_scheduled_economy_refreshes_due_slices_without_retimestamping_cache(
+    tmp_path, monkeypatch
+) -> None:
+    from app import hsguru_meta_matrix as matrix
+    from app.firecrawl_backend import FirecrawlScrape
+    from app.storage import load_status
+
+    now = datetime(2026, 12, 8, 11, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setenv("HS_SCRAPE_DO_ECONOMY", "true")
+    monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(matrix, "datetime", Clock)
+    monkeypatch.setattr(matrix, "RANKS", ("all", "legend", "top_5k"))
+    monkeypatch.setattr(matrix, "FORMATS", ("standard",))
+    monkeypatch.setattr(matrix, "enrich_current_rows_with_cached_decks", Mock())
+    history = Mock()
+    monkeypatch.setattr(matrix, "_record_current_history", history)
+
+    calls: set[str] = set()
+    fail_key = None
+
+    async def scrape(spec):
+        calls.add(spec.key)
+        if spec.key == fail_key:
+            raise RuntimeError("unavailable")
+        return FirecrawlScrape(
+            html=HSGURU_TABLE,
+            markdown="",
+            screenshot=None,
+            metadata={"creditsUsed": 1},
+            status_code=200,
+            final_url=spec.url,
+        )
+
+    async def discover(_cached):
+        return "patch_37.2.2", {"selected_patch_period": "patch_37.2.2"}
+
+    scrape_current = AsyncMock(
+        side_effect=AssertionError("identical matrix slice exists")
+    )
+
+    def refresh():
+        calls.clear()
+        return asyncio.run(
+            matrix.refresh_hsguru_meta_matrix(
+                scheduled=True,
+                attempts=1,
+                scrape=scrape,
+                scrape_current=scrape_current,
+                discover_patch=discover,
+            )
+        )
+
+    short = {
+        f"standard|{rank}|{period}|any_player"
+        for rank in ("all", "legend")
+        for period in ("past_3_hours", "past_6_hours")
+    }
+    first = refresh()
+    assert first["published"]
+    assert not first["complete"]
+    assert {key for key in calls if "_hours|" in key} == short
+    assert "standard|top_5k|past_30_days|on_coin" in calls
+    assert history.call_count == 1
+
+    now += timedelta(hours=12)
+    second = refresh()
+    assert calls == short
+    assert second["published"] and second["scheduled_targets_complete"]
+    assert not second["complete"] and not second["retryable"]
+    assert load_status(matrix.SOURCE_ID)["fresh_candidate_published"] is False
+    dataset = matrix.load_dataset(matrix.SOURCE_ID)
+    structured = dataset["data"]["structured"]
+    assert history.call_count == 1
+    assert (
+        structured["current_catalog"]["acquisition"][0]["fetched_at"]
+        == "2026-12-08T11:00:00+00:00"
+    )
+    with patch("app.routers.hsguru_meta.load_dataset", return_value=dataset):
+        for route in (
+            "/v1/hsguru/meta?period=past_30_days",
+            "/v1/hsguru/archetypes",
+        ):
+            response = client.get(route)
+            assert response.status_code == 200
+            assert response.json()["meta"]["fetched_at"] == "2026-12-08T11:00:00+00:00"
+        response = client.get("/v1/hsguru/meta?period=past_3_hours&rank=top_5k")
+        assert response.status_code == 503
+
+    now += timedelta(hours=12)
+    fail_key = "standard|all|past_day|any_player"
+    failed = refresh()
+    assert fail_key in calls and "standard|all|past_week|any_player" in calls
+    assert "standard|all|past_30_days|any_player" not in calls
+    assert not failed["published"] and failed["retryable"]
+    assert matrix.load_dataset(matrix.SOURCE_ID) == dataset
+
+    fail_key = None
+    now += timedelta(hours=48)
+    assert refresh()["published"]
+    assert "standard|all|past_2_weeks|any_player" in calls
+    assert "standard|all|past_30_days|any_player" in calls
+    scrape_current.assert_not_awaited()
+
+
+def test_v1_matrix_meta_uses_selected_slice_timestamp_and_not_dataset_timestamp() -> (
+    None
+):
+    fetched = datetime.now(UTC)
+    dataset = {
+        "fetched_at": fetched.isoformat(),
+        "data": {
+            "structured": {
+                "slices": [
+                    {
+                        "key": "standard|all|past_day|any_player",
+                        "fetched_at": (fetched - timedelta(hours=40)).isoformat(),
+                        "rows": [_valid_meta_row()],
+                    }
+                ]
+            }
+        },
+    }
+    with patch("app.routers.hsguru_meta.load_dataset", return_value=dataset):
+        response = client.get("/v1/hsguru/meta")
+
+    assert response.status_code == 200
+    assert (
+        response.json()["meta"]["fetched_at"]
+        == (fetched - timedelta(hours=40)).isoformat()
+    )
+    assert response.json()["meta"]["stale"] is True
+
+
+def test_scheduled_economy_preserves_old_short_combinations_as_archived(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from app import hsguru_meta_matrix as matrix
+    from app.firecrawl_backend import FirecrawlScrape
+
+    monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HS_SCRAPE_DO_ECONOMY", "1")
+    monkeypatch.setattr(matrix, "FORMATS", ("standard",))
+    monkeypatch.setattr(matrix, "RANKS", ("all", "top_5k"))
+    monkeypatch.setattr(matrix, "_record_current_history", Mock())
+    monkeypatch.setattr(matrix, "enrich_current_rows_with_cached_decks", Mock())
+    calls = set()
+
+    async def scrape(spec):
+        calls.add(spec.key)
+        return FirecrawlScrape(
+            html=HSGURU_TABLE,
+            markdown="",
+            screenshot=None,
+            metadata={},
+            status_code=200,
+            final_url=spec.url,
+        )
+
+    async def current(format_name, period):
+        return [_valid_current_row(format_name, period)], _valid_current_acquisition(
+            format_name
+        )
+
+    async def discover(_cached):
+        return "patch_37.2.2", {"selected_patch_period": "patch_37.2.2"}
+
+    def refresh(scheduled):
+        calls.clear()
+        return asyncio.run(
+            matrix.refresh_hsguru_meta_matrix(
+                scheduled=scheduled,
+                attempts=1,
+                scrape=scrape,
+                scrape_current=current,
+                discover_patch=discover,
+            )
+        )
+
+    key = "standard|top_5k|past_3_hours|on_coin"
+    assert refresh(False)["published"]
+    assert key in calls
+    original = matrix.load_dataset(matrix.SOURCE_ID)
+    timestamp = next(
+        item["fetched_at"]
+        for item in original["data"]["structured"]["slices"]
+        if item["key"] == key
+    )
+
+    assert refresh(True)["scheduled_targets_complete"]
+    assert key not in calls
+    archived = matrix.load_dataset(matrix.SOURCE_ID)
+    with patch("app.routers.hsguru_meta.load_dataset", return_value=archived):
+        response = client.get(
+            "/v1/hsguru/meta?rank=top_5k&period=past_3_hours&coin=on_coin"
+        )
+    assert response.status_code == 200
+    assert response.json()["meta"]["fetched_at"] == timestamp
+    assert response.json()["meta"]["stale"] is True
+    assert response.json()["data"]["items"][0]["archetype"] == "Big Shaman"

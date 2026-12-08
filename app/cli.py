@@ -119,6 +119,14 @@ def _run_pipeline_command_with_telemetry(
 
     terminal = dict(result)
     terminal["source_id"] = source_id
+    if (
+        source_id == "hsguru_meta_matrix"
+        and terminal.get("scheduled_targets_complete") is True
+        and terminal.get("fresh_candidate_published") is False
+    ):
+        # The reliability classifier treats any ordinary OK as a fresh
+        # publication, which is not true for a mixed-cadence snapshot.
+        terminal.update(skipped=True, reason="mixed_cadence_publication")
     state = str(terminal.get("state") or "").strip().lower()
     diagnostic_run = (
         diagnostic
@@ -200,6 +208,11 @@ def _scheduled_refresh_exit_code(
 
     degraded = False
     for result in results:
+        if result.get("skipped") is True and result.get("reason") in {
+            "matrix_slice_not_newer",
+            "matrix_slice_reused",
+        }:
+            continue
         if _is_fresh_refresh_result(result):
             continue
         if _is_handled_refresh_degradation(result):
@@ -1693,7 +1706,10 @@ def main(argv: list[str] | None = None) -> int:
         result = _run_pipeline_command_with_telemetry(
             "hsguru_meta_matrix",
             lambda: asyncio.run(
-                refresh_hsguru_meta_matrix(concurrency=max(1, min(args.concurrency, 5)))
+                refresh_hsguru_meta_matrix(
+                    concurrency=max(1, min(args.concurrency, 5)),
+                    scheduled=args.scheduled,
+                )
             ),
             refresh_window_id=dedicated_refresh_window_id,
         )
@@ -1703,6 +1719,12 @@ def main(argv: list[str] | None = None) -> int:
                 return int(ExitCode.ERROR)
             if result.get("serving_cached_dataset") or result.get("state") == "locked":
                 return int(ExitCode.DEGRADED)
+            if (
+                result.get("scheduled_targets_complete") is True
+                and result.get("published") is True
+                and result.get("state") == SourceState.OK
+            ):
+                return int(ExitCode.OK)
             if result.get("ok") and (
                 result.get("state") != SourceState.OK
                 or result.get("complete") is False

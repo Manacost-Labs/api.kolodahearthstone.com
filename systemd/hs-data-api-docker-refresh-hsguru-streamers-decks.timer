@@ -1,0 +1,13 @@
+[Unit]
+Description=Refresh HSGuru streamer decks twice per hour (opt-in economy mode)
+
+[Timer]
+# Enable this instead of the legacy 5-minute HSGuru timer after setting
+# HS_HSGURU_STREAMERS_ECONOMY=1 in the API container.
+Unit=hs-data-api-docker-refresh-hsguru-streamers.service
+OnCalendar=*-*-* *:00/30:00 Europe/Warsaw
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
