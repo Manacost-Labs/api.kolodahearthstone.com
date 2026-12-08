@@ -20,6 +20,8 @@ DEGRADED_RESPONSE_HEADER = "x-hs-degraded-response"
 
 
 def _no_store_path(path: str) -> bool:
+    if path.rstrip("/") == "/v1/hsguru/meta":
+        return True
     return path.startswith(
         (
             "/v1/constructed/hsguru-deck",
@@ -40,6 +42,9 @@ def _no_store_path(path: str) -> bool:
 
 
 def _cacheable_path(path: str) -> bool:
+    if path.rstrip("/") == "/v1/hsguru/meta":
+        # Slice freshness can change without another matrix publication.
+        return False
     if path.startswith(("/v1/search", "/v1/materials/", "/v1/mcp")):
         return False
     if path.startswith("/v1/constructed/hsguru-deck"):

@@ -168,7 +168,7 @@ def test_html_provider_stops_after_concurrent_json_budget_refusal(
         assert release_first.wait(5)
         return Response(b"<html>Access denied</html>", {"Scrape.do-Request-Cost": "1"})
 
-    monkeypatch.setattr("urllib.request.urlopen", open_provider)
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", open_provider)
 
     async def concurrent_refresh():
         client.reset_hsreplay_refresh_state()

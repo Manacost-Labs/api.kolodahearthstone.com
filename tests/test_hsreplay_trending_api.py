@@ -245,7 +245,7 @@ def test_trending_refusal_keeps_only_free_browser(monkeypatch, tmp_path, free_js
     direct = AsyncMock(side_effect=direct_after_refusal)
     paid = AsyncMock(side_effect=RuntimeError("residential browser should not run"))
     free = AsyncMock(side_effect=RuntimeError("free browser unavailable"))
-    monkeypatch.setattr("urllib.request.urlopen", open_provider)
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", open_provider)
     monkeypatch.setattr("app.hsreplay_client._download_text_direct_unproxied", direct)
     monkeypatch.setattr("app.hsreplay_trending._archetype_name_map", AsyncMock(return_value={}))
     monkeypatch.setattr("app.scrapers.rotator.assert_proxy_configured", lambda: None)

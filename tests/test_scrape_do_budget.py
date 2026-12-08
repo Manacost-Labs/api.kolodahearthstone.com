@@ -3,8 +3,12 @@ from __future__ import annotations
 import io
 import json
 import threading
+import urllib.error
 import urllib.parse
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from email.message import Message
+from urllib.response import addinfourl
 
 import pytest
 
@@ -12,7 +16,7 @@ from app.meta_intelligence.budget import BudgetExceeded, begin_attempt, summary
 from app.meta_intelligence.models import Settings
 from app.meta_intelligence.store import Store
 from app.scrape_do_backend import ScrapeDoTransientError, scrape_url_sync
-from app.scrape_do_budget import ScrapeDoBudgetExceeded
+from app.scrape_do_budget import ScrapeDoBudgetExceeded, open_budgeted
 
 
 class Response(io.BytesIO):
@@ -61,9 +65,45 @@ def test_does_not_send_paid_request_when_opening_usage_leaves_no_room(
             return snapshot(998)
         return Response(b"fresh", {"Scrape.do-Request-Cost": "5"})
 
-    monkeypatch.setattr("urllib.request.urlopen", opener)
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", opener)
     with pytest.raises(BudgetExceeded):
         scrape_url_sync("https://www.hsguru.com/meta", render=True)
+
+
+@pytest.mark.parametrize("redirect_opening", [False, True])
+def test_guarded_scrape_do_requests_never_follow_provider_redirects(
+    local_budget, monkeypatch, redirect_opening
+):
+    sent = []
+
+    class FixtureTransport(urllib.request.HTTPSHandler):
+        def https_open(self, request):
+            path = urllib.parse.urlsplit(request.full_url).path
+            sent.append(path)
+            headers = Message()
+            status, body = 200, b"irrelevant redirected body"
+            if path == "/info" and not redirect_opening:
+                body = snapshot(800).getvalue()
+            if path == ("/info" if redirect_opening else "/"):
+                status, body = 302, b"unexpected redirect"
+                headers["Location"] = "https://api.scrape.do/redirected"
+                headers["Scrape.do-Request-Cost"] = "200"
+            response = addinfourl(io.BytesIO(body), headers, request.full_url, status)
+            response.msg = "fixture"
+            return response
+
+    monkeypatch.setattr(urllib.request, "HTTPSHandler", FixtureTransport)
+    monkeypatch.setattr(urllib.request, "_opener", None)
+    request = urllib.request.Request("https://api.scrape.do/?token=test-token")
+    expected_error = ScrapeDoBudgetExceeded if redirect_opening else urllib.error.HTTPError
+    with pytest.raises(expected_error):
+        open_budgeted(request, timeout=1, token="test-token")
+
+    if not redirect_opening:
+        # A redirect never grants a second send, but its original receipt is billed.
+        with pytest.raises(ScrapeDoBudgetExceeded, match="monthly credit limit reached"):
+            open_budgeted(request, timeout=1, token="test-token")
+    assert sent == (["/info"] if redirect_opening else ["/info", "/"])
 
 
 def test_screenshot_is_always_sent_with_rendering(local_budget, monkeypatch):
@@ -77,7 +117,7 @@ def test_screenshot_is_always_sent_with_rendering(local_budget, monkeypatch):
             {"Scrape.do-Request-Cost": "5"},
         )
 
-    monkeypatch.setattr("urllib.request.urlopen", opener)
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", opener)
     result = scrape_url_sync("https://www.hsguru.com/meta", render=False, screenshot=True)
     assert result.request_cost == 5
 
@@ -90,7 +130,7 @@ def test_monthly_cap_reserves_for_provider_price_override(local_budget, monkeypa
             return snapshot(214995)
         pytest.fail("provider could bill eight credits against the remaining five")
 
-    monkeypatch.setattr("urllib.request.urlopen", opener)
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", opener)
     with pytest.raises(BudgetExceeded):
         scrape_url_sync("https://www.hsguru.com/meta", render=True)
 
@@ -132,7 +172,7 @@ def test_opening_reserves_unpriced_legacy_calls_after_account_renewal(
             pytest.fail("unpriced pre-cutover request could exhaust the UTC budget")
         return Response(b"fresh", {"Scrape.do-Request-Cost": "5"})
 
-    monkeypatch.setattr("urllib.request.urlopen", opener)
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", opener)
     if blocked:
         with pytest.raises(BudgetExceeded):
             scrape_url_sync(target)
@@ -161,7 +201,7 @@ def test_meta_lab_only_counts_refusal_if_a_request_was_sent(
     def settlement_unavailable(*_args):
         raise ScrapeDoBudgetExceeded("credit ledger unavailable")
 
-    monkeypatch.setattr("urllib.request.urlopen", opener)
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", opener)
     monkeypatch.setattr("app.scrape_do_budget._settle", settlement_unavailable)
     with pytest.raises(BudgetExceeded):
         scrape_url_sync("https://www.hsguru.com/meta", render=True)
@@ -185,7 +225,7 @@ def test_two_workers_cannot_spend_the_same_final_slot(local_budget, monkeypatch)
             {"Scrape.do-Request-Cost": "5", "Scrape.do-Remaining-Credits": "249195"},
         )
 
-    monkeypatch.setattr("urllib.request.urlopen", opener)
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", opener)
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(scrape_url_sync, "https://www.hsguru.com/meta", render=True)
         try:
@@ -203,7 +243,7 @@ def test_receipt_releases_only_unused_reservation(local_budget, monkeypatch):
             return snapshot(795)
         return Response(b"fresh", {"Scrape.do-Request-Cost": "3"})
 
-    monkeypatch.setattr("urllib.request.urlopen", opener)
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", opener)
     for _ in range(2):
         assert (
             scrape_url_sync("https://www.hsguru.com/meta", render=True).request_cost
@@ -219,7 +259,7 @@ def test_missing_receipt_keeps_full_reservation(local_budget, monkeypatch):
             return snapshot(800)
         return Response(b"fresh")
 
-    monkeypatch.setattr("urllib.request.urlopen", opener)
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", opener)
     assert scrape_url_sync("https://www.hsguru.com/meta", render=True).html == "fresh"
     with pytest.raises(BudgetExceeded):
         scrape_url_sync("https://www.hsguru.com/meta", render=True)
@@ -243,7 +283,7 @@ def test_parsesunix_uses_the_same_credit_balance(local_budget, monkeypatch):
             {"Scrape.do-Request-Cost": "1", "Scrape.do-Target-Status-Code": "200"},
         )
 
-    monkeypatch.setattr("urllib.request.urlopen", opener)
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", opener)
     assert scrape_url_sync("https://www.hsguru.com/meta", render=False).html == "fresh"
     with pytest.raises(ProviderError) as error:
         _ConfiguredScrapeDoProvider(("normal",)).fetch(
@@ -258,7 +298,7 @@ def test_invalid_opening_usage_does_not_allow_paid_call(local_budget, monkeypatc
             raise TimeoutError("account lookup timed out")
         pytest.fail("sent a paid request without establishing opening usage")
 
-    monkeypatch.setattr("urllib.request.urlopen", opener)
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", opener)
     with pytest.raises(BudgetExceeded, match="opening account usage"):
         scrape_url_sync("https://www.hsguru.com/meta", render=False)
 
@@ -269,7 +309,7 @@ def test_charge_above_price_bound_stops_the_account(local_budget, monkeypatch):
             return snapshot(100)
         return Response(b"fresh", {"Scrape.do-Request-Cost": "201"})
 
-    monkeypatch.setattr("urllib.request.urlopen", opener)
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", opener)
     assert scrape_url_sync("https://www.hsguru.com/meta", render=True).request_cost == 201
     with pytest.raises(BudgetExceeded):
         scrape_url_sync("https://www.hsguru.com/meta", render=False)
@@ -285,7 +325,7 @@ def test_priority_reserve_never_bypasses_the_hard_limit(local_budget, monkeypatc
             return snapshot(795)
         return Response(b"fresh", {"Scrape.do-Request-Cost": "5"})
 
-    monkeypatch.setattr("urllib.request.urlopen", opener)
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", opener)
     with pytest.raises(BudgetExceeded):
         scrape_url_sync("https://www.hsguru.com/meta", render=False)
     with usage_source("hsguru_meta_matrix:standard|legend|past_day|any_player"):
@@ -313,7 +353,7 @@ def test_unresolved_request_carries_across_month_even_after_one_hour(
             return snapshot(0 if moment.month == 11 else 800)
         raise TimeoutError("receipt unknown")
 
-    monkeypatch.setattr("urllib.request.urlopen", opener)
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", opener)
     with pytest.raises(ScrapeDoTransientError, match="timed out"):
         scrape_url_sync("https://www.hsguru.com/meta", render=True)
     moment = datetime(2026, 12, 1, 2, tzinfo=UTC)
@@ -336,7 +376,7 @@ def test_late_price_drift_blocks_new_month(local_budget, monkeypatch):
         moment = datetime(2026, 12, 1, 0, 0, 30, tzinfo=UTC)
         return Response(b"fresh", {"Scrape.do-Request-Cost": "201"})
 
-    monkeypatch.setattr("urllib.request.urlopen", opener)
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", opener)
     scrape_url_sync("https://www.hsguru.com/meta", render=True)
     with pytest.raises(BudgetExceeded):
         scrape_url_sync("https://www.hsguru.com/meta", render=False)
@@ -368,7 +408,7 @@ def test_opening_usage_includes_legacy_parsesunix_charges(
             return snapshot(2)
         pytest.fail("legacy charges were not accounted for")
 
-    monkeypatch.setattr("urllib.request.urlopen", opener)
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", opener)
     with pytest.raises(BudgetExceeded):
         scrape_url_sync("https://www.hsguru.com/meta", render=True)
 
@@ -402,7 +442,7 @@ def test_opening_keeps_legacy_uncertain_hold_separate(
             return snapshot(800)
         return Response(b"would overspend", {"Scrape.do-Request-Cost": "5"})
 
-    monkeypatch.setattr("urllib.request.urlopen", opener)
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", opener)
     with pytest.raises(BudgetExceeded):
         scrape_url_sync("https://www.hsguru.com/meta", render=True)
 
@@ -435,6 +475,6 @@ def test_legacy_sdk_unknown_hold_reserves_possible_provider_price(
             return snapshot(650)
         pytest.fail("the old three-credit hold may represent a 200-credit charge")
 
-    monkeypatch.setattr("urllib.request.urlopen", opener)
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", opener)
     with pytest.raises(BudgetExceeded):
         scrape_url_sync("https://www.hsguru.com/meta")

@@ -47,6 +47,37 @@ def test_canonical_v1_get_returns_etag_and_conditional_304() -> None:
     assert second.headers["access-control-allow-origin"] == "https://api.kolodahearthstone.com"
 
 
+def test_matrix_slice_rechecks_staleness_on_conditional_get() -> None:
+    captured = datetime(2026, 12, 8, 0, tzinfo=UTC)
+    fetched_at = captured.isoformat()
+    dataset = {
+        "fetched_at": fetched_at,
+        "data": {"structured": {
+            "scheduled_economy": {"enabled": True},
+            "slices": [{
+                "key": "standard|legend|past_3_hours|any_player",
+                "fetched_at": fetched_at,
+                "rows": [{"games": 100, "archetype": "Fixture"}],
+            }],
+        }},
+    }
+    url = "/v1/hsguru/meta?rank=legend&period=past_3_hours"
+    with (
+        patch("app.routers.hsguru_meta.load_dataset", return_value=dataset),
+        patch("app.routers.models.datetime", wraps=datetime) as clock,
+    ):
+        clock.now.return_value = captured + timedelta(hours=15)
+        first = client.get(url)
+        clock.now.return_value = captured + timedelta(hours=17)
+        second = client.get(url, headers={"If-None-Match": first.headers.get("etag", "*")})
+
+    assert first.status_code == second.status_code == 200
+    assert first.json()["meta"]["stale"] is False
+    assert second.json()["meta"]["stale"] is True
+    assert second.json()["meta"]["fetched_at"] == fetched_at
+    assert second.headers["cache-control"] == NO_STORE_CACHE_CONTROL
+
+
 def test_canonical_battlegrounds_uses_dataset_specific_cache_revision() -> None:
     with (
         patch(

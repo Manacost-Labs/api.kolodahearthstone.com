@@ -104,13 +104,24 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+class _NoProviderRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # A redirect is another outbound HTTP request, not part of this hold.
+        # Let urllib report the original response as an HTTPError with headers.
+        return None
+
+
+def _open_single_request(request: urllib.request.Request, *, timeout: float) -> Any:
+    return urllib.request.build_opener(_NoProviderRedirect()).open(request, timeout=timeout)
+
+
 def _opening(token: str) -> tuple[int, int]:
     try:
         request = urllib.request.Request(
             INFO_URL + "?" + urllib.parse.urlencode({"token": token}),
             headers={"Accept": "application/json"},
         )
-        with urllib.request.urlopen(request, timeout=5) as response:
+        with _open_single_request(request, timeout=5) as response:
             value = json.loads(response.read(4096))
         if isinstance(value, dict) and value.get("IsActive") is True:
             total = _integer(value.get("MaxMonthlyRequest"))
@@ -352,7 +363,7 @@ def open_budgeted(
         raise
 
     try:
-        response = urllib.request.urlopen(request, timeout=timeout)
+        response = _open_single_request(request, timeout=timeout)
     except urllib.error.HTTPError as error:
         settle_response(error.headers or {}, error.code)
         raise
