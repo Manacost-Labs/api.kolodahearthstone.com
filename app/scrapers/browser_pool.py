@@ -63,6 +63,8 @@ class PatchrightPool:
         page = await context.new_page()
         await apply_playwright_stealth(page)
         try:
-            return await navigate_page(page, source, backend="patchright")
+            return await navigate_page(
+                page, source, backend="patchright", proxy_used=bool(proxy)
+            )
         finally:
             await context.close()

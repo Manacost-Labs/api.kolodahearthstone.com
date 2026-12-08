@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import io
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from urllib.parse import urlsplit
 
 import pytest
 
 from app.fetcher import _fetch_hsreplay_api_source, fetch_source
+from app.hsreplay_client import check_shared_credit_refusal, reset_hsreplay_refresh_state
 from app.hsreplay_meta_api import CLASS_RU_NAMES
 from app.hsreplay_trending import (
     MAX_EXPECTED_TRENDING_CLASSES,
@@ -16,6 +20,7 @@ from app.hsreplay_trending import (
     normalize_trending_decks,
 )
 from app.source_contracts import HSREPLAY_JSON_CHANNELS, get_contract
+from app.scrape_do_budget import ScrapeDoBudgetExceeded
 from app.source_tiers import API_FIRST_SOURCE_IDS, SourceTier, tier_for
 from app.sources import SOURCE_BY_ID
 
@@ -204,6 +209,63 @@ def test_trending_dispatch_uses_api_adapter_without_changing_protected_tier() ->
     assert parsed["_backend"] == "hsreplay_trending_api"
     assert parsed["structured"] == structured
     adapter.assert_awaited_once_with(SOURCE)
+
+
+def test_incomplete_free_trending_result_does_not_reopen_paid_browser(monkeypatch, tmp_path):
+    monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HS_SCRAPE_DO_TOKEN", "test-token")
+    monkeypatch.setenv("HS_SCRAPE_DO_MONTHLY_CREDIT_LIMIT", "1000")
+    monkeypatch.setenv("HS_SCRAPE_DO_PRIORITY_CREDIT_RESERVE", "0")
+    monkeypatch.setattr("app.meta_intelligence.budget.begin_attempt", lambda _url: None)
+    monkeypatch.setattr("app.hsreplay_client.hsreplay_cookies_for_fetch", list)
+    monkeypatch.setattr("app.fetcher._configured_parsesunix_mode", lambda _: "legacy")
+    monkeypatch.setattr("app.fetcher.firecrawl_primary_source_ids", set)
+    monkeypatch.setattr("app.fetcher.firecrawl_fallback_source_ids", set)
+    monkeypatch.setattr(
+        "app.hsreplay_client._channel_urls",
+        lambda url, **_: [("scrape_do", url), ("direct_unproxied", url)],
+    )
+
+    class Usage(io.BytesIO):
+        status = 200
+
+    def open_provider(request, timeout):
+        endpoint = urlsplit(request.full_url)
+        assert (endpoint.hostname, endpoint.path) == ("api.scrape.do", "/info")
+        return Usage(b'{"IsActive":true,"MaxMonthlyRequest":1000,"RemainingMonthlyRequest":50}')
+
+    async def direct_after_refusal(url, *, source_id):
+        with pytest.raises(ScrapeDoBudgetExceeded):
+            check_shared_credit_refusal()
+        return json.dumps(_payload(MIN_EXPECTED_TRENDING_CLASSES - 1))
+
+    direct = AsyncMock(side_effect=direct_after_refusal)
+    paid = AsyncMock(side_effect=RuntimeError("residential browser should not run"))
+    free = AsyncMock(side_effect=RuntimeError("free browser unavailable"))
+    monkeypatch.setattr("urllib.request.urlopen", open_provider)
+    monkeypatch.setattr("app.hsreplay_client._download_text_direct_unproxied", direct)
+    monkeypatch.setattr("app.hsreplay_trending._archetype_name_map", AsyncMock(return_value={}))
+    monkeypatch.setattr("app.scrapers.rotator.assert_proxy_configured", lambda: None)
+    monkeypatch.setattr("app.scrapers.rotator.fetch_max_retries", lambda: 1)
+    monkeypatch.setattr(
+        "app.scrapers.rotator._ordered_backends",
+        lambda _: [("curl_cffi", paid, lambda: True), ("flaresolverr", free, lambda: True)],
+    )
+    monkeypatch.setattr(
+        "app.scrapers.rotator.browser_backend_uses_residential_proxy",
+        lambda _, name: name == "curl_cffi",
+    )
+    monkeypatch.setattr("app.fetcher.send_telegram_alert", AsyncMock())
+
+    async def run():
+        reset_hsreplay_refresh_state()
+        return await fetch_source(None, SOURCE)
+
+    result = asyncio.run(run())
+    paid.assert_not_awaited()
+    direct.assert_awaited_once()
+    free.assert_awaited_once()
+    assert result["error"] == "ScrapeDoBudgetExceeded"
 
 
 def test_trending_api_failure_falls_through_to_existing_browser_route() -> None:

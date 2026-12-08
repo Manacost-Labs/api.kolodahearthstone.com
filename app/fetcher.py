@@ -104,7 +104,7 @@ from .refresh_log import (
     set_refresh_context,
 )
 from .resource_locks import ResourceLocked, ResourceLockSet
-from .scrape_do_budget import ScrapeDoBudgetExceeded
+from .scrape_do_budget import ScrapeDoBudgetExceeded, check_paid_provider_send
 from .scrapers.browser_pool import PatchrightPool
 from .scrapers.flaresolverr import (
     fetch_via_flaresolverr,
@@ -1367,6 +1367,7 @@ async def _fetch_direct(_client: httpx.AsyncClient, source: Source) -> tuple[str
         return {
             "timeout": request_timeout_seconds(),
             "follow_redirects": True,
+            "trust_env": source.site != "hsreplay",
         }
 
     kwargs = _client_kwargs()
@@ -1391,6 +1392,7 @@ async def _fetch_direct(_client: httpx.AsyncClient, source: Source) -> tuple[str
         proxy_check_url=proxy_check_url(),
         on_session_burn=_burn,
         validate_body=lambda code, body: not is_session_blocked(code, body),
+        before_proxy_send=lambda: check_paid_provider_send(url),
     )
 
 
@@ -3502,6 +3504,8 @@ async def _fetch_source_with_active_lifecycle(
         page_snapshot = fetched.page_snapshot
         parsesunix_mode = fetched.parsesunix_mode
         parsesunix_observation = fetched.parsesunix_observation
+    except ScrapeDoBudgetExceeded as exc:
+        return _finish(_record_scrape_do_budget_refusal(source, fetched_at, exc))
     except Exception as exc:
         if isinstance(exc, ParsesUnixTransportRejected):
             parsesunix_mode = "parsesunix"

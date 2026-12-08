@@ -12,6 +12,7 @@ from ..config import fetch_backend_max_seconds, fetch_max_retries
 from ..proxy_errors import ProxyPaymentRequiredError, proxy_tunnel_error
 from ..publish_gate import validate_candidate_for_publish
 from ..refresh_log import log_action
+from ..scrape_do_budget import ScrapeDoBudgetExceeded, check_paid_provider_send
 from ..source_state import SourceState
 from ..sources import Source
 from .base import FetchResult
@@ -251,6 +252,7 @@ async def fetch_html(
     errors: list[str] = []
     deterministic_challenge_backends: set[str] = set()
     proxy_error = residential_proxy_circuit_error()
+    credit_refusal: ScrapeDoBudgetExceeded | None = None
     for attempt in range(1, fetch_max_retries() + 1):
         proxyless_retry_candidate = False
         retryable_failure_seen = False
@@ -265,6 +267,14 @@ async def fetch_html(
             if latest_proxy_error is not None:
                 proxy_error = latest_proxy_error
             route_uses_proxy = browser_backend_uses_residential_proxy(source, name)
+            if route_uses_proxy:
+                try:
+                    check_paid_provider_send(source.fetch_url)
+                except ScrapeDoBudgetExceeded as exc:
+                    credit_refusal = exc
+                    continue
+                if credit_refusal is not None:
+                    continue
             if proxy_error is not None and route_uses_proxy:
                 detail = (
                     f"{name}: skipped after residential proxy CONNECT "
@@ -396,6 +406,10 @@ async def fetch_html(
                 )
                 _record_backend_success(source, name)
                 return result
+            except ScrapeDoBudgetExceeded as exc:
+                # Another slice may latch the refusal while this backend waits.
+                credit_refusal = exc
+                continue
             except TimeoutError:
                 retryable_failure_seen = True
                 if not route_uses_proxy:
@@ -498,7 +512,9 @@ async def fetch_html(
                 )
         if not retryable_failure_seen:
             break
-        if proxy_error is not None and not proxyless_retry_candidate:
+        if (
+            proxy_error is not None or credit_refusal is not None
+        ) and not proxyless_retry_candidate:
             break
         if attempt < fetch_max_retries():
             # FIX: exponential backoff with jitter (5s → 15s → 45s), not fixed 3*attempt
@@ -519,6 +535,9 @@ async def fetch_html(
         detail=detail,
         level="error",
     )
+    if credit_refusal is not None:
+        raise credit_refusal
+    check_paid_provider_send(source.fetch_url)
     if proxy_error is not None:
         raise proxy_error
     raise RuntimeError(detail)

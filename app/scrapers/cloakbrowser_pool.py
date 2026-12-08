@@ -12,6 +12,7 @@ from ..config import (
     hsreplay_storage_path,
     runtime_display,
 )
+from ..scrape_do_budget import check_paid_provider_send
 from ..sources import Source
 from .base import FetchResult
 from .fingerprint_profile import browser_context_kwargs
@@ -77,10 +78,11 @@ async def fetch_via_cloakbrowser(source: Source) -> FetchResult:
     elif source.site == "hsreplay" and hsreplay_storage_path().exists():
         launch_kwargs["storage_state"] = str(hsreplay_storage_path())
 
+    check_paid_provider_send(source.fetch_url)
     context = await launch_context_async(**launch_kwargs)
     page = await context.new_page()
     try:
-        return await navigate_page(page, source, backend="cloakbrowser")
+        return await navigate_page(page, source, backend="cloakbrowser", proxy_used=True)
     finally:
         await context.close()
 

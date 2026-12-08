@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 
 from ..config import http_retry_attempts, request_timeout_seconds
 from ..proxy_errors import ProxyPaymentRequiredError, proxy_tunnel_error
+from ..scrape_do_budget import check_paid_provider_send
 from ..sources import Source
 from .base import FetchResult
 from .http_resilience import (
@@ -39,6 +40,8 @@ def _fetch_sync(source: Source) -> FetchResult:
             url,
             accept="text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         )
+        if proxies:
+            check_paid_provider_send(url)
         try:
             response = curl_requests.get(
                 url,
