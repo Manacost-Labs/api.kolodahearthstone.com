@@ -11,6 +11,7 @@ from .cards_index import card_from_id, card_label, cards_by_dbfid, cards_by_id
 from .firecrawl_backend import scrape_source
 from .hsreplay_client import fetch_hsreplay_html, fetch_hsreplay_markdown, jina_url
 from .parsing_normalize import strip_markdown_links
+from .scrape_do_budget import ScrapeDoBudgetExceeded
 from .sources import Source
 
 # --- simple on-disk cache for comp *detail* pages (to dampen 403/451/504 noise) ---
@@ -685,14 +686,22 @@ async def fetch_battlegrounds_comps_firecrawl(
     comps = parse_hsreplay_markdown(scraped.markdown, detail_limit=detail_limit)
     errors: list[str] = []
     sem = asyncio.Semaphore(4)
+    # Drain in-flight requests, but do not start queued pages after a refusal.
+    budget_refusal: ScrapeDoBudgetExceeded | None = None
 
     async def enrich(comp: dict[str, Any]) -> dict[str, Any]:
+        nonlocal budget_refusal
         url = _abs_hsreplay_url(comp.get("url") or "")
         if not url:
             return comp
         async with sem:
+            if budget_refusal is not None:
+                return comp
             try:
                 detail = await _firecrawl_detail(url, source_id=source_id)
+            except ScrapeDoBudgetExceeded as exc:
+                budget_refusal = budget_refusal or exc
+                return comp
             except Exception as exc:
                 errors.append(f"{url}: {type(exc).__name__}: {str(exc)[:160]}")
                 return comp
@@ -710,6 +719,8 @@ async def fetch_battlegrounds_comps_firecrawl(
         return merged
 
     comps = await asyncio.gather(*[enrich(comp) for comp in comps[:detail_limit]])
+    if budget_refusal is not None:
+        raise budget_refusal
     with_cards = sum(1 for c in comps if c.get("main_cards") or c.get("additional_cards"))
     return {
         "type": "bg_comps",
@@ -743,6 +754,8 @@ async def fetch_battlegrounds_comps(
         if len(firecrawl_result.get("comps") or []) >= 3:
             return firecrawl_result
         errors.append("firecrawl: listing returned fewer than three live comps")
+    except ScrapeDoBudgetExceeded:
+        raise
     except Exception as exc:
         errors.append(f"firecrawl: {type(exc).__name__}: {str(exc)[:180]}")
     try:

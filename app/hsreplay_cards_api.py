@@ -7,6 +7,7 @@ from urllib.parse import parse_qs
 
 from .cards_index import card_from_id, card_label, cards_by_dbfid, resolve_card_name
 from .completeness import COMPLETENESS_SCHEMA_VERSION, row_retrieval_evidence
+from .scrape_do_budget import ScrapeDoBudgetExceeded
 from .sources import Source
 
 logger = logging.getLogger(__name__)
@@ -371,6 +372,8 @@ async def fetch_hsreplay_ranked_cards(source: Source, *, locale: str = "ruRU") -
             ),
         )
         backend = "hsreplay_cards_api"
+    except ScrapeDoBudgetExceeded:
+        raise
     except Exception as direct_error:
         from .refresh_context import is_direct_only_candidate_confirmation
 

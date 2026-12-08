@@ -18,6 +18,7 @@ from .hsreplay_client import (
     fetch_text_via_flaresolverr,
     get_hsreplay_json_target_headers,
 )
+from .scrape_do_budget import ScrapeDoBudgetExceeded
 from .sources import Source
 
 BG_MMR = "TOP_50_PERCENT"
@@ -310,6 +311,8 @@ async def fetch_battlegrounds_minions(source_id: str) -> dict[str, Any]:
             "content_length": scraped.content_length,
             "credits_used": scraped.metadata.get("creditsUsed"),
         }
+    except ScrapeDoBudgetExceeded:
+        raise
     except Exception as exc:
         firecrawl_page = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:180]}"}
     payload = await fetch_hsreplay_json(
