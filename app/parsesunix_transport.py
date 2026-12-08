@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 from web_scraper import (
     PAID_ESCALATION_VERDICTS,
@@ -282,15 +282,11 @@ class _BudgetedScrapeDoOpener:
         self._token = token
 
     def urlopen(self, request, timeout: float):
-        params = parse_qs(urlsplit(request.full_url).query)
         try:
             return open_budgeted(
                 request,
                 timeout=timeout,
                 token=self._token,
-                target_url=params.get("url", [""])[0],
-                render=params.get("render", ["false"])[0] == "true",
-                super_proxy=params.get("super", ["false"])[0] == "true",
             )
         except ScrapeDoBudgetExceeded as exc:
             raise ProviderError(

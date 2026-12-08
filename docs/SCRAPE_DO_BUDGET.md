@@ -15,9 +15,11 @@ provider may have a different renewal date. Its /info response does not
 expose that date, so the opening balance is deliberately conservative and
 the local budget is not the provider's subscription quota. An unexpected
 price above the reserved bound stops further paid attempts pending operator review.
-Known standard-domain prices are bounded by the documented profile, while
-other domains reserve 200 credits. Reassess the bound before opting into
-special provider-side pricing.
+Each request reserves 200 credits, the highest public standard tariff, even
+when the normal price is one credit. Only the billed amount stays charged
+after a valid receipt. This accommodates provider-side profile changes and may
+leave up to 199 credits unused at the ceiling. An account with a custom tariff
+above 200 credits per request needs a verified bound before enabling paid use.
 
 Before activating this configuration, stop scheduling new old-revision jobs
 and drain any running old-revision workers. A still-running unguarded
@@ -45,7 +47,7 @@ scrape-do-budget.sqlite3 on the shared data volume in read-only mode:
     FROM cycles ORDER BY period DESC LIMIT 1;
 
 The conservative exposure is max(local_used, observed_used) plus pending
-reservations and any recently started calls carried over from last month.
+reservations and any unsettled or late-settled calls carried over from earlier months.
 
 ## Economy mode and HearthPulse
 

@@ -27,7 +27,7 @@ class Response(io.BytesIO):
 def local_budget(tmp_path, monkeypatch):
     monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HS_SCRAPE_DO_TOKEN", "test-token")
-    monkeypatch.setenv("HS_SCRAPE_DO_MONTHLY_CREDIT_LIMIT", "100")
+    monkeypatch.setenv("HS_SCRAPE_DO_MONTHLY_CREDIT_LIMIT", "1000")
     monkeypatch.setenv("HS_SCRAPE_DO_PRIORITY_CREDIT_RESERVE", "0")
     monkeypatch.setattr("app.meta_intelligence.budget.begin_attempt", lambda _url: None)
 
@@ -37,8 +37,8 @@ def snapshot(used: int):
         json.dumps(
             {
                 "IsActive": True,
-                "MaxMonthlyRequest": 1000,
-                "RemainingMonthlyRequest": 1000 - used,
+                "MaxMonthlyRequest": 250000,
+                "RemainingMonthlyRequest": 250000 - used,
             }
         ).encode()
     )
@@ -50,7 +50,7 @@ def test_does_not_send_paid_request_when_opening_usage_leaves_no_room(
     def opener(request, timeout):
         path = urllib.parse.urlsplit(request.full_url).path
         if path == "/info":
-            return snapshot(98)
+            return snapshot(998)
         return Response(b"fresh", {"Scrape.do-Request-Cost": "5"})
 
     monkeypatch.setattr("urllib.request.urlopen", opener)
@@ -58,15 +58,33 @@ def test_does_not_send_paid_request_when_opening_usage_leaves_no_room(
         scrape_url_sync("https://www.hsguru.com/meta", render=True)
 
 
-def test_screenshot_auto_render_price_is_reserved_before_send(local_budget, monkeypatch):
+def test_screenshot_is_always_sent_with_rendering(local_budget, monkeypatch):
     def opener(request, timeout):
         if urllib.parse.urlsplit(request.full_url).path == "/info":
-            return snapshot(98)
-        pytest.fail("screenshot is rendered by the provider and can cost 5 credits")
+            return snapshot(800)
+        params = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)
+        assert params["render"] == ["true"]
+        return Response(
+            b'{"content":"fresh","screenShots":[{"image":"offline-image"}]}',
+            {"Scrape.do-Request-Cost": "5"},
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", opener)
+    result = scrape_url_sync("https://www.hsguru.com/meta", render=False, screenshot=True)
+    assert result.request_cost == 5
+
+
+def test_monthly_cap_reserves_for_provider_price_override(local_budget, monkeypatch):
+    monkeypatch.setenv("HS_SCRAPE_DO_MONTHLY_CREDIT_LIMIT", "215000")
+
+    def opener(request, timeout):
+        if urllib.parse.urlsplit(request.full_url).path == "/info":
+            return snapshot(214995)
+        pytest.fail("provider could bill eight credits against the remaining five")
 
     monkeypatch.setattr("urllib.request.urlopen", opener)
     with pytest.raises(BudgetExceeded):
-        scrape_url_sync("https://www.hsguru.com/meta", render=False, screenshot=True)
+        scrape_url_sync("https://www.hsguru.com/meta", render=True)
 
 
 @pytest.mark.parametrize("submitted", [False, True])
@@ -82,7 +100,7 @@ def test_meta_lab_only_counts_refusal_if_a_request_was_sent(
 
     def opener(request, timeout):
         if urllib.parse.urlsplit(request.full_url).path == "/info":
-            return snapshot(90 if submitted else 100)
+            return snapshot(800 if submitted else 1000)
         if not submitted:
             pytest.fail("pre-flight refusal sent a paid request")
         return Response(b"fresh", {"Scrape.do-Request-Cost": "5"})
@@ -106,12 +124,12 @@ def test_two_workers_cannot_spend_the_same_final_slot(local_budget, monkeypatch)
 
     def opener(request, timeout):
         if urllib.parse.urlsplit(request.full_url).path == "/info":
-            return snapshot(95)
+            return snapshot(800)
         entered.set()
         release.wait(5)
         return Response(
             b"fresh",
-            {"Scrape.do-Request-Cost": "5", "Scrape.do-Remaining-Credits": "900"},
+            {"Scrape.do-Request-Cost": "5", "Scrape.do-Remaining-Credits": "249195"},
         )
 
     monkeypatch.setattr("urllib.request.urlopen", opener)
@@ -129,7 +147,7 @@ def test_two_workers_cannot_spend_the_same_final_slot(local_budget, monkeypatch)
 def test_receipt_releases_only_unused_reservation(local_budget, monkeypatch):
     def opener(request, timeout):
         if urllib.parse.urlsplit(request.full_url).path == "/info":
-            return snapshot(90)
+            return snapshot(795)
         return Response(b"fresh", {"Scrape.do-Request-Cost": "3"})
 
     monkeypatch.setattr("urllib.request.urlopen", opener)
@@ -145,7 +163,7 @@ def test_receipt_releases_only_unused_reservation(local_budget, monkeypatch):
 def test_missing_receipt_keeps_full_reservation(local_budget, monkeypatch):
     def opener(request, timeout):
         if urllib.parse.urlsplit(request.full_url).path == "/info":
-            return snapshot(95)
+            return snapshot(800)
         return Response(b"fresh")
 
     monkeypatch.setattr("urllib.request.urlopen", opener)
@@ -166,7 +184,7 @@ def test_parsesunix_uses_the_same_credit_balance(local_budget, monkeypatch):
     def opener(request, timeout):
         path = urllib.parse.urlsplit(request.full_url).path
         if path == "/info":
-            return snapshot(99)
+            return snapshot(800)
         return Response(
             b"fresh",
             {"Scrape.do-Request-Cost": "1", "Scrape.do-Target-Status-Code": "200"},
@@ -195,11 +213,11 @@ def test_invalid_opening_usage_does_not_allow_paid_call(local_budget, monkeypatc
 def test_charge_above_price_bound_stops_the_account(local_budget, monkeypatch):
     def opener(request, timeout):
         if urllib.parse.urlsplit(request.full_url).path == "/info":
-            return snapshot(80)
-        return Response(b"fresh", {"Scrape.do-Request-Cost": "8"})
+            return snapshot(100)
+        return Response(b"fresh", {"Scrape.do-Request-Cost": "201"})
 
     monkeypatch.setattr("urllib.request.urlopen", opener)
-    assert scrape_url_sync("https://www.hsguru.com/meta", render=True).request_cost == 8
+    assert scrape_url_sync("https://www.hsguru.com/meta", render=True).request_cost == 201
     with pytest.raises(BudgetExceeded):
         scrape_url_sync("https://www.hsguru.com/meta", render=False)
 
@@ -211,7 +229,7 @@ def test_priority_reserve_never_bypasses_the_hard_limit(local_budget, monkeypatc
 
     def opener(request, timeout):
         if urllib.parse.urlsplit(request.full_url).path == "/info":
-            return snapshot(90)
+            return snapshot(795)
         return Response(b"fresh", {"Scrape.do-Request-Cost": "5"})
 
     monkeypatch.setattr("urllib.request.urlopen", opener)
@@ -239,7 +257,7 @@ def test_unresolved_request_carries_across_month_even_after_one_hour(
 
     def opener(request, timeout):
         if urllib.parse.urlsplit(request.full_url).path == "/info":
-            return snapshot(0 if moment.month == 11 else 95)
+            return snapshot(0 if moment.month == 11 else 800)
         raise TimeoutError("receipt unknown")
 
     monkeypatch.setattr("urllib.request.urlopen", opener)
@@ -263,7 +281,7 @@ def test_late_price_drift_blocks_new_month(local_budget, monkeypatch):
         if urllib.parse.urlsplit(request.full_url).path == "/info":
             return snapshot(2)
         moment = datetime(2026, 12, 1, 0, 0, 30, tzinfo=UTC)
-        return Response(b"fresh", {"Scrape.do-Request-Cost": "8"})
+        return Response(b"fresh", {"Scrape.do-Request-Cost": "201"})
 
     monkeypatch.setattr("urllib.request.urlopen", opener)
     scrape_url_sync("https://www.hsguru.com/meta", render=True)
@@ -289,7 +307,7 @@ def test_opening_usage_includes_legacy_parsesunix_charges(
     with sqlite3.connect(path) as db:
         db.execute(
             "INSERT INTO usage_events(request_id, day, provider, credits, money) VALUES(?,?,?,?,?)",
-            ("old-call", "2026-12-01", "scrape.do", "98", "0"),
+            ("old-call", "2026-12-01", "scrape.do", "801", "0"),
         )
 
     def opener(request, timeout):
@@ -328,7 +346,7 @@ def test_opening_keeps_legacy_uncertain_hold_separate(
 
     def opener(request, timeout):
         if urllib.parse.urlsplit(request.full_url).path == "/info":
-            return snapshot(95)
+            return snapshot(800)
         return Response(b"would overspend", {"Scrape.do-Request-Cost": "5"})
 
     monkeypatch.setattr("urllib.request.urlopen", opener)

@@ -29,21 +29,9 @@ from .storage import root_dir
 logger = logging.getLogger(__name__)
 INFO_URL = "https://api.scrape.do/info"
 DB_NAME = "scrape-do-budget.sqlite3"
-# These are the observed HSData domains with standard Scrape.do profiles.
-_STANDARD_HOSTS = frozenset(
-    {
-        "hsguru.com",
-        "www.hsguru.com",
-        "hsreplay.net",
-        "www.hsreplay.net",
-        "metastats.net",
-        "www.metastats.net",
-        "www.heartharena.com",
-        "hearthstone-decks.net",
-        "www.vicioussyndicate.com",
-    }
-)
-_UNKNOWN_MAX = 200
+# Use the highest public standard Scrape.do request price even for cheap
+# profiles. A provider-side profile or redirect can change the billed price.
+MAX_CREDITS_PER_ATTEMPT = 200
 _COST = "scrape.do-request-cost"
 _REMAINING = "scrape.do-remaining-credits"
 
@@ -92,12 +80,6 @@ def monthly_budget_enabled() -> bool:
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
-
-
-def _cost_bound(url: str, *, render: bool, super_proxy: bool) -> int:
-    if urllib.parse.urlsplit(url).hostname not in _STANDARD_HOSTS:
-        return _UNKNOWN_MAX
-    return 25 if render and super_proxy else 10 if super_proxy else 5 if render else 1
 
 
 def _opening(token: str) -> tuple[int, int]:
@@ -303,9 +285,6 @@ def open_budgeted(
     *,
     timeout: float,
     token: str,
-    target_url: str,
-    render: bool,
-    super_proxy: bool,
 ) -> Any:
     limit = _limit()
     if limit == 0:
@@ -314,8 +293,7 @@ def open_budgeted(
     priority = (
         source.startswith("hsguru_meta_matrix:") or source == "hsguru_meta_matrix"
     )
-    bound = _cost_bound(target_url, render=render, super_proxy=super_proxy)
-    attempt = _reserve(token, limit, bound, priority=priority)
+    attempt = _reserve(token, limit, MAX_CREDITS_PER_ATTEMPT, priority=priority)
 
     def settle_response(headers: Mapping[str, str], status: int) -> None:
         try:
