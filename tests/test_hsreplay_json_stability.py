@@ -227,6 +227,54 @@ def test_strict_direct_transport_ignores_environment_proxy_and_redirects() -> No
     client.get.assert_awaited_once()
 
 
+@pytest.mark.parametrize("channel", ["direct", "flaresolverr"])
+def test_proxyless_fallback_ignores_ambient_proxy_after_real_budget_denial(
+    monkeypatch, tmp_path, channel
+) -> None:
+    monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HS_SCRAPE_DO_TOKEN", "test-token")
+    monkeypatch.setenv("HS_SCRAPE_DO_MONTHLY_CREDIT_LIMIT", "215000")
+    monkeypatch.setenv("HS_SCRAPE_DO_PRIORITY_CREDIT_RESERVE", "0")
+    monkeypatch.setenv("HS_HSREPLAY_JSON_CHANNELS", f"scrape_do,{channel}")
+    monkeypatch.setenv("HS_RESIDENTIAL_PROXY_ENABLED", "0")
+    monkeypatch.setenv("HS_FLARESOLVERR_URL", "http://solver.invalid/v1")
+    for scheme in ("http", "https"):
+        monkeypatch.setenv(f"{scheme}_proxy", "http://residential.invalid:8888")
+        monkeypatch.setenv(f"{scheme.upper()}_PROXY", "http://residential.invalid:8888")
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("app.scrape_do_budget._opening", lambda _: (250000, 215000))
+    monkeypatch.setattr("app.meta_intelligence.budget.begin_attempt", lambda _url: None)
+    monkeypatch.setattr("app.hsreplay_client.hsreplay_cookies_for_fetch", list)
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("the paid send must be refused before I/O")
+
+    monkeypatch.setattr("app.scrape_do_budget._open_single_request", forbidden)
+    sends = []
+    dataset = {"data": [{"id": 1}]}
+
+    def transport(**options):
+        def respond(request):
+            sends.append((request.method, bool(options.get("proxy"))))
+            if channel == "flaresolverr":
+                assert "proxy" not in json.loads(request.content)
+                return httpx.Response(200, json={
+                    "status": "ok",
+                    "solution": {"status": 200, "response": json.dumps(dataset)},
+                })
+            return httpx.Response(200, json=dataset)
+
+        return httpx.MockTransport(respond)
+
+    # Keep HTTPX's real environment proxy selection while mocking every send.
+    monkeypatch.setattr("httpx._client.AsyncHTTPTransport", transport)
+    assert asyncio.run(
+        fetch_hsreplay_json("https://hsreplay.net/api/test", source_id="fixture-ambient-proxy")
+    ) == dataset
+    assert sends == [("POST" if channel == "flaresolverr" else "GET", False)]
+
+
 def test_trinket_slice_rejects_decoy_json_before_accepting_valid_channel() -> None:
     calls: list[str] = []
     valid_payload = json.dumps(

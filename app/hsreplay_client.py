@@ -440,9 +440,13 @@ async def download_text(url: str, source_id: str | None = None) -> str:
     )
 
     def _client_kwargs() -> dict[str, Any]:
-        return httpx_client_kwargs(
+        options = httpx_client_kwargs(
             source_id, timeout=request_timeout_seconds(), page_url=url
         )
+        # Route admission checks only the configured proxy. Do not silently
+        # reintroduce a metered network path through HTTP(S)_PROXY.
+        options["trust_env"] = False
+        return options
 
     kwargs = _client_kwargs()
     proxy_url = proxy_url_for_source(source_id, page_url=url)
@@ -719,7 +723,7 @@ async def fetch_text_via_flaresolverr(url: str, *, source_id: str | None = None)
         url=url,
         extra={"via": "flaresolverr"},
     )
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
         if proxy:
             _raise_if_credit_refused(_current_transport_state())
         response = await client.post(flaresolverr_url(), json=payload)

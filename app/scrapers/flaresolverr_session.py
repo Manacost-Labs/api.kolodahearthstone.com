@@ -12,7 +12,7 @@ class FlareSolverrSession:
     async def __aenter__(self) -> FlareSolverrSession:
         payload = {"cmd": "sessions.create"}
         timeout = httpx.Timeout(60.0)
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
             response = await client.post(flaresolverr_url(), json=payload)
             response.raise_for_status()
             body = response.json()
@@ -26,7 +26,7 @@ class FlareSolverrSession:
             return
         payload = {"cmd": "sessions.destroy", "session": self.session_id}
         timeout = httpx.Timeout(30.0)
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
             await client.post(flaresolverr_url(), json=payload)
         self.session_id = None
 

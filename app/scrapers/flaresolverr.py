@@ -69,7 +69,7 @@ async def fetch_via_flaresolverr(
             payload["wait"] = effective_wait_ms
 
     timeout = httpx.Timeout(request_timeout_seconds() + 30.0)
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
         if proxy:
             check_paid_provider_send(source.url)
         response = await client.post(flaresolverr_url(), json=payload)
