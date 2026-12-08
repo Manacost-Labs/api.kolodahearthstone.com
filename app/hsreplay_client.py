@@ -170,6 +170,20 @@ def _raise_if_credit_refused(state: _HsReplayTransportState) -> None:
         raise refusal
 
 
+def check_shared_credit_refusal() -> None:
+    state = _transport_state.get()
+    if state is not None:
+        _raise_if_credit_refused(state)
+
+
+def remember_shared_credit_refusal(refusal: ScrapeDoBudgetExceeded) -> None:
+    state = _transport_state.get()
+    if state is not None:
+        with state.lock:
+            if state.scrape_do_credit_refusal is None:
+                state.scrape_do_credit_refusal = refusal
+
+
 def record_hsreplay_proxy_failure(exc: ProxyPaymentRequiredError) -> None:
     """Open the HSReplay and refresh-wide proxy circuits."""
 
@@ -1347,10 +1361,7 @@ async def _fetch_hsreplay_json_channels(
         except ScrapeDoBudgetExceeded as exc:
             # An independently configured free route remains useful after the
             # budget refuses Scrape.do, but another paid proxy may not replace it.
-            with state.lock:
-                # HTTP 202 can start a new channel pass in this same refresh.
-                if state.scrape_do_credit_refusal is None:
-                    state.scrape_do_credit_refusal = exc
+            remember_shared_credit_refusal(exc)
             continue
         except _HsReplayProxyCircuitOpen as exc:
             first_proxy_error = first_proxy_error or exc.proxy_error

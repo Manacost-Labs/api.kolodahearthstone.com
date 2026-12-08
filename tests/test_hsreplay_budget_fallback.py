@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import io
+import json
+import threading
+import urllib.parse
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -110,6 +114,80 @@ def test_legendaries_refusal_skips_remaining_fallbacks(
     assert caught.value is refusal
     assert json_fetch.await_count == refusal_position + 1
     firecrawl.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "collector",
+    [comps.fetch_battlegrounds_comps, legendaries.fetch_legendary_groups_via_firecrawl],
+    ids=["compositions", "arena-legendaries"],
+)
+def test_html_provider_stops_after_concurrent_json_budget_refusal(
+    monkeypatch, tmp_path, collector
+) -> None:
+    monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HS_SCRAPE_DO_TOKEN", "test-token")
+    monkeypatch.setenv("HS_SCRAPE_DO_MONTHLY_CREDIT_LIMIT", "1000")
+    monkeypatch.setenv("HS_SCRAPE_DO_PRIORITY_CREDIT_RESERVE", "0")
+    monkeypatch.setattr("app.meta_intelligence.budget.begin_attempt", lambda _url: None)
+    monkeypatch.setattr("app.hsreplay_auth.hsreplay_cookies_for_fetch", list)
+    monkeypatch.setattr(client, "hsreplay_cookies_for_fetch", list)
+    monkeypatch.setattr(client, "_channel_urls", lambda url, **_: [("scrape_do", url)])
+    monkeypatch.setattr("app.firecrawl_backend.scrapfly_configured", lambda: False)
+    monkeypatch.setattr(
+        "app.firecrawl_backend.brightdata_configured_for_source", lambda _: False
+    )
+    markdown = _block_fallback(monkeypatch, comps, "fetch_hsreplay_markdown")
+    _block_fallback(monkeypatch, comps, "fetch_hsreplay_html")
+    monkeypatch.setattr(
+        "app.firecrawl_backend._scrape_via_firecrawl",
+        Mock(side_effect=RuntimeError("test Firecrawl unavailable")),
+    )
+
+    class Response(io.BytesIO):
+        status = 200
+
+        def __init__(self, value: bytes, headers=None):
+            super().__init__(value)
+            self.headers = headers or {}
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+    sends = []
+
+    def open_provider(request, timeout):
+        endpoint = urllib.parse.urlsplit(request.full_url)
+        if endpoint.path == "/info":
+            return Response(json.dumps({
+                "IsActive": True,
+                "MaxMonthlyRequest": 1000,
+                "RemainingMonthlyRequest": 201,
+            }).encode())
+        assert endpoint.hostname == "api.scrape.do"
+        sends.append(urllib.parse.parse_qs(endpoint.query)["url"][0])
+        first_started.set()
+        assert release_first.wait(5)
+        return Response(b"<html>Access denied</html>", {"Scrape.do-Request-Cost": "1"})
+
+    monkeypatch.setattr("urllib.request.urlopen", open_provider)
+
+    async def concurrent_refresh():
+        client.reset_hsreplay_refresh_state()
+        html = asyncio.create_task(collector())
+        try:
+            assert await asyncio.to_thread(first_started.wait, 3)
+            with pytest.raises(ScrapeDoBudgetExceeded):
+                await client.fetch_hsreplay_json(
+                    "https://hsreplay.net/api/test",
+                    source_id="hsreplay_cards_wild_platinum_patch",
+                )
+        finally:
+            release_first.set()
+        return (await asyncio.gather(html, return_exceptions=True))[0]
+
+    result = asyncio.run(concurrent_refresh())
+    assert len(sends) == 1
+    assert isinstance(result, ScrapeDoBudgetExceeded)
+    markdown.assert_not_awaited()
 
 
 def test_bg_heroes_refusal_skips_rendered_page(monkeypatch, refusal) -> None:

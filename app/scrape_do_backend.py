@@ -236,6 +236,7 @@ def _scrape_url_sync(
             request,
             timeout=request_timeout,
             token=token,
+            target_url=url,
         ) as response:
             _capture_lab_receipt(response.headers, int(response.status))
             raw = response.read()

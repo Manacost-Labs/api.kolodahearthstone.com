@@ -42,6 +42,28 @@ class ScrapeDoBudgetExceeded(BudgetExceeded):
         self.submitted = submitted
 
 
+def _is_hsreplay_target(target_url: str | None) -> bool:
+    if not target_url:
+        return False
+    host = urllib.parse.urlsplit(target_url).hostname or ""
+    return host == "hsreplay.net" or host.endswith(".hsreplay.net")
+
+
+def check_paid_provider_send(target_url: str | None) -> None:
+    """Prevent any new paid HSReplay send from bypassing the refresh's refusal."""
+    if _is_hsreplay_target(target_url):
+        from .hsreplay_client import check_shared_credit_refusal
+
+        check_shared_credit_refusal()
+
+
+def _remember_paid_refusal(target_url: str | None, error: ScrapeDoBudgetExceeded) -> None:
+    if _is_hsreplay_target(target_url):
+        from .hsreplay_client import remember_shared_credit_refusal
+
+        remember_shared_credit_refusal(error)
+
+
 def _integer(value: object) -> int | None:
     if isinstance(value, bool):
         return None
@@ -293,15 +315,24 @@ def open_budgeted(
     *,
     timeout: float,
     token: str,
+    target_url: str | None = None,
 ) -> Any:
-    limit = _limit()
-    if limit == 0:
-        return urllib.request.urlopen(request, timeout=timeout)
-    source = provider_usage.current_source_id() or ""
-    priority = (
-        source.startswith("hsguru_meta_matrix:") or source == "hsguru_meta_matrix"
-    )
-    attempt = _reserve(token, limit, MAX_CREDITS_PER_ATTEMPT, priority=priority)
+    if target_url is None:
+        params = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)
+        target_url = params.get("url", [None])[0]
+    check_paid_provider_send(target_url)
+    try:
+        limit = _limit()
+        if limit == 0:
+            return urllib.request.urlopen(request, timeout=timeout)
+        source = provider_usage.current_source_id() or ""
+        priority = (
+            source.startswith("hsguru_meta_matrix:") or source == "hsguru_meta_matrix"
+        )
+        attempt = _reserve(token, limit, MAX_CREDITS_PER_ATTEMPT, priority=priority)
+    except ScrapeDoBudgetExceeded as error:
+        _remember_paid_refusal(target_url, error)
+        raise
 
     def settle_response(headers: Mapping[str, str], status: int) -> None:
         try:
@@ -309,7 +340,16 @@ def open_budgeted(
         except ScrapeDoBudgetExceeded as error:
             # The request reached the provider even if the receipt journal
             # could not be updated. Callers must not refund their own holds.
-            raise ScrapeDoBudgetExceeded(str(error), submitted=True) from None
+            refusal = ScrapeDoBudgetExceeded(str(error), submitted=True)
+            _remember_paid_refusal(target_url, refusal)
+            raise refusal from None
+
+    try:
+        # A concurrent refusal can arrive while awaiting the ledger lock.
+        check_paid_provider_send(target_url)
+    except ScrapeDoBudgetExceeded:
+        _settle(attempt, {_COST: "0"}, 0)
+        raise
 
     try:
         response = urllib.request.urlopen(request, timeout=timeout)
