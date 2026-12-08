@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-import io
 import hashlib
+import io
 import os
 import sys
 import tempfile
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -18,6 +19,9 @@ import sync_constructed_related_wiki_art as wiki_art  # noqa: E402
 
 
 class FakeResponse(io.BytesIO):
+    def info(self):
+        return getattr(self, "headers", {})
+
     def __enter__(self):
         return self
 
@@ -25,56 +29,100 @@ class FakeResponse(io.BytesIO):
         self.close()
 
 
-class ScrapeDoFetchTest(unittest.TestCase):
-    def test_proxies_target_without_rendering(self) -> None:
-        target = "https://hearthstone.wiki.gg/api.php?action=query"
-        with (
-            patch.dict(os.environ, {"HS_SCRAPE_DO_TOKEN": "test-secret"}),
-            patch.object(
-                wiki_art.urllib.request,
-                "urlopen",
-                return_value=FakeResponse(b'{"query": {}}'),
-            ) as urlopen,
-        ):
-            payload = wiki_art.scrape_do_fetch(
-                target,
-                headers={"Accept": "application/json"},
-                timeout=90,
-            )
+class WikiFetchTest(unittest.TestCase):
+    def test_metadata_goes_to_wiki_even_with_proxy_and_provider_credentials(self) -> None:
+        requests = []
 
-        self.assertEqual(payload, b'{"query": {}}')
-        request = urlopen.call_args.args[0]
+        class FakeHTTPS(urllib.request.HTTPSHandler):
+            def https_open(self, request):
+                requests.append(request)
+                response = FakeResponse(b'{"query": {"pages": []}}')
+                response.code = 200
+                response.msg = "OK"
+                return response
+
+        with (
+            patch.dict(os.environ, {
+                "HS_SCRAPE_DO_TOKEN": "fixture",
+                "https_proxy": "http://proxy.invalid:8080",
+                "no_proxy": "",
+            }),
+            patch.object(urllib.request, "HTTPSHandler", FakeHTTPS),
+            patch.object(urllib.request, "_opener", None),
+        ):
+            payload = wiki_art.wiki_api({"action": "query", "titles": "Fireball"})
+
+        self.assertEqual(payload, {"query": {"pages": []}})
+        self.assertEqual(len(requests), 1)
+        request = requests[0]
+        self.assertEqual(request.host, "hearthstone.wiki.gg")
         query = parse_qs(urlparse(request.full_url).query)
-        self.assertTrue(request.full_url.startswith(wiki_art.SCRAPE_DO_ENDPOINT + "?"))
-        self.assertEqual(query["token"], ["test-secret"])
-        self.assertEqual(query["url"], [target])
-        self.assertEqual(query["render"], ["false"])
-        self.assertEqual(query["retryTimeout"], ["30000"])
+        self.assertEqual(query["titles"], ["Fireball"])
+        self.assertNotIn("token", query)
 
-    def test_never_leaks_the_token_in_http_errors(self) -> None:
-        def fail(request, **_kwargs):
-            raise HTTPError(
-                request.full_url,
-                429,
-                "Too Many Requests",
-                {},
-                io.BytesIO(),
-            )
+    def test_downloads_original_bytes_directly_and_keeps_good_files(self) -> None:
+        source = "https://hearthstone.wiki.gg/images/Fireball_full.jpg?e58398"
+        image = b"\xff\xd8" + b"\0" * 24 + b"\xff\xd9"
+        info = {
+            "url": source,
+            "mime": "image/jpeg",
+            "size": len(image),
+            "sha1": hashlib.sha1(image).hexdigest(),
+        }
+        requests = []
+
+        class FakeHTTPS(urllib.request.HTTPSHandler):
+            def https_open(self, request):
+                requests.append(request)
+                response = FakeResponse(image if len(requests) == 1 else image + b"wrong")
+                response.code = 200
+                response.msg = "OK"
+                return response
 
         with (
-            patch.dict(os.environ, {"HS_SCRAPE_DO_TOKEN": "test-secret"}),
-            patch.object(wiki_art.urllib.request, "urlopen", side_effect=fail),
-            self.assertRaises(wiki_art.ScrapeDoFetchError) as caught,
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(wiki_art, "UPLOAD_DIR", Path(directory)),
+            patch.dict(os.environ, {"HS_SCRAPE_DO_TOKEN": "fixture"}),
+            patch.object(urllib.request, "HTTPSHandler", FakeHTTPS),
+            patch.object(urllib.request, "_opener", None),
         ):
-            wiki_art.scrape_do_fetch(
-                "https://hearthstone.wiki.gg/api.php?action=query",
-                headers={"Accept": "application/json"},
-                timeout=90,
-            )
+            result = wiki_art.download_original({"card_id": "CARD_001"}, info, False, False)
+            self.assertTrue(result[1])
+            self.assertEqual(requests[0].full_url, source + "&format=original")
+            stored = Path(directory) / "CARD_001.jpg"
+            self.assertEqual(stored.read_bytes(), image)
+            updated = info | {"sha1": "a" * 40, "size": len(image) + 2}
+            with self.assertRaises(wiki_art.PayloadRejected):
+                wiki_art.download_original({"card_id": "CARD_001"}, updated, False, False)
+            self.assertEqual(stored.read_bytes(), image)
 
-        self.assertEqual(caught.exception.status_code, 429)
-        self.assertNotIn("test-secret", str(caught.exception))
-        self.assertNotIn("api.scrape.do", str(caught.exception))
+    def test_rejects_untrusted_urls_and_does_not_follow_redirects(self) -> None:
+        requests = []
+
+        class FakeHTTPS(urllib.request.HTTPSHandler):
+            def https_open(self, request):
+                requests.append(request.full_url)
+                response = FakeResponse()
+                response.code = 302
+                response.msg = "Found"
+                response.headers = {"location": "https://unexpected.invalid/image.png"}
+                return response
+
+        with patch.object(urllib.request, "HTTPSHandler", FakeHTTPS):
+            for url in (
+                "https://unexpected.invalid/image.png",
+                "https://hearthstone.wiki.gg/api.php/extra",
+                "https://hearthstone.wiki.gg/images/%2e%2e/unexpected.png",
+                "https://hearthstone.wiki.gg/images/thumb/x.png",
+            ):
+                with self.subTest(url=url), self.assertRaises(ValueError):
+                    wiki_art.wiki_fetch(url, headers={}, timeout=1)
+            self.assertEqual(requests, [])
+            with self.assertRaises(HTTPError) as caught:
+                wiki_art.wiki_fetch(wiki_art.WIKI_API, headers={}, timeout=1)
+            self.assertEqual(caught.exception.code, 302)
+            caught.exception.close()
+        self.assertEqual(requests, [wiki_art.WIKI_API])
 
     def test_page_image_lookup_uses_mediawiki_fifty_title_batches(self) -> None:
         requests: list[dict[str, object]] = []

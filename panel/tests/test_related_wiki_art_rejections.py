@@ -19,7 +19,7 @@ class RejectionTest(unittest.TestCase):
             upload = Path(tmp_dir)
             with (
                 mock.patch.object(wiki_art, "UPLOAD_DIR", upload),
-                mock.patch.object(wiki_art, "scrape_do_fetch", return_value=b"\x89PNG" + b"0" * 190165),
+                mock.patch.object(wiki_art, "wiki_fetch", return_value=b"\x89PNG" + b"0" * 190165),
                 self.assertRaises(wiki_art.PayloadRejected),
             ):
                 wiki_art.download_original({"card_id": "CFM_649"}, info, False, False)
