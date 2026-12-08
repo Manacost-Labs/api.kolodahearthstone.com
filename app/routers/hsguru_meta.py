@@ -142,14 +142,12 @@ def hsguru_meta(
     economy = structured.get("scheduled_economy")
     max_age_hours = matrix_slice_cadence_hours(
         period, current_period=current_period, patch_period=discovered_patch,
+        rank=rank, coin=coin,
     ) if economy else 36
     response_meta = ApiMeta(
         source_id=SOURCE_ID,
         fetched_at=fetched_at,
-        stale=(
-            bool((selected.get("quality") or {}).get("archived_by_cadence"))
-            or timestamp_is_stale(fetched_at, max_age_hours=max_age_hours)
-        ),
+        stale=timestamp_is_stale(fetched_at, max_age_hours=max_age_hours),
         count=len(items),
     ).model_dump(exclude_none=True)
     response_meta.update(

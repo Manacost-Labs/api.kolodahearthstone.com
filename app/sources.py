@@ -606,10 +606,10 @@ SOURCES: tuple[Source, ...] = (
             "HSGuru Tavern Brawl statistics of the current Brawl: archetype winrate, "
             "popularity, games, turns, duration and climbing speed for seven ranks by "
             "coin and, for all ranks, by opponent class, plus the most played Brawl "
-            "decks with codes. Plain Scrape.do pages refreshed every three hours by "
-            "hs-data-api-docker-refresh-hsguru-brawl.timer; stale_hours = 3h + slack."
+            "decks with codes. Plain Scrape.do pages refreshed twice a day by "
+            "hs-data-api-docker-refresh-hsguru-brawl.timer; freshness includes DST and job margin."
         ),
-        stale_hours=12,
+        stale_hours=16,
         kind="pipeline",
     ),
     Source(

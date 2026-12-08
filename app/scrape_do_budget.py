@@ -183,13 +183,13 @@ def _reserve(token: str, limit: int, bound: int, *, priority: bool) -> int:
             # If the provider renews on a different day, include prior local
             # charges in this UTC month as well. The maximum is conservative
             # without double-counting the opening snapshot on a normal cutover.
-            prior = _prior_usage(start, now)
+            prior, legacy_pending = _prior_usage(start, now)
             opening = max(opening, prior)
             db.execute(
-                "INSERT INTO cycles(period, allowance, local_used, observed_used) VALUES(?,?,?,?)",
-                (period, allowance, opening, opening),
+                "INSERT INTO cycles(period, allowance, local_used, observed_used, pending) VALUES(?,?,?,?,?)",
+                (period, allowance, opening, opening, legacy_pending),
             )
-            row = (opening, opening, 0, 0)
+            row = (opening, opening, legacy_pending, 0)
         local, observed, pending, stopped = row
         unresolved = db.execute(
             """SELECT COALESCE(SUM(bound),0) FROM attempts
@@ -217,8 +217,9 @@ def _reserve(token: str, limit: int, bound: int, *, priority: bool) -> int:
     return attempt
 
 
-def _prior_usage(start: datetime, now: datetime) -> int:
+def _prior_usage(start: datetime, now: datetime) -> tuple[int, int]:
     total = 0.0
+    unresolved = 0.0
     day = start.date().isoformat()
     path = provider_usage.db_path()
     if path.exists():
@@ -240,12 +241,11 @@ def _prior_usage(start: datetime, now: datetime) -> int:
                    WHERE provider='scrape.do' AND day>=?""",
                 (day,),
             ).fetchone()[0]
-            total += db.execute(
+            unresolved = db.execute(
                 """SELECT COALESCE(SUM(CAST(credits AS REAL)),0) FROM reservations
-                   WHERE provider='scrape.do' AND day>=? AND state IN ('SUBMITTED','UNKNOWN')""",
-                (day,),
+                   WHERE provider='scrape.do' AND state IN ('SUBMITTED','UNKNOWN')"""
             ).fetchone()[0]
-    return math.ceil(total)
+    return math.ceil(total), math.ceil(unresolved)
 
 
 def _settle(attempt: int, headers: Mapping[str, str], status: int) -> None:

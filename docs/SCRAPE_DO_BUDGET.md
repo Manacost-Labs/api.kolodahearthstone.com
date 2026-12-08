@@ -8,7 +8,8 @@ A provider bill settles that reservation. A network timeout, unreadable
 receipt or process crash cannot release a potentially billed reservation.
 
 The first reservation each month reads the provider's account usage and
-compares that with this month's local provider calls and the legacy ParsesUnix ledger. If the opening account
+compares that with this month's local provider calls and the legacy ParsesUnix ledger. Unresolved old submissions are added
+separately, including from earlier months. If the opening account
 usage is unavailable, the configured limiter declines paid calls. The
 provider may have a different renewal date. Its /info response does not
 expose that date, so the opening balance is deliberately conservative and
@@ -50,7 +51,9 @@ reservations and any recently started calls carried over from last month.
 
 Compose enables HS_SCRAPE_DO_ECONOMY by default. Scheduled Meta Matrix
 refreshes vary by window. Cached slices retain their original publication
-timestamps, and archive-only slices are marked stale. Early legacy Meta
+timestamps. All advertised short-window combinations remain collectible:
+All and Legend without a coin split run every 12 hours and others daily.
+Early legacy Meta
 views are derived only when the patch, rank and minimum sample match a
 validated Matrix slice. Stable upstream views with unspecified parameters
 are not silently replaced by different filters.

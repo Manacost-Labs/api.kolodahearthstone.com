@@ -255,3 +255,37 @@ def test_opening_usage_includes_legacy_parsesunix_charges(
     monkeypatch.setattr("urllib.request.urlopen", opener)
     with pytest.raises(BudgetExceeded):
         scrape_url_sync("https://www.hsguru.com/meta", render=True)
+
+
+@pytest.mark.parametrize("hold_day", ["2026-11-30", "2026-12-01"])
+def test_opening_keeps_legacy_uncertain_hold_separate(
+    local_budget, monkeypatch, tmp_path, hold_day
+):
+    import sqlite3
+    from datetime import UTC, datetime
+
+    from web_scraper.budget import BudgetLedger
+
+    from app import scrape_do_budget
+
+    monkeypatch.setattr(
+        scrape_do_budget, "_utcnow", lambda: datetime(2026, 12, 8, 12, tzinfo=UTC)
+    )
+    path = tmp_path / "parsesunix" / "provider_budget.sqlite3"
+    path.parent.mkdir()
+    BudgetLedger(path, daily_credit_limit=100)
+    with sqlite3.connect(path) as db:
+        db.execute(
+            """INSERT INTO reservations(reservation_id, day, provider, strategy_id,
+               target_hash, credits, state, created_at) VALUES(?,?,?,?,?,?,?,?)""",
+            ("old-hold", hold_day, "scrape.do", "normal", "target", "10", "UNKNOWN", 0),
+        )
+
+    def opener(request, timeout):
+        if urllib.parse.urlsplit(request.full_url).path == "/info":
+            return snapshot(95)
+        return Response(b"would overspend", {"Scrape.do-Request-Cost": "5"})
+
+    monkeypatch.setattr("urllib.request.urlopen", opener)
+    with pytest.raises(BudgetExceeded):
+        scrape_url_sync("https://www.hsguru.com/meta", render=True)

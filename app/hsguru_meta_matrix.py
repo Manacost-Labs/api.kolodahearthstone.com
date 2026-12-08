@@ -404,10 +404,11 @@ def hsguru_meta_economy_enabled() -> bool:
 
 
 def matrix_slice_cadence_hours(
-    period: str, *, current_period: str, patch_period: str
+    period: str, *, current_period: str, patch_period: str,
+    rank: str = "all", coin: str = "any_player",
 ) -> int:
     if period in SHORT_ROLLING_PERIODS:
-        return 12
+        return 12 if rank in SCHEDULED_SHORT_RANKS and coin == "any_player" else 24
     if period in {current_period, patch_period, "past_day", "past_3_days", "past_week"}:
         return 24
     return 72
@@ -461,6 +462,7 @@ def _scheduled_reuse(
             spec.period,
             current_period=current_period,
             patch_period=patch_period,
+            rank=spec.rank, coin=spec.coin,
         )
         if cadence == 12 or (cadence == 24 and not same_patch):
             continue
@@ -477,27 +479,6 @@ def _scheduled_reuse(
         reused[spec.key] = deepcopy(item)
         reused[spec.key]["quality"]["reused_by_cadence"] = True
     return reused
-
-
-def _archived_short_slices(
-    excluded_specs: tuple[SliceSpec, ...],
-    cached_dataset: dict[str, Any] | None,
-    now: datetime,
-) -> list[dict[str, Any]]:
-    structured = ((cached_dataset or {}).get("data") or {}).get("structured") or {}
-    by_key = _published_slices_by_key(structured)
-    archived = []
-    for spec in excluded_specs:
-        item = by_key.get(spec.key)
-        if item is None or not validated_published_slice(item, spec):
-            continue
-        captured = _parse_checkpoint_time(item["fetched_at"])
-        if captured is None or captured > now:
-            continue
-        snapshot = deepcopy(item)
-        snapshot["quality"]["archived_by_cadence"] = True
-        archived.append(snapshot)
-    return archived
 
 
 def _number(value: str) -> float | None:
@@ -1578,22 +1559,9 @@ async def _refresh_hsguru_meta_matrix_unlocked(
     periods = matrix_periods(matrix_patch_period)
     specs = iter_slice_specs(periods)
     reused_slices = {}
-    archived_slices = []
     if economy:
-        all_specs = specs
-        specs = tuple(
-            spec for spec in all_specs
-            if spec.period not in SHORT_ROLLING_PERIODS
-            or (spec.rank in SCHEDULED_SHORT_RANKS and spec.coin == "any_player")
-        )
         reused_slices = _scheduled_reuse(
             specs, cached_dataset, current_period, matrix_patch_period, datetime.now(UTC)
-        )
-        kept_keys = {spec.key for spec in specs}
-        archived_slices = _archived_short_slices(
-            tuple(spec for spec in all_specs if spec.key not in kept_keys),
-            cached_dataset,
-            datetime.now(UTC),
         )
         if (patch_discovery_acquisition or {}).get("error"):
             discovery_errors.append({
@@ -2011,13 +1979,12 @@ async def _refresh_hsguru_meta_matrix_unlocked(
         and not errors
         and not run.timed_out
     )
-    # A successful scheduled publication validates the economy selection,
-    # never the omitted part of the full matrix contract.
+    # A successful economy publication validates its due slices, not a fully
+    # new capture of every slice that was deliberately reused.
     complete = publishable and not economy
     scheduled_targets_complete = economy and publishable
     reused_count = len(reused_slices)
-    archived_count = len(archived_slices)
-    slices = sorted([*slices, *archived_slices], key=lambda item: item["key"])
+    slices = sorted(slices, key=lambda item: item["key"])
     refresh_window_id = _refresh_window_id(fetched_at)
     failure_reason_code = (
         "timeout" if run.timed_out else "contract" if not publishable else None
@@ -2044,7 +2011,6 @@ async def _refresh_hsguru_meta_matrix_unlocked(
         "fresh_base_slice_count": len(fresh_slices),
         "cached_base_slice_count": cached_slice_count,
         "reused_base_slice_count": reused_count,
-        "archived_base_slice_count": archived_count,
         "logical_slice_count": len(slices) * len(MIN_GAMES),
         "slices": slices,
         "firecrawl": {
@@ -2089,6 +2055,7 @@ async def _refresh_hsguru_meta_matrix_unlocked(
         structured["scheduled_economy"] = {
             "short_window_ranks": list(SCHEDULED_SHORT_RANKS),
             "short_window_coins": ["any_player"],
+            "other_short_window_hours": 24,
         }
     dataset = {
         "source_id": SOURCE_ID,
@@ -2144,7 +2111,7 @@ async def _refresh_hsguru_meta_matrix_unlocked(
                     f"HSGuru matrix: {len(fresh_slices)} fresh + "
                     f"{reused_count} reused by cadence + "
                     f"{cached_slice_count} cached after failure / {len(specs)} slices, "
-                    f"{(len(slices) - archived_count) * len(MIN_GAMES)}/"
+                    f"{(len(slices) - 0) * len(MIN_GAMES)}/"
                     f"{len(specs) * len(MIN_GAMES)} logical slices."
                 )
             ),
@@ -2172,8 +2139,7 @@ async def _refresh_hsguru_meta_matrix_unlocked(
             "resumed_base_slices": len(resumed_slice_keys),
             "cached_base_slices": cached_slice_count,
             "reused_base_slices": reused_count,
-            "archived_base_slices": archived_count,
-            "scheduled_targets_complete": scheduled_targets_complete,
+                "scheduled_targets_complete": scheduled_targets_complete,
             "cached_slices": cached_slice_count,
             "cached_current_formats": cached_current_formats,
             "resumed_current_formats": sorted(resumed_current_formats),
@@ -2206,7 +2172,6 @@ async def _refresh_hsguru_meta_matrix_unlocked(
         "resumed_base_slices": len(resumed_slice_keys),
         "cached_base_slices": cached_slice_count,
         "reused_base_slices": reused_count,
-        "archived_base_slices": archived_count,
         "cached_current_formats": cached_current_formats,
         "resumed_current_formats": sorted(resumed_current_formats),
         "logical_slices": len(slices) * len(MIN_GAMES),

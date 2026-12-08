@@ -67,3 +67,20 @@ def test_economy_metastats_does_not_replace_failure_with_residential_spend(monke
                 proxy_unavailable=asyncio.Event(),
             )
         )
+
+
+def test_economy_matchup_is_not_stale_before_its_next_scheduled_collection(monkeypatch):
+    monkeypatch.setenv("HS_SCRAPE_DO_ECONOMY", "1")
+    now = datetime(2026, 12, 8, 12, tzinfo=UTC)
+    row = {
+        "format": "standard",
+        "period": "past_day",
+        "active": True,
+        "last_success_at": (now - timedelta(hours=5, minutes=30)).isoformat(),
+        "fetched_at": (now - timedelta(hours=5, minutes=30)).isoformat(),
+    }
+    assert not hsguru_matchups.slice_is_stale(row, now=now)
+
+
+def test_brawl_source_does_not_expire_during_a_normal_long_warsaw_slot():
+    assert SOURCE_BY_ID["hsguru_brawl"].stale_hours >= 14

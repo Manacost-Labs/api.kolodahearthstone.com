@@ -384,7 +384,7 @@ def estimate_plan(periods: Iterable[str]) -> dict[str, Any]:
     by_period: dict[str, float] = {}
     for target in plan_slices(tuple(periods)):
         key = f"{target['format']}:{target['period']}"
-        by_period[key] = by_period.get(key, 0.0) + 24 / ttl_hours(
+        by_period[key] = by_period.get(key, 0.0) + 24 / _collection_ttl_hours(
             target["format"], target["period"]
         )
     total = sum(by_period.values())
@@ -992,7 +992,7 @@ def slice_is_stale(row: Mapping[str, Any], now: datetime | None = None) -> bool:
     if checked is None or not row.get("active"):
         return True
     age_hours = ((now or _now()) - checked).total_seconds() / 3600
-    return age_hours > 2 * ttl_hours(str(row["format"]), str(row["period"])) + 1
+    return age_hours > 2 * _collection_ttl_hours(str(row["format"]), str(row["period"])) + 1
 
 
 def summary() -> dict[str, Any]:
