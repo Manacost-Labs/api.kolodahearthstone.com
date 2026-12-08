@@ -210,7 +210,7 @@ def _prior_usage(start: datetime, now: datetime) -> tuple[int, int]:
             total += db.execute(
                 """SELECT COALESCE(SUM(
                        CASE
-                           WHEN cost_basis IS NOT 'reported'
+                           WHEN cost_basis IS NOT 'reported' OR reason='content_error'
                              OR (cost=0 AND (http_status IS NULL
                                  OR http_status NOT IN (401,429,502,510)))
                            THEN MAX(cost, ?)
@@ -233,8 +233,9 @@ def _prior_usage(start: datetime, now: datetime) -> tuple[int, int]:
                 (day,),
             ).fetchone()[0]
             unresolved = db.execute(
-                """SELECT COALESCE(SUM(CAST(credits AS REAL)),0) FROM reservations
-                   WHERE provider='scrape.do' AND state IN ('SUBMITTED','UNKNOWN')"""
+                """SELECT COALESCE(SUM(MAX(CAST(credits AS REAL),?)),0) FROM reservations
+                   WHERE provider='scrape.do' AND state IN ('SUBMITTED','UNKNOWN')""",
+                (MAX_CREDITS_PER_ATTEMPT,),
             ).fetchone()[0]
     return math.ceil(total), math.ceil(unresolved)
 

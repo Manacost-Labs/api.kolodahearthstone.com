@@ -93,6 +93,7 @@ def test_monthly_cap_reserves_for_provider_price_override(local_budget, monkeypa
         (None, "timeout", 0, "reported", True),
         (None, "IncompleteRead", 0, "reported", True),
         (200, None, 1, "estimated", True),
+        (200, "content_error", 1, "reported", True),
         (502, "http_502", 0, "reported", False),
     ],
 )
@@ -111,7 +112,7 @@ def test_opening_reserves_unpriced_legacy_calls_after_account_renewal(
         ) is not None
     assert provider_usage.record_call(
         "scrape_do", url=target, started=time.monotonic(), status=status,
-        reason=reason, cost=cost, cost_basis=basis,
+        reason=reason, cost=cost, cost_basis=basis, outcome="failed" if reason else None,
     ) is not None
     now = datetime.now(UTC) + timedelta(seconds=2)
     monkeypatch.setattr(scrape_do_budget, "_utcnow", lambda: now)
@@ -396,3 +397,36 @@ def test_opening_keeps_legacy_uncertain_hold_separate(
     monkeypatch.setattr("urllib.request.urlopen", opener)
     with pytest.raises(BudgetExceeded):
         scrape_url_sync("https://www.hsguru.com/meta", render=True)
+
+
+def test_legacy_sdk_unknown_hold_reserves_possible_provider_price(
+    local_budget, monkeypatch, tmp_path
+):
+    import sqlite3
+    from datetime import UTC, datetime
+
+    from web_scraper.budget import BudgetLedger
+
+    from app import scrape_do_budget
+
+    monkeypatch.setattr(
+        scrape_do_budget, "_utcnow", lambda: datetime(2026, 12, 8, 12, tzinfo=UTC)
+    )
+    path = tmp_path / "parsesunix" / "provider_budget.sqlite3"
+    path.parent.mkdir()
+    BudgetLedger(path, daily_credit_limit=100)
+    with sqlite3.connect(path) as db:
+        db.execute(
+            """INSERT INTO reservations(reservation_id, day, provider, strategy_id,
+               target_hash, credits, state, created_at) VALUES(?,?,?,?,?,?,?,?)""",
+            ("old-hold", "2026-11-30", "scrape.do", "normal", "target", "3", "UNKNOWN", 0),
+        )
+
+    def opener(request, timeout):
+        if urllib.parse.urlsplit(request.full_url).path == "/info":
+            return snapshot(650)
+        pytest.fail("the old three-credit hold may represent a 200-credit charge")
+
+    monkeypatch.setattr("urllib.request.urlopen", opener)
+    with pytest.raises(BudgetExceeded):
+        scrape_url_sync("https://www.hsguru.com/meta")

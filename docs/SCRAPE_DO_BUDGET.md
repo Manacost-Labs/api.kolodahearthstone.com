@@ -9,10 +9,11 @@ receipt or process crash cannot release a potentially billed reservation.
 
 The first reservation each month reads the provider's account usage and
 compares it with a conservative bound from that month's local call history
-and legacy ParsesUnix charges. Timeout and unpriced legacy calls reserve
+and legacy ParsesUnix charges. Timeouts, legacy content errors (which may
+contain estimated prices) and other unpriced legacy calls reserve
 the highest published price because the account cycle may already have reset.
-Unresolved ParsesUnix submissions are added separately, including from earlier
-months. A mid-month cutover requires complete local call history for the
+Unresolved ParsesUnix submissions reserve at least the same maximum, separately
+and including from earlier months. A mid-month cutover requires complete local call history for the
 managed service. If earlier spend cannot be bounded, wait for a clean UTC
 month with no unguarded traffic. If the opening account
 usage is unavailable, the configured limiter declines paid calls. The

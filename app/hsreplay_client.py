@@ -163,6 +163,13 @@ def reset_hsreplay_refresh_state() -> None:
     _transport_state.set(_HsReplayTransportState())
 
 
+def _raise_if_credit_refused(state: _HsReplayTransportState) -> None:
+    with state.lock:
+        refusal = state.scrape_do_credit_refusal
+    if refusal is not None:
+        raise refusal
+
+
 def record_hsreplay_proxy_failure(exc: ProxyPaymentRequiredError) -> None:
     """Open the HSReplay and refresh-wide proxy circuits."""
 
@@ -785,6 +792,7 @@ async def _fetch_text_via_scrape_do(url: str, *, source_id: str) -> str:
     for attempt in range(1, attempts + 1):
         try:
             async with _scrape_do_gate():
+                _raise_if_credit_refused(_current_transport_state())
                 _reserve_scrape_do_request()
                 try:
                     with provider_usage.usage_source(source_id):
@@ -980,6 +988,7 @@ async def _fetch_body_with_proxy_probe_gate(
     if circuit_error is not None:
         raise _HsReplayProxyCircuitOpen(circuit_error)
     if probe_completed:
+        _raise_if_credit_refused(state)
         return await _fetch_body_for_channel(label, fetch_url, source_id=source_id)
 
     assert probe_task is not None
@@ -995,15 +1004,13 @@ async def _fetch_body_with_proxy_probe_gate(
         if is_probe_owner:
             raise probe_result
         raise _HsReplayProxyCircuitOpen(probe_result) from probe_result
-    if isinstance(probe_result, BaseException):
-        if is_probe_owner:
-            raise probe_result
-        # An inconclusive transport/origin error completes only the initial
-        # gate. Waiters resume normal parallel channel attempts.
-        return await _fetch_body_for_channel(label, fetch_url, source_id=source_id)
-
     if is_probe_owner:
+        if isinstance(probe_result, BaseException):
+            raise probe_result
         return probe_result
+    # A probe can finish after a concurrent Scrape.do refusal. A waiter must
+    # not open a new paid connection on the basis of its pre-probe check.
+    _raise_if_credit_refused(state)
     return await _fetch_body_for_channel(label, fetch_url, source_id=source_id)
 
 
@@ -1017,6 +1024,7 @@ async def _run_initial_proxy_probe(
     """Run and publish the refresh-owned initial residential probe."""
 
     try:
+        _raise_if_credit_refused(state)
         return await _fetch_body_for_channel(
             label,
             fetch_url,

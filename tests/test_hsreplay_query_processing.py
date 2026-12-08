@@ -139,6 +139,51 @@ def test_free_processing_poll_cannot_reopen_paid_routing_after_refusal() -> None
     assert calls == ["scrape_do", "flaresolverr", "flaresolverr"]
 
 
+@pytest.mark.parametrize("probe_failed", [False, True])
+def test_queued_proxy_waiter_rechecks_budget_after_initial_probe(probe_failed) -> None:
+    from app.hsreplay_client import (
+        _current_transport_state,
+        _fetch_body_with_proxy_probe_gate,
+    )
+
+    async def scenario() -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+        refusal = ScrapeDoBudgetExceeded("monthly limit reached")
+        sends = []
+
+        async def open_proxy(_label, _url, *, source_id):
+            sends.append(source_id)
+            started.set()
+            await release.wait()
+            if probe_failed:
+                raise TimeoutError("probe unavailable")
+            return READY
+
+        async def request(source_id):
+            return await _fetch_body_with_proxy_probe_gate(
+                "curl_cffi", API_URL, source_id=source_id, proxy_backed=True
+            )
+
+        with patch("app.hsreplay_client._fetch_body_for_channel", side_effect=open_proxy):
+            probe = asyncio.create_task(request("initial"))
+            await started.wait()
+            waiter = asyncio.create_task(request("queued"))
+            await asyncio.sleep(0)
+            assert not waiter.done()
+            state = _current_transport_state()
+            with state.lock:
+                state.scrape_do_credit_refusal = refusal
+            release.set()
+            initial, queued = await asyncio.gather(probe, waiter, return_exceptions=True)
+
+        assert isinstance(initial, TimeoutError) if probe_failed else initial == READY
+        assert queued is refusal
+        assert sends == ["initial"]
+
+    asyncio.run(scenario())
+
+
 def test_processing_202_until_attempts_run_out_raises_upstream_processing() -> None:
     result, calls, sleep, cache_set, log = _run_fetch([PROCESSING] * 4)
 
