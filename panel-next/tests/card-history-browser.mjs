@@ -34,6 +34,11 @@ export default async function verify(page, root, output, fixtures) {
         const send = (body, status = 200) =>
           route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
         if (card === 'BG_FIXTURE_1') return send({ ok: true, data: fixtures.eight });
+        if (card === 'BG_FIXTURE_1_G')
+          return send({
+            ok: true,
+            data: JSON.parse(JSON.stringify(fixtures.eight).replaceAll('"BG_FIXTURE_1"', '"BG_FIXTURE_1_G"')),
+          });
         if (card === 'BG_FIXTURE_2') return send({ ok: true, data: fixtures.single });
         if (card === 'BG_FIXTURE_3')
           return send({
@@ -144,7 +149,7 @@ export default async function verify(page, root, output, fixtures) {
     await page.locator('.history-comparison-controls').waitFor();
     await page.getByLabel('Версия карты').selectOption('BG_FIXTURE_1_G');
     await page.waitForFunction(() =>
-      document.querySelector('.history-timeline pre')?.textContent.includes('BG_FIXTURE_1'),
+      document.querySelector('.history-timeline pre')?.textContent.includes('BG_FIXTURE_1_G'),
     );
     equal(await page.locator('.history-comparison-controls').count(), 1, 'comparison kept on variant switch');
     checks.variantKeepsCompare = true;
