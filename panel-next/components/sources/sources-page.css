@@ -1,0 +1,363 @@
+/* «Источники данных» (E25 S10): the list of sources, scoped to .sources-page; tokens only, no global classes. */
+.sources-page__title {
+  margin: 0 0 var(--space-3);
+}
+/* The older pages inside the tabs bring their own heading; the page's one h1 is the tab's name above. */
+.sources-page__embedded .page-head h1 {
+  display: none;
+}
+.sources-page .sources-tabs {
+  margin-bottom: var(--space-4);
+}
+
+.sources-list {
+  container-type: inline-size;
+  container-name: sources;
+  min-width: 0;
+}
+.sources-list .page-head {
+  margin-bottom: var(--space-4);
+}
+.sources-section-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-lg);
+}
+.sources-section-title small {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 400;
+}
+.sources-kpis {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-bottom: var(--space-4);
+}
+
+/* Filters */
+.sources-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(0, 1fr)) minmax(0, 1.7fr) auto;
+  gap: var(--space-3) var(--space-4);
+  align-items: end;
+  margin-bottom: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+.sources-field {
+  display: grid;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+.sources-field > label {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+.sources-field .ui-field,
+.sources-field > button {
+  width: 100%;
+}
+/* The bare `input` rule of globals.css would draw a second border inside the VaryloUI field. */
+.sources-field .ui-field input.ui-field__input {
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.sources-field .ui-select {
+  min-width: 0;
+}
+.sources-field[hidden] {
+  display: none;
+}
+.sources-found {
+  margin: 0 0 var(--space-3);
+  color: var(--muted);
+  font-size: var(--text-md);
+  font-variant-numeric: tabular-nums;
+}
+.sources-found strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.sources-empty {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  padding: var(--space-8) var(--space-4);
+}
+
+/* Groups and rows */
+.sources-groups {
+  display: grid;
+  gap: var(--space-4);
+}
+.sources-head {
+  display: none;
+}
+.sources-group {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  overflow: hidden;
+}
+.sources-group__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.sources-group__head h2 {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-lg);
+}
+.sources-group__head [data-warn] {
+  color: var(--warn);
+}
+.sources-group__sum {
+  margin-left: auto;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.sources-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sources-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-areas:
+    'title title'
+    'when status'
+    'times times'
+    'cost storage';
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  position: relative;
+  border-top: 1px solid var(--line);
+}
+.sources-row:first-child {
+  border-top: 0;
+}
+.sources-row:hover {
+  background: var(--accent-soft);
+}
+.sources-cell {
+  display: grid;
+  align-content: start;
+  gap: var(--space-0-5);
+  min-width: 0;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.sources-cell--title {
+  grid-area: title;
+}
+.sources-cell--when {
+  grid-area: when;
+}
+.sources-cell--times {
+  grid-area: times;
+}
+.sources-cell--status {
+  grid-area: status;
+}
+.sources-cell--cost {
+  grid-area: cost;
+}
+.sources-cell--storage {
+  grid-area: storage;
+}
+/* «Источник» above its own title says nothing; the label stays for screen readers. */
+.sources-cell--title > .sources-cell__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.sources-cell__label {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.sources-cell--status {
+  justify-items: start;
+}
+.sources-row__open {
+  justify-self: start;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-md);
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+}
+.sources-row__open::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+.sources-row__open:hover {
+  text-decoration: underline;
+}
+.sources-row__what {
+  color: var(--text);
+}
+.sources-row__group,
+.sources-cell--times span:not(.sources-cell__label) {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.sources-cell--times [data-overdue] {
+  color: var(--warn);
+}
+.sources-cell--cost strong {
+  font-size: var(--text-md);
+  font-variant-numeric: tabular-nums;
+}
+.sources-cell--cost span:not(.sources-cell__label),
+.sources-cell--storage {
+  font-variant-numeric: tabular-nums;
+}
+.sources-cell--cost span:not(.sources-cell__label) {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.sources-cell--cost .sources-cell__warn {
+  color: var(--bad);
+}
+/* The label of a status can be a whole sentence: the badge grows instead of cutting it. */
+.sources-status.ui-badge {
+  height: auto;
+  min-height: 20px;
+  padding-block: 3px;
+  white-space: normal;
+}
+.sources-status .ui-badge__label {
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.25;
+}
+
+/* A wide list: one line per source with column headings. */
+@container sources (min-width: 940px) {
+  .sources-head,
+  .sources-row {
+    grid-template-columns: 2.6fr 1.1fr 1.5fr 1.3fr 1.5fr 0.8fr;
+    gap: var(--space-4);
+    align-items: start;
+  }
+  .sources-head {
+    display: grid;
+    padding: 0 var(--space-4);
+    color: var(--muted);
+    font-size: var(--text-xs);
+    font-weight: 500;
+  }
+  .sources-row {
+    grid-template-areas: none;
+  }
+  .sources-cell {
+    grid-area: auto;
+  }
+  .sources-cell__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+@container sources (max-width: 720px) {
+  .sources-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sources-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sources-field--search {
+    grid-column: 1 / -1;
+  }
+}
+@container sources (max-width: 480px) {
+  .sources-filters {
+    grid-template-columns: minmax(0, 1fr);
+    padding: var(--space-3);
+  }
+  .sources-row {
+    padding: var(--space-3);
+  }
+  .sources-group__sum {
+    margin-left: 0;
+    flex-basis: 100%;
+  }
+}
+
+/* Drawer */
+.sources-details {
+  display: grid;
+  gap: var(--space-3);
+  font-size: var(--text-md);
+}
+.sources-details__what {
+  margin: 0;
+}
+.sources-details__list {
+  display: grid;
+  gap: 0;
+  margin: 0;
+}
+.sources-details__item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--line);
+}
+.sources-details__item dt {
+  color: var(--muted);
+}
+.sources-details__item dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.sources-details__item small {
+  color: var(--muted);
+}
+.sources-details__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+@media (max-width: 480px) {
+  .sources-details__item {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-0-5);
+  }
+}

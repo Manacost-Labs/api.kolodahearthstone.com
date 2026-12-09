@@ -150,9 +150,28 @@ These three PHP adapters are reachable only through the private
   `?action=sources…`; `?action=analytics&stats=providers…` →
   `?action=sources&tab=costs…` (`lib/navigation.ts`, `legacySourcesRedirect`).
   The page is the async server component `components/sources/SourcesPage.tsx`
-  (takes the query string, loads its own data); `app/page.tsx` only calls it, so
-  the source table of E25 S10 replaces the content of `components/sources/` without
-  touching the page or the menu.
+  (takes the query string, loads its own data); `app/page.tsx` only calls it.
+  The one `h1` is the name of the tab («Все источники», «Расходы», «Запуски»),
+  the same words as the menu and the breadcrumb; the older pages inside the
+  tabs keep their description and «Обновить», their own heading is hidden.
+- «Все источники» (`components/sources/SourcesList.tsx`, rules in
+  `lib/sources-view.ts`) shows the module `sources` unfiltered: the KPI row is
+  captioned «по всем N источникам, фильтры ниже на них не влияют»; the filters
+  work in the browser and live in the address: `rows_q` (search over title,
+  site, section, description, schedule; `q` is read too), `rows=attention`
+  («Требуют внимания» = neither «Работает» nor «Отключён», the same number as
+  the KPI) or `status=<key>`, `site=<id or name>`, `sort=cost|storage|fresh`
+  (default: worst status first). Under the filters «Показано N из M» names the
+  rows and, while filtered, their cost and volume. Sources are grouped by site
+  (count, cost and volume of the group); a row shows the title, what is
+  collected, the schedule, last success, next run, the status badge (words
+  `status_label`, colour only `tone` of the module), 30-day cost (cost,
+  requests, traffic, failed) and stored volume. The title opens a drawer with
+  the site and page links, freshness («Устареет через…»), last run duration,
+  all numbers and the links «Расходы по источнику» (`tab=costs&source_id=…`) and
+  «Запуски». Every KPI and `warnings` of the module is shown as it comes, so
+  new KPI of the module appear without a change here. Raw ids and status keys
+  are never visible text. Browser scenario: `panel-next/tests/sources-browser.mjs`.
 - Statistics modules are placed by `panel-next/lib/stats-sections.ts`: group,
   order and short tab names. A group page shows Valyro `Tabs` with only the
   modules of that group (groups with one module have no tabs). The modules
