@@ -28,7 +28,8 @@ export function catalogHref(query: string, changes: Record<string, string | numb
   if (type !== 'hero_skin') next.delete('rarity');
   if (!['hero', 'hero_skin', 'pet', 'constructed'].includes(type)) next.delete('media');
   if (next.get('view') === 'tiles') next.set('per_page', '15');
-  return '/' + (next.size ? '?' + next.toString() : '');
+  // A bare `/` is the overview, so a catalogue address with no parameter left names its action.
+  return '/?' + (next.size ? next.toString() : 'action=list');
 }
 
 export function catalogPreferenceCookie(view: CatalogView) {
