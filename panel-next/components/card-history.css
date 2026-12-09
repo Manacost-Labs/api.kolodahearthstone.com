@@ -1,0 +1,69 @@
+/* Change feed of a card (E25 S8). The comparison/table rules stay in app/globals.css. */
+.history-feed {
+  display: grid;
+  gap: 1.25rem;
+  min-width: 0;
+}
+.history-day {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.history-day h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+.history-day > ul,
+.history-changes {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.history-entry {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0.875rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  min-width: 0;
+}
+.history-changes {
+  gap: 0.5rem;
+}
+.history-changes li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.75rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.history-changes li[data-kind='text'] {
+  display: grid;
+}
+.history-delta del,
+.history-delta ins {
+  padding: 0.05rem 0.35rem;
+  border-radius: 0.35rem;
+  text-decoration: none;
+  white-space: pre-wrap;
+}
+.history-delta del {
+  background: var(--bad-soft);
+}
+.history-delta ins {
+  background: var(--good-soft);
+}
+.history-changes li[data-kind='text'] .history-delta {
+  display: grid;
+  gap: 0.35rem;
+}
+.history-none {
+  margin: 0;
+}
+.history-compare-toggle {
+  justify-self: start;
+  min-height: 2.75rem;
+}

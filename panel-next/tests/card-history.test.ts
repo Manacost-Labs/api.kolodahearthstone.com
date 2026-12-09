@@ -5,6 +5,8 @@ import {
   archivedHistoryImage,
   dataVersions,
   historyChanges,
+  historyDay,
+  historyFeed,
   historyIdentity,
   latestDataChange,
   type CardHistoryData,
@@ -184,4 +186,68 @@ test('local copy is used only when no source image is archived', () => {
     },
   };
   assert.equal(archivedHistoryImage(version)?.field, 'local_image_url');
+});
+
+const fixture = (name: string): CardHistoryData =>
+  JSON.parse(readFileSync(new URL(`./fixtures/card-history-${name}.json`, import.meta.url), 'utf8'));
+const labelOf = (key: string) => 'RAW:' + key;
+
+test('feed lists only real changes, newest first, with Russian names and before/after', () => {
+  const feed = historyFeed(fixture('eight').versions, labelOf);
+  // 8 versions: the baseline, a service-only edit (updated_at/local_*) and a source_hash edit are not changes.
+  assert.deepEqual(
+    feed.map(entry => entry.day),
+    ['15.11.2026', '09.11.2026', '02.11.2026', '11.10.2026', '03.10.2026'],
+  );
+  const flat = (index: number) =>
+    feed[index].changes.map(change =>
+      change.kind === 'value' ? `${change.label}: ${change.before} → ${change.after}` : change.label,
+    );
+  assert.deepEqual(flat(0), ['Атака: 4 → 5', 'Тип существа: — → BEAST']);
+  assert.deepEqual(flat(1), ['Здоровье: 3 → 4', 'Коллекционная: — → Да']);
+  assert.deepEqual(flat(2), ['Название: Тестовый дозорный → Дозорный Теста', 'Новая картинка']);
+  assert.deepEqual(flat(4), ['Атака: 3 → 4']);
+});
+
+test('card text change is shown as plain text without markup', () => {
+  const entry = historyFeed(fixture('eight').versions).find(item => item.day === '11.10.2026');
+  const text = entry?.changes.find(change => change.kind === 'text');
+  assert.ok(text && text.kind === 'text');
+  assert.equal(text.label, 'Текст изменён');
+  assert.equal(text.before, 'Боевой клич: дает 2 здоровья.');
+  assert.match(text.after, /^Боевой клич: дает 3 здоровья и 1 брони\./);
+  for (const mark of ['<', '[x]', '$', '#', '{0}']) assert.ok(!text.after.includes(mark), mark);
+  // Unlisted fields fall back to the supplied labeller.
+  const unlisted = historyFeed(
+    [
+      { version_id: 2, observed_at: '2026-01-02 00:00:00', event: 'changed', snapshot: { zzz: 2 } },
+      { version_id: 1, observed_at: '2026-01-01 00:00:00', event: 'changed', snapshot: { zzz: 1 } },
+    ],
+    labelOf,
+  );
+  assert.equal(unlisted[0].changes[0].label, 'RAW:zzz');
+});
+
+test('feed shows appearance and removal; one baseline version has nothing to show', () => {
+  const version = (id: number, event: string, snapshot = {}) => ({
+    version_id: id,
+    observed_at: '2026-03-0' + id + ' 10:00:00',
+    event,
+    snapshot,
+  });
+  assert.deepEqual(historyFeed(fixture('single').versions), []);
+  const feed = historyFeed([
+    version(3, 'removed'),
+    version(2, 'changed', { a: 1 }),
+    version(1, 'new', { a: 1 }),
+  ]);
+  assert.deepEqual(
+    feed.map(entry => entry.changes.map(change => change.label)),
+    [['Удалена из каталога'], ['Карта появилась в каталоге']],
+  );
+});
+
+test('history day keeps the recorded calendar day', () => {
+  assert.equal(historyDay('2026-10-11 23:59:59'), '11.10.2026');
+  assert.equal(historyDay('2026-10-11T00:00:01Z'), '11.10.2026');
 });

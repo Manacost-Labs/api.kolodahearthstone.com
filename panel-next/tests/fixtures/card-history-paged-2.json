@@ -1,0 +1,64 @@
+{
+  "entity": "card",
+  "card_id": "BG_FIXTURE_3",
+  "versions": [
+    {
+      "version_id": 105,
+      "observed_at": "2026-11-02 05:00:00",
+      "event": "changed",
+      "snapshot": {
+        "card_id": "BG_FIXTURE_1",
+        "name_ru": "Дозорный Теста",
+        "name_en": "Test Sentinel",
+        "card_type": "MINION",
+        "rarity": "RARE",
+        "tavern_tier": 3,
+        "attack": 4,
+        "health": 3,
+        "text_ru": "[x]<b>Боевой клич:</b> дает $3 здоровья и #1 брони. {0}",
+        "image_url": "https://example.invalid/b.png",
+        "updated_at": "2026-09-28 05:00:00",
+        "local_image_url": "/uploads/x/1.png",
+        "source_hash": "abc"
+      },
+      "media": {
+        "image_url": {
+          "status": "archived",
+          "reason": null,
+          "archive_url": "/uploads/card-history-media/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.png",
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "captured_at": "2026-11-02 08:00:05",
+          "evidence": "captured_after_observation"
+        }
+      }
+    },
+    {
+      "version_id": 104,
+      "observed_at": "2026-10-19 05:00:00",
+      "event": "changed",
+      "snapshot": {
+        "card_id": "BG_FIXTURE_1",
+        "name_ru": "Тестовый дозорный",
+        "name_en": "Test Sentinel",
+        "card_type": "MINION",
+        "rarity": "RARE",
+        "tavern_tier": 3,
+        "attack": 4,
+        "health": 3,
+        "text_ru": "[x]<b>Боевой клич:</b> дает $3 здоровья и #1 брони. {0}",
+        "image_url": "https://example.invalid/a.png",
+        "updated_at": "2026-09-28 05:00:00",
+        "local_image_url": "/uploads/x/1.png",
+        "source_hash": "abc"
+      }
+    }
+  ],
+  "coverage": {
+    "first_observed_at": "2026-09-20 05:00:00"
+  },
+  "pagination": {
+    "page": 2,
+    "total": 4,
+    "total_pages": 2
+  }
+}
