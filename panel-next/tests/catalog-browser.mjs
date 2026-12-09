@@ -316,6 +316,11 @@ export default async function verify(page, root, output) {
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="560"><rect width="400" height="560" rx="28" fill="#5b6fb0"/></svg>',
     });
   });
+  // Opening a card fetches no clip at all, whatever tab is shown (the «Изображения» tab used to preload them).
+  const clips = [];
+  page.on('request', request => {
+    if (/\.(webm|mp4)(\?|$)/.test(request.url())) clips.push(request.url());
+  });
   const kinds = [
     'Обычная',
     'Полный арт',
@@ -332,6 +337,7 @@ export default async function verify(page, root, output) {
   ]) {
     await page.setViewportSize({ width, height });
     uploads.length = 0;
+    clips.length = 0;
     await load('card_type=constructed&view=grid&card=CORE_EX1_012');
     const dialog = page.getByRole('dialog');
     await dialog.waitFor();
@@ -351,7 +357,7 @@ export default async function verify(page, root, output) {
     await stage.locator('img').first().waitFor();
     ensure((await stageSrc()).endsWith('/cards/BG26_146.png'), 'Stage shows ' + (await stageSrc()));
     // Lazy: the gallery has no clip until one is chosen, and no picture is requested twice.
-    // (The «Изображения» tab of the block below loads clip metadata on its own: not the gallery's business.)
+    ensure(clips.length === 0, 'Opening the card requested clips: ' + clips.join(', '));
     ensure((await stage.locator('video').count()) === 0, 'A clip is in the stage before it was chosen');
     const pictures = uploads.filter(name => !/\.(webm|mp4)/.test(name));
     ensure(

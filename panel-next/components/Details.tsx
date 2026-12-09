@@ -127,7 +127,13 @@ export function RecordTabs({
             {images.map(image => (
               <button key={image.url} type="button" onClick={() => setPreview(image)}>
                 {isVideo(image.url) ? (
-                  <video src={image.url} preload="metadata" muted aria-label={image.label} />
+                  // A clip is not fetched while the tab is hidden, and never before the reader opens it.
+                  <video
+                    src={tab === 'images' ? image.url : undefined}
+                    preload="none"
+                    muted
+                    aria-label={image.label}
+                  />
                 ) : (
                   <Artwork urls={[image.url]} />
                 )}
