@@ -634,7 +634,7 @@ URL детерминированного crop `320×64` в WebP. `images.horizon
 | --- | --- | --- | --- |
 | GET | `/ops/health` | — | Полная диагностика sources и storage |
 | GET | `/ops/summary` | `since_hours` | Сводка freshness/jobs |
-| GET | `/ops/provider-usage` | `days`, `provider`, `source_id` | Учёт вызовов Decodo, Scrape.do, Firecrawl и Scrapfly: успешность, время ответа, трафик и расход по дням |
+| GET | `/ops/provider-usage` | `days`, `provider`, `source_id` | Учёт вызовов Decodo, Scrape.do, Firecrawl и Scrapfly: успешность, время ответа, трафик и расход по дням; `sources` — топ-50, `by_source` — полный агрегат по id реестра (`<id>:<суффикс>` свёрнут в `<id>`, остальное — строка `_outside_registry`) |
 | GET | `/ops/storage-usage` | — | Админ: объём `data_dir()` на диске. `{measured_at, total_bytes, total_files, partial, by_source: [{source_id, bytes, files}], shared: [{key, label_ru, bytes, files, source_ids}]}`; `by_source` — все id из `SOURCES` (наборы, статусы, baseline-снимки, публикации, метаданные каталога), `shared` — общие хранилища (SQLite-базы с `-wal`/`-shm`, бэкапы, кэши, логи); `sum(by_source)+sum(shared)=total_*`. Обход без симлинков, кэш 10 мин, лимит 200 000 записей или 5 с (`partial: true`). Медиа и MySQL не входят. `Cache-Control: private, no-store` |
 | GET | `/ops/events` | `limit`, `source_id`, `event`, `action`, `action_group`, `level`, `trace_id`, `run_id`, `since_hours` | Фильтрованные события |
 | GET | `/ops/trace/{trace_id}` | — | События trace |

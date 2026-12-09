@@ -10,6 +10,8 @@ declare(strict_types=1);
  *   /ops/provider-usage?days=30 (ttl 300) by-source requests, failures, traffic, cost
  *   /ops/storage-usage          (ttl 600) by-source stored bytes (S2 #189)
  *   /ops/summary?since_hours=72 (ttl 300) vulnerabilities[].last_duration_ms
+ *   lib/storage_summary.php               pictures/arts (media-usage.json from the media indexer)
+ *                                         and the catalogue MySQL size (information_schema), S11 #198
  *
  * A failure of any request except /v1/sources leaves the dependent fields
  * empty and adds a Russian entry to `warnings`. Fields added by S1 #188
@@ -225,7 +227,7 @@ function source_inventory_matches(array $row, string $q, string $status, string 
 }
 
 /** KPI totals computed from the returned rows, so they always add up. */
-function source_inventory_summary(array $rows): array
+function source_inventory_summary(array $rows, ?array $storageSummary = null): array
 {
     $total = count($rows);
     $count = static fn(string $status): int => count(array_filter($rows, static fn(array $row): bool => $row['status'] === $status));
@@ -257,14 +259,47 @@ function source_inventory_summary(array $rows): array
         analytics_kpi('traffic_30d', 'Трафик за 30 дней', $traffic === null ? '—' : analytics_format_bytes((int)$traffic), 'text') + ['raw' => $traffic === null ? null : (int)$traffic],
         analytics_kpi('cost_30d', 'Расход за 30 дней, $', $cost === null ? '—' : analytics_format_usd($cost), 'text') + ['raw' => $cost],
         analytics_kpi('storage', 'Объём данных', $storage === null ? '—' : analytics_format_bytes((int)$storage), 'text') + ['raw' => $storage === null ? null : (int)$storage],
+        source_inventory_storage_kpi('media', 'Картинки и арты', $storageSummary['media'] ?? null),
+        source_inventory_storage_kpi('catalog_db', 'База каталога', $storageSummary['catalog'] ?? null),
     ];
+}
+
+/** Totals of the storage summary are global (not filtered); no data => «нет замера». */
+function source_inventory_storage_kpi(string $key, string $label, ?array $part): array
+{
+    $bytes = is_array($part) && is_int($part['total_bytes'] ?? null) ? $part['total_bytes'] : null;
+    $measuredAt = $bytes === null ? null : ($part['measured_at'] ?? null);
+
+    return analytics_kpi($key, $label, $bytes === null ? 'нет замера' : analytics_format_bytes($bytes), 'text')
+        + ['raw' => $bytes, 'measured_at' => is_string($measuredAt) ? $measuredAt : null];
+}
+
+/**
+ * Sections of the storage totals for the page: [{label, bytes, measured_at}],
+ * pictures first, then the catalogue database. Empty when nothing is measured.
+ *
+ * @return list<array{label:string,bytes:int,measured_at:?string}>
+ */
+function source_inventory_storage_breakdown(?array $storageSummary): array
+{
+    $items = [];
+    $media = $storageSummary['media'] ?? null;
+    foreach (is_array($media) ? ($media['groups'] ?? []) : [] as $group) {
+        $items[] = ['label' => 'Картинки: ' . $group['label'], 'bytes' => $group['bytes'], 'measured_at' => $media['measured_at'] ?? null];
+    }
+    $catalog = $storageSummary['catalog'] ?? null;
+    foreach (is_array($catalog) ? ($catalog['sections'] ?? []) : [] as $section) {
+        $items[] = ['label' => 'База каталога: ' . $section['label'], 'bytes' => $section['bytes'], 'measured_at' => $catalog['measured_at'] ?? null];
+    }
+
+    return $items;
 }
 
 /**
  * Pure assembly from the four API answers (payload arrays, or null when the
  * request failed). $warnings are texts of failed optional requests.
  */
-function source_inventory_build(array $definition, array $query, array $sources, ?array $usage, ?array $storage, ?array $summary, array $warnings = []): array
+function source_inventory_build(array $definition, array $query, array $sources, ?array $usage, ?array $storage, ?array $summary, array $warnings = [], ?array $storageSummary = null): array
 {
     $usageIndex = $usage === null ? null : source_inventory_index_usage($usage);
     $storageIndex = $storage === null ? null : source_inventory_index_storage($storage);
@@ -286,7 +321,8 @@ function source_inventory_build(array $definition, array $query, array $sources,
         'module' => 'sources',
         'title' => $definition['title'],
         'description' => $definition['description'],
-        'summary' => source_inventory_summary($rows),
+        'summary' => source_inventory_summary($rows, $storageSummary),
+        'storage_breakdown' => source_inventory_storage_breakdown($storageSummary),
         'columns' => [
             analytics_column('title', 'Источник'),
             analytics_column('site_name', 'Сайт'),
@@ -373,7 +409,8 @@ function source_inventory_admin_fetch(string $path, array $query, int $ttl): arr
 }
 
 /**
- * @param array<string, callable> $loaders test seam: sources|usage|storage|summary => fn(): array payload
+ * @param array<string, callable> $loaders test seam: sources|usage|storage|summary => fn(): array payload,
+ *        storage_summary => fn(): array{media:?array,catalog:?array}
  */
 function analytics_source_inventory(array $definition, array $query, array $loaders = []): array
 {
@@ -382,6 +419,11 @@ function analytics_source_inventory(array $definition, array $query, array $load
         'usage' => static fn(): array => source_inventory_admin_fetch('/ops/provider-usage', ['days' => 30], 300),
         'storage' => static fn(): array => source_inventory_admin_fetch('/ops/storage-usage', [], 600),
         'summary' => static fn(): array => source_inventory_admin_fetch('/ops/summary', ['since_hours' => 72], 300),
+        'storage_summary' => static function (): array {
+            require_once __DIR__ . '/storage_summary.php';
+
+            return storage_summary_load();
+        },
     ];
     try {
         $payload = $loaders['sources']();
@@ -406,5 +448,12 @@ function analytics_source_inventory(array $definition, array $query, array $load
     $storage = $optional('storage', 'Данные об объёме хранения');
     $summary = $optional('summary', 'Данные о длительности последних прогонов');
 
-    return source_inventory_build($definition, $query, $sources, $usage, $storage, $summary, $warnings);
+    // Pictures/DB totals are best effort: no warning, the KPI says «нет замера».
+    try {
+        $storageSummary = $loaders['storage_summary']();
+    } catch (Throwable) {
+        $storageSummary = null;
+    }
+
+    return source_inventory_build($definition, $query, $sources, $usage, $storage, $summary, $warnings, $storageSummary);
 }

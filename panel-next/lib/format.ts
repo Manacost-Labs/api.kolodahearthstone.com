@@ -211,6 +211,8 @@ export const tribeLabels: Record<string, string> = {
   pirate: 'Пират',
   beast: 'Зверь',
   elemental: 'Элементаль',
+  draenei: 'Дренеи',
+  totem: 'Тотем',
 };
 
 export const rarityLabels: Record<string, string> = {
@@ -226,6 +228,11 @@ export const scopeLabels: Record<string, string> = {
   admin: 'Управление API',
   'tokens:manage': 'Управление токенами',
 };
+
+/** Label from a slug table, or null for a slug it does not list. */
+export function knownLabel(table: Record<string, string>, value: unknown): string | null {
+  return isBlank(value) ? null : (table[String(value).toLowerCase()] ?? null);
+}
 
 export function slugLabel(table: Record<string, string>, value: unknown): string {
   if (isBlank(value)) return '—';
@@ -337,6 +344,20 @@ const fieldLabels: Record<string, string> = {
   horizontal_image_url: 'Горизонтальный арт',
   image_url: 'Изображение',
   rows: 'Строк',
+  slug: 'Адрес (slug)',
+  flavor_ru: 'Флейвор RU',
+  flavor_en: 'Флейвор EN',
+  class_slug: 'Класс',
+  class_name_ru: 'Класс',
+  rarity_name_ru: 'Редкость',
+  minion_type: 'Тип существа',
+  spell_school: 'Школа заклинаний',
+  mechanics_json: 'Механики',
+  wiki_mechanics_json: 'Механики (Wiki)',
+  formats: 'Форматы',
+  durability: 'Прочность',
+  tier_value: 'Уровень таверны',
+  hero_description: 'Описание героя',
 };
 
 export function fieldLabel(key: string): string {
@@ -556,6 +577,17 @@ const classLabels: Record<string, string> = {
   warrior: 'Воин',
   neutral: 'Нейтральная',
 };
+/** Russian class name, or null when the code is not a known class (it then stays out of badges). */
+export function knownClassLabel(value: unknown): string | null {
+  if (isBlank(value)) return null;
+  return (
+    classLabels[
+      String(value)
+        .toLowerCase()
+        .replace(/[^a-z]/g, '')
+    ] ?? null
+  );
+}
 export function classLabel(value: unknown): string {
   if (isBlank(value)) return '—';
   return (

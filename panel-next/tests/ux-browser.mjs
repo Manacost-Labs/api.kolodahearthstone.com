@@ -69,7 +69,7 @@ export default async function verify(page, root, output) {
     'Поля сражений': ['Статистика', null],
     Арена: ['Статистика', null],
     Существа: ['Каталог карт', null],
-    'Источники данных': ['Источники данных', null],
+    'Источники данных': ['Источники данных', 'Все источники'],
     'API-токены': ['Настройки', null],
   };
   const counts = {};
@@ -85,7 +85,7 @@ export default async function verify(page, root, output) {
 
   // «Источники данных»: three tabs on one page; the old addresses lead there and keep their parameters.
   await page.goto(root + '/?action=sources');
-  await page.getByRole('heading', { level: 1, name: 'Все источники данных' }).waitFor();
+  await page.getByRole('heading', { level: 1, name: 'Все источники', exact: true }).waitFor();
   const sourceTabs = page.getByRole('tablist', { name: 'Источники данных' });
   ensure(
     JSON.stringify((await sourceTabs.getByRole('tab').allInnerTexts()).map(text => text.trim())) ===
@@ -101,7 +101,7 @@ export default async function verify(page, root, output) {
     'Highlight of the sources page',
   );
   await sourceTabs.getByRole('tab', { name: 'Запуски', exact: true }).click();
-  await page.getByRole('heading', { level: 1, name: 'Источники', exact: true }).waitFor();
+  await page.getByRole('heading', { level: 1, name: 'Запуски', exact: true }).waitFor();
   ensure(page.url().includes('action=sources') && page.url().includes('tab=runs'), 'Runs tab: ' + page.url());
   await sourceTabs.getByRole('tab', { name: 'Расходы', exact: true }).click();
   await page.waitForURL(/tab=costs/);
@@ -123,10 +123,10 @@ export default async function verify(page, root, output) {
     );
   }
   await page.goto(root + '/?action=parsers');
-  await page.getByRole('heading', { level: 1, name: 'Источники', exact: true }).waitFor();
+  await page.getByRole('heading', { level: 1, name: 'Запуски', exact: true }).waitFor();
   ensure(page.url().endsWith('?action=sources&tab=runs'), 'parsers → ' + page.url());
   await page.goto(root + '/?action=analytics&stats=overview');
-  await page.getByRole('heading', { level: 1, name: 'Все источники данных' }).waitFor();
+  await page.getByRole('heading', { level: 1, name: 'Все источники', exact: true }).waitFor();
   ensure(page.url().endsWith('?action=sources'), 'overview → ' + page.url());
   await page.goto(root + '/?action=analytics&stats=providers');
   await page.waitForURL(/action=sources&tab=costs$/);
@@ -146,7 +146,7 @@ export default async function verify(page, root, output) {
   for (const old of ['Источники', 'Каталог', 'Статистика', 'Провайдеры'])
     ensure(!options.includes(old), 'Ctrl+K still has «' + old + '»');
   await palette.getByRole('option', { name: /^Источники данных/ }).click();
-  await page.getByRole('heading', { level: 1, name: 'Все источники данных' }).waitFor();
+  await page.getByRole('heading', { level: 1, name: 'Все источники', exact: true }).waitFor();
   checks.brandAndPalette = true;
 
   // Catalogue links: `/?card_type=…` and `/?view=…` open the catalogue, `?action=list` is its canonical address.
@@ -262,7 +262,7 @@ export default async function verify(page, root, output) {
   for (const width of [1440, 1280, 390]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(root + '/?action=analytics&stats=overview');
-    await page.getByRole('heading', { level: 1, name: 'Все источники данных' }).waitFor();
+    await page.getByRole('heading', { level: 1, name: 'Все источники', exact: true }).waitFor();
     const layout = await page.evaluate(() => {
       const scroll = document.querySelector('.analytics-main .table-scroll');
       return {
@@ -284,7 +284,7 @@ export default async function verify(page, root, output) {
   checks.registryLayout = true;
 
   await page.goto(root + '/?action=parsers');
-  await page.getByRole('heading', { level: 1, name: 'Источники', exact: true }).waitFor();
+  await page.getByRole('heading', { level: 1, name: 'Запуски', exact: true }).waitFor();
   const hsguru = page.getByRole('row', { name: /^HSGuru/ });
   ensure(
     /просрочен на \d[\d\s]* (день|дня|дней)/u.test(await hsguru.innerText()),

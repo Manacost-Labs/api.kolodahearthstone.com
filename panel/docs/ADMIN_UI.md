@@ -94,6 +94,18 @@ These three PHP adapters are reachable only through the private
   `|4(ход,хода,ходов)` resolve to the form for the number written before them.
   The text is built from React elements; markup from data is never inserted
   into the DOM.
+- Card inspector, tab “Карточка”, is split into groups: “Основное” (type, class,
+  rarity, set, formats, pool), “Параметры” (cost, attack, health, armor,
+  durability, tier), “Текст” (text, flavor, keywords), “Идентификаторы” (Card ID,
+  DBF, golden version, with a copy button) and “Ещё” (artist, Wiki, updated).
+  Sets, keywords, spell schools, types and tribes read in Russian
+  (`lib/card-labels.ts`, `lib/format.ts`); engine tags (`TRIGGER_VISUAL`, `AURA`)
+  are dropped, and a code the dictionaries do not know is never a badge: it is
+  listed under “Идентификаторы” as “… (код)”. Flavor goes through the same
+  parser as the text. “Все поля” (always open, no collapsed block) shows every
+  column with a Russian label and a value without tags or markers; JSON blobs
+  and service columns (`local_*`, `*_hash`, `referenced_tags_json`) stay in the
+  “JSON API” tab.
 - Card language (catalogue and inspector): the “Язык карт” switch (RU · EN · PL
   · ES; accessible names “Русский”, “Английский”, “Польский”, “Испанский”)
   changes only card data: name, text, flavor and the render. The choice is
@@ -162,9 +174,28 @@ These three PHP adapters are reachable only through the private
   `?action=sources…`; `?action=analytics&stats=providers…` →
   `?action=sources&tab=costs…` (`lib/navigation.ts`, `legacySourcesRedirect`).
   The page is the async server component `components/sources/SourcesPage.tsx`
-  (takes the query string, loads its own data); `app/page.tsx` only calls it, so
-  the source table of E25 S10 replaces the content of `components/sources/` without
-  touching the page or the menu.
+  (takes the query string, loads its own data); `app/page.tsx` only calls it.
+  The one `h1` is the name of the tab («Все источники», «Расходы», «Запуски»),
+  the same words as the menu and the breadcrumb; the older pages inside the
+  tabs keep their description and «Обновить», their own heading is hidden.
+- «Все источники» (`components/sources/SourcesList.tsx`, rules in
+  `lib/sources-view.ts`) shows the module `sources` unfiltered: the KPI row is
+  captioned «по всем N источникам, фильтры ниже на них не влияют»; the filters
+  work in the browser and live in the address: `rows_q` (search over title,
+  site, section, description, schedule; `q` is read too), `rows=attention`
+  («Требуют внимания» = neither «Работает» nor «Отключён», the same number as
+  the KPI) or `status=<key>`, `site=<id or name>`, `sort=cost|storage|fresh`
+  (default: worst status first). Under the filters «Показано N из M» names the
+  rows and, while filtered, their cost and volume. Sources are grouped by site
+  (count, cost and volume of the group); a row shows the title, what is
+  collected, the schedule, last success, next run, the status badge (words
+  `status_label`, colour only `tone` of the module), 30-day cost (cost,
+  requests, traffic, failed) and stored volume. The title opens a drawer with
+  the site and page links, freshness («Устареет через…»), last run duration,
+  all numbers and the links «Расходы по источнику» (`tab=costs&source_id=…`) and
+  «Запуски». Every KPI and `warnings` of the module is shown as it comes, so
+  new KPI of the module appear without a change here. Raw ids and status keys
+  are never visible text. Browser scenario: `panel-next/tests/sources-browser.mjs`.
 - Statistics modules are placed by `panel-next/lib/stats-sections.ts`: group,
   order and short tab names. A group page shows Valyro `Tabs` with only the
   modules of that group (groups with one module have no tabs). The modules
@@ -282,6 +313,19 @@ Fields added by the API labels slice (`site_name`, `site_url`, `group_ru`,
 category names in Russian on an older API. Parameters: `q` (text over title,
 site, group, description, schedule and id), `status` (`all` or a status key),
 `site` (site id or name).
+
+Storage totals beyond `data/` (`lib/storage_summary.php`, S11 #198) are global,
+not filtered by the rows. KPI `media` («Картинки и арты») comes from
+`panel/var/media-usage.json`, written after each run of
+`platform/scripts/index-media-assets.php` (never the S3 mount); KPI
+`catalog_db` («База каталога») from `information_schema.TABLES` of the panel
+schema (read-only, cached 10 minutes in `panel/var/catalog-db-usage.json`).
+Both KPI carry `raw` (bytes or `null`) and `measured_at` (ISO 8601 or `null`);
+without data the value is «нет замера» and nothing is added to `warnings`.
+The module answer has a top-level `storage_breakdown: [{label, bytes,
+measured_at}]` — pictures by folder («Картинки: …»), then the database by
+section («База каталога: …»: история карт, локализации, Поля сражений,
+конструкт, прочее) — empty when nothing is measured.
 
 Row: `source_id` (links and filters only, never shown), `title`, `site`,
 `site_name`, `site_url`, `url`, `group`, `description`, `schedule`,
