@@ -12,6 +12,7 @@ import {
 } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { catalogHome, catalogLocation, panelAction } from '@/lib/navigation';
 
 type Options = { replace?: boolean; scroll?: boolean; restoreCatalog?: boolean };
 type Navigation = {
@@ -28,9 +29,10 @@ export function WorkspaceNavigation({ children }: { children: ReactNode }) {
   const catalogParams = new URLSearchParams(params);
   catalogParams.delete('card');
   const query = catalogParams.toString();
-  const isCatalog = !params.get('action') || params.get('action') === 'list';
+  // A bare `/` is the overview; `/` with catalogue parameters, and `action=list`, is the catalogue.
+  const isCatalog = panelAction(params) === 'list';
   const [pending, startTransition] = useTransition();
-  const [catalogUrl, setCatalogUrl] = useState(isCatalog ? '/' + (query ? '?' + query : '') : '/');
+  const [catalogUrl, setCatalogUrl] = useState(isCatalog ? catalogLocation(query) : catalogHome);
   const catalogScroll = useRef(0);
   const restore = useRef<{ href: string; y: number } | null>(null);
   const callbacks = useRef(new Set<() => void>());
@@ -42,7 +44,7 @@ export function WorkspaceNavigation({ children }: { children: ReactNode }) {
   }, []);
   useEffect(() => {
     if (pending) return;
-    const href = '/' + (query ? '?' + query : '');
+    const href = catalogLocation(query);
     // Remember the last settled catalogue URL; it only changes after a finished transition.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (isCatalog) setCatalogUrl(href);
