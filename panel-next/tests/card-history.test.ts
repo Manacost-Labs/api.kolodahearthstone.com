@@ -203,7 +203,7 @@ test('feed lists only real changes, newest first, with Russian names and before/
     feed[index].changes.map(change =>
       change.kind === 'value' ? `${change.label}: ${change.before} → ${change.after}` : change.label,
     );
-  assert.deepEqual(flat(0), ['Атака: 4 → 5', 'Тип существа: — → BEAST']);
+  assert.deepEqual(flat(0), ['Атака: 4 → 5', 'Тип существа: — → Зверь']);
   assert.deepEqual(flat(1), ['Здоровье: 3 → 4', 'Коллекционная: — → Да']);
   assert.deepEqual(flat(2), ['Название: Тестовый дозорный → Дозорный Теста', 'Новая картинка']);
   assert.deepEqual(flat(4), ['Атака: 3 → 4']);

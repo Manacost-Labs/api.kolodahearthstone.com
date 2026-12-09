@@ -1,4 +1,5 @@
 import { plainCardText } from './card-text.ts';
+import { formatValue, inferKind } from './format.ts';
 import type { Row } from './types.ts';
 
 export type HistoryVersion = {
@@ -207,12 +208,12 @@ export type FeedEntry = {
 /** A value as the reader sees it: no card-text markup, `—` for an empty one. */
 export function historyValue(key: string, value: unknown): string {
   if (value === null || value === undefined || value === '') return '—';
-  if (typeof value === 'boolean') return value ? 'Да' : 'Нет';
   if (Array.isArray(value)) return value.length ? value.map(item => historyValue(key, item)).join(', ') : '—';
   if (typeof value === 'object') return JSON.stringify(value);
   if (typeof value === 'string' && textKey.test(key))
     return plainCardText(value, key.endsWith('_en') ? 'en' : 'ru') || '—';
-  return String(value);
+  // Names of creature types, rarities and the like as the rest of the panel writes them.
+  return formatValue(inferKind(key, value), value);
 }
 
 function describeChanges(older: HistoryVersion, newer: HistoryVersion, fallback: (key: string) => string) {
