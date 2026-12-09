@@ -132,6 +132,8 @@ await call('Input.dispatchKeyEvent', {
   windowsVirtualKeyCode: 39,
 });
 await waitFor('new URLSearchParams(location.search).get("card")==="BG_FIXTURE_3"');
+// The address changes before the footer re-renders: wait for what the user reads, not for the URL alone.
+await waitFor('document.querySelector(".inspector-nav span")?.textContent==="3 из 15"');
 checks.flip = await evaluate(
   '({same:document.querySelector("dialog[open]").dataset.qa==="inspector",position:document.querySelector(".inspector-nav span").textContent,focus:document.activeElement.getAttribute("aria-label")})',
 );

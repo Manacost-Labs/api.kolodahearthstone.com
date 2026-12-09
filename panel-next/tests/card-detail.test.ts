@@ -151,7 +151,7 @@ test('a constructed card shows Russian set, rarity and keywords, never the raw c
       ['Тип существа', 'Нежить'],
       ['Класс', 'Нейтральная'],
       ['Редкость', 'Легендарная'],
-      ['Набор', 'Базовый набор'],
+      ['Набор', 'Основные наборы'],
       ['Форматы', 'Стандарт, Вольный'],
     ],
   );
@@ -201,7 +201,7 @@ test('the list of all fields reads in Russian and keeps service columns out', ()
   const byKey = Object.fromEntries(fields.map(field => [field.key, field]));
   assert.equal(byKey.text_ru.text, 'Урон от заклинаний +1\nПредсмертный хрип: вы берёте карту.');
   assert.equal(byKey.flavor_ru.text, 'Он отвечает за ежегодный кровавый бал\u00a0в Монастыре.');
-  assert.equal(byKey.card_set.text, 'Базовый набор');
+  assert.equal(byKey.card_set.text, 'Основные наборы');
   assert.equal(byKey.formats.text, 'Стандарт, Вольный');
   assert.equal(byKey.mechanics_json.text, 'Предсмертный хрип, Урон от заклинаний');
   assert.equal(byKey.in_pool.text, 'Да');

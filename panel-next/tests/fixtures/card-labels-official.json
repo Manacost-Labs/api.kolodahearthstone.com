@@ -1,0 +1,407 @@
+{
+  "note": "Official ru-ru wording, fetched 2026-12-09 from hearthstone.blizzard.com/ru-ru/cards and api.hearthstonejson.com/v1/latest/ruRU/cards.json",
+  "sets": {
+    "CORE": {
+      "name": "Основные наборы",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: core"
+    },
+    "LEGACY": {
+      "name": "Прошлые наборы",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: legacy"
+    },
+    "EVENT": {
+      "name": "Событие",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: event"
+    },
+    "NAXX": {
+      "name": "Проклятие Наксрамаса",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: naxxramas"
+    },
+    "GVG": {
+      "name": "Гоблины и гномы",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: goblins-vs-gnomes"
+    },
+    "BRM": {
+      "name": "Черная гора",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: blackrock-mountain"
+    },
+    "TGT": {
+      "name": "Большой турнир",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: the-grand-tournament"
+    },
+    "LOE": {
+      "name": "Лига исследователей",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: league-of-explorers"
+    },
+    "OG": {
+      "name": "Пробуждение древних богов",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: whispers-of-the-old-gods"
+    },
+    "KARA": {
+      "name": "Вечеринка в Каражане",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: one-night-in-karazhan"
+    },
+    "GANGS": {
+      "name": "Злачный город Прибамбасск",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: mean-streets-of-gadgetzan"
+    },
+    "UNGORO": {
+      "name": "Экспедиция в Ун'Горо",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: journey-to-ungoro"
+    },
+    "ICECROWN": {
+      "name": "Рыцари Ледяного Трона",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: knights-of-the-frozen-throne"
+    },
+    "LOOTAPALOOZA": {
+      "name": "Кобольды и катакомбы",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: kobolds-and-catacombs"
+    },
+    "GILNEAS": {
+      "name": "Ведьмин лес",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: the-witchwood"
+    },
+    "BOOMSDAY": {
+      "name": "Проект Бумного дня",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: the-boomsday-project"
+    },
+    "TROLL": {
+      "name": "Растахановы игрища",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: rastakhans-rumble"
+    },
+    "DALARAN": {
+      "name": "Возмездие теней",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: rise-of-shadows"
+    },
+    "ULDUM": {
+      "name": "Спасители Ульдума",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: saviors-of-uldum"
+    },
+    "DRAGONS": {
+      "name": "Натиск драконов",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: descent-of-dragons"
+    },
+    "YEAR_OF_THE_DRAGON": {
+      "name": "Пробуждение Галакронда",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: galakronds-awakening"
+    },
+    "DEMON_HUNTER_INITIATE": {
+      "name": "Иллидари-посвященный",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: demonhunter-initiate"
+    },
+    "BLACK_TEMPLE": {
+      "name": "Руины Запределья",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: ashes-of-outland"
+    },
+    "SCHOLOMANCE": {
+      "name": "Некроситет",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: scholomance-academy"
+    },
+    "DARKMOON_FAIRE": {
+      "name": "Ярмарка безумия",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: madness-at-the-darkmoon-faire"
+    },
+    "THE_BARRENS": {
+      "name": "Закаленные Степями",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: forged-in-the-barrens"
+    },
+    "STORMWIND": {
+      "name": "Сплоченные Штормградом",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: united-in-stormwind"
+    },
+    "ALTERAC_VALLEY": {
+      "name": "Разделенные Альтераком",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: fractured-in-alterac-valley"
+    },
+    "THE_SUNKEN_CITY": {
+      "name": "Путешествие в Затонувший город",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: voyage-to-the-sunken-city"
+    },
+    "REVENDRETH": {
+      "name": "Убийство в замке Нафрия",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: murder-at-castle-nathria"
+    },
+    "RETURN_OF_THE_LICH_KING": {
+      "name": "Марш Короля-лича",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: march-of-the-lich-king"
+    },
+    "BATTLE_OF_THE_BANDS": {
+      "name": "Фестиваль легенд",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: festival-of-legends"
+    },
+    "TITANS": {
+      "name": "ТИТАНЫ",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: titans"
+    },
+    "WILD_WEST": {
+      "name": "Битва в Бесплодных землях",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: showdown-in-the-badlands"
+    },
+    "WHIZBANGS_WORKSHOP": {
+      "name": "Мастерская Чудастера",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: whizbangs-workshop"
+    },
+    "EMERALD_DREAM": {
+      "name": "Объятия Изумрудного Сна",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: into-the-emerald-dream"
+    },
+    "THE_LOST_CITY": {
+      "name": "Затерянный город Ун'Горо",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: the-lost-city-of-ungoro"
+    },
+    "TIME_TRAVEL": {
+      "name": "Сквозь потоки времени",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: across-the-timeways"
+    },
+    "ISLAND_VACATION": {
+      "name": "Раздор в тропиках",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: perils-in-paradise"
+    },
+    "SPACE": {
+      "name": "Великая Запредельная Тьма",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: the-great-dark-beyond"
+    },
+    "CATACLYSM": {
+      "name": "Катаклизм",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: cataclysm"
+    },
+    "PATH_OF_ARTHAS": {
+      "name": "Путь Артаса",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: path-of-arthas"
+    },
+    "BE": {
+      "name": "Власть Темной Империи",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: reign-of-the-black-empire"
+    },
+    "ESCAPEFROM_VIOLET_HOLD": {
+      "name": "Побег из Аметистовой крепости",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: escape-from-violet-hold"
+    }
+  },
+  "mechanics": {
+    "TAUNT": {
+      "name": "Провокация",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: taunt"
+    },
+    "SPELLPOWER": {
+      "name": "Урон от заклинаний",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: spell-damage"
+    },
+    "DIVINE_SHIELD": {
+      "name": "Божественный щит",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: divine-shield"
+    },
+    "CHARGE": {
+      "name": "Рывок",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: charge"
+    },
+    "SECRET": {
+      "name": "Секрет",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: secret"
+    },
+    "STEALTH": {
+      "name": "Маскировка",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: stealth"
+    },
+    "BATTLECRY": {
+      "name": "Боевой клич",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: battlecry"
+    },
+    "FREEZE": {
+      "name": "Заморозка",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: freeze"
+    },
+    "WINDFURY": {
+      "name": "Неистовство ветра",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: windfury"
+    },
+    "DEATHRATTLE": {
+      "name": "Предсмертный хрип",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: deathrattle"
+    },
+    "COMBO": {
+      "name": "Серия приемов",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: combo"
+    },
+    "OVERLOAD": {
+      "name": "Перегрузка",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: overload:-x"
+    },
+    "SILENCE": {
+      "name": "Немота",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: silence"
+    },
+    "COUNTER": {
+      "name": "Отмена",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: counter"
+    },
+    "IMMUNE": {
+      "name": "Неуязвимость",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: immune"
+    },
+    "SPARE_PART": {
+      "name": "Запасные части",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: spare-parts"
+    },
+    "INSPIRE": {
+      "name": "Воодушевление",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: inspire"
+    },
+    "DISCOVER": {
+      "name": "Раскопка",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: discover"
+    },
+    "QUEST": {
+      "name": "Задача",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: quest"
+    },
+    "POISONOUS": {
+      "name": "Яд",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: poisonous"
+    },
+    "ADAPT": {
+      "name": "Адаптация",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: adapt"
+    },
+    "LIFESTEAL": {
+      "name": "Похищение жизни",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: lifesteal"
+    },
+    "RECRUIT": {
+      "name": "Вербовка",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: recruit"
+    },
+    "ECHO": {
+      "name": "Эхо",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: echo"
+    },
+    "RUSH": {
+      "name": "Натиск",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: rush"
+    },
+    "OVERKILL": {
+      "name": "Сверхурон",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: overkill"
+    },
+    "MAGNETIC": {
+      "name": "Магнетизм",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: magnetic"
+    },
+    "TWINSPELL": {
+      "name": "Дуплет",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: twinspell"
+    },
+    "REBORN": {
+      "name": "Перерождение",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: reborn"
+    },
+    "OUTCAST": {
+      "name": "Изгой",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: outcast"
+    },
+    "SPELLBURST": {
+      "name": "Резонанс",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: spellburst"
+    },
+    "SIDE_QUEST": {
+      "name": "Побочная задача",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: sidequest"
+    },
+    "CORRUPT": {
+      "name": "Порча",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: corrupt"
+    },
+    "TRADEABLE": {
+      "name": "Можно обменять",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: tradeable"
+    },
+    "FRENZY": {
+      "name": "Бешенство",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: frenzy"
+    },
+    "HONORABLE_KILL": {
+      "name": "Почетная победа",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: honorable-kill"
+    },
+    "DREDGE": {
+      "name": "Улов",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: dredge"
+    },
+    "INFUSE": {
+      "name": "Насыщение",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: infuse"
+    },
+    "OVERHEAL": {
+      "name": "Сверхисцеление",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: overheal"
+    },
+    "MANATHIRST": {
+      "name": "Жажда маны",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: manathirst-(x)"
+    },
+    "ELUSIVE": {
+      "name": "Неуловимость",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: elusive"
+    },
+    "FORGE": {
+      "name": "Ковка",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: forge"
+    },
+    "TITAN": {
+      "name": "Титан",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: titan"
+    },
+    "MINIATURIZE": {
+      "name": "Уменьшение",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: miniaturize"
+    },
+    "QUICKDRAW": {
+      "name": "Навскидку",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: quickdraw"
+    },
+    "EXCAVATE": {
+      "name": "Добыча",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: excavate"
+    },
+    "IMBUE": {
+      "name": "Зарядка",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: imbue"
+    },
+    "STARSHIP": {
+      "name": "Звездолет",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: starship"
+    },
+    "COLOSSAL": {
+      "name": "Гигант",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, keywords: colossal-+x"
+    },
+    "STARSHIP_PIECE": {
+      "name": "Часть звездолета",
+      "source": "HearthstoneJSON ruRU: bold «Часть звездолета» in 15 cards with mechanic STARSHIP_PIECE"
+    },
+    "GIGANTIFY": {
+      "name": "Гигантизация",
+      "source": "HearthstoneJSON ruRU: bold «Гигантизация» in 4 cards with mechanic GIGANTIFY"
+    },
+    "ENRAGED": {
+      "name": "Исступление",
+      "source": "HearthstoneJSON ruRU: bold «Исступление» in 6 cards with mechanic ENRAGED"
+    },
+    "CHOOSE_ONE": {
+      "name": "Выберите эффект",
+      "source": "HearthstoneJSON ruRU: bold «Выберите эффект» in 161 cards with mechanic CHOOSE_ONE"
+    }
+  },
+  "unverified": {
+    "sets": ["EXPERT1", "WONDERS"],
+    "mechanics": [
+      "KABAL",
+      "GRIMY_GOONS",
+      "JADE_GOLEM",
+      "JADE_LOTUS",
+      "FORGETFUL",
+      "CANT_ATTACK",
+      "DEATH_KNIGHT"
+    ]
+  }
+}

@@ -241,7 +241,13 @@ export default async function verify(page, root, output) {
         'No group «' + group + '» at ' + width,
       );
     const shown = await dialog.innerText();
-    for (const word of ['Предсмертный хрип', 'Урон от заклинаний', 'Базовый набор', 'Легендарная', 'Нежить'])
+    for (const word of [
+      'Предсмертный хрип',
+      'Урон от заклинаний',
+      'Основные наборы',
+      'Легендарная',
+      'Нежить',
+    ])
       ensure(shown.includes(word), 'Card tab misses «' + word + '» at ' + width);
     const codes = shown
       .replaceAll('CORE_EX1_012', '')
@@ -268,7 +274,7 @@ export default async function verify(page, root, output) {
     const fields = dialog.getByRole('tabpanel', { name: 'Все поля' });
     ensure(await fields.isVisible(), 'All fields are hidden at ' + width);
     const list = await fields.innerText();
-    ensure(list.includes('Текст RU') && list.includes('Базовый набор'), 'All fields lack Russian labels');
+    ensure(list.includes('Текст RU') && list.includes('Основные наборы'), 'All fields lack Russian labels');
     ensure(
       list.includes('Предсмертный хрип: вы берёте карту.') && !/[<>]|\[x\]/.test(list),
       'text_ru is not readable in all fields',
