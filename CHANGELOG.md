@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `/v1/sources` (и `/v1/system/sources`, `/v1/datasets`): русские поля `site_name`,
+  `site_url`, `group_ru`, `title_ru`, `description_ru`, `schedule_label`,
+  `recovery_schedule_label` для каждого источника; словарь в
+  `app/source_labels_ru.py`. Только добавления.
 - Статистика героев Полей сражений по срезам (HSReplay): новый pipeline
   `hsreplay_battlegrounds_hero_stats` и `GET /v1/battlegrounds/heroes/stats`
   (`mmr`, `period`, `sort`, `limit`, `offset`, весь срез одним ответом) и
