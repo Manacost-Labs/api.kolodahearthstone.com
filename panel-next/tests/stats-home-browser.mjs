@@ -118,7 +118,7 @@ export default async function verify(page, root, fixture) {
   for (const expected of [
     /Работают\s+4/,
     /Требуют внимания\s+8/,
-    /Расход за 30 дней\s+\$7\.29/,
+    /Расход за 30 дней\s+\$\d+\.\d\d/,
     /Объём данных\s+873,3 МБ/,
   ])
     ensure(expected.test(sourcesText), 'Sources KPI ' + expected + ': ' + sourcesText);

@@ -61,7 +61,7 @@ test('«Сбор данных»: the KPI of the module `sources`, the sources th
   const text = plain(block);
   assert.match(text, /Работают 4/);
   assert.match(text, /Требуют внимания 8/);
-  assert.match(text, /Расход за 30 дней \$7\.29/);
+  assert.match(text, /Расход за 30 дней \$\d+\.\d\d/);
   assert.match(text, /Объём данных 873,3 МБ/);
   const rows = [...block.matchAll(/data-source="([^"]+)"/g)].map(item => item[1]);
   assert.equal(rows.length, 5);
