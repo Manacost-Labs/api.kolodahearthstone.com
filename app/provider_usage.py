@@ -357,6 +357,50 @@ def _aggregate(
     return item
 
 
+OUTSIDE_REGISTRY = "_outside_registry"
+
+
+def _registry_source_ids() -> set[str]:
+    from .sources import SOURCES
+
+    return {source.id for source in SOURCES}
+
+
+def _base_source_id(source_id: str | None, registry: set[str]) -> str:
+    """Registry id for a ledger ``source_id``; ``<id>:<suffix>`` folds into ``<id>``.
+
+    Ids that are not (a suffixed form of) a registry id, and calls without
+    attribution, go to ``OUTSIDE_REGISTRY`` so the rows still add up to totals.
+    """
+    if source_id:
+        if source_id in registry:
+            return source_id
+        head = source_id.split(":", 1)[0]
+        if ":" in source_id and head in registry:
+            return head
+    return OUTSIDE_REGISTRY
+
+
+def _by_source(
+    rows: list[sqlite3.Row], prices: dict[str, dict[str, Any]], registry: set[str]
+) -> list[dict[str, Any]]:
+    """Full per-source aggregate (no limit), partitioning every row exactly once."""
+    groups: dict[str, list[sqlite3.Row]] = {}
+    for row in rows:
+        groups.setdefault(_base_source_id(row["source_id"], registry), []).append(row)
+    return sorted(
+        (
+            {
+                "source_id": key,
+                "registered": key != OUTSIDE_REGISTRY,
+                **_aggregate(group, prices, with_unit=True),
+            }
+            for key, group in groups.items()
+        ),
+        key=lambda item: (-item["cost_usd"], -item["total"], item["source_id"]),
+    )
+
+
 def summary(
     *,
     days: int = 30,
@@ -448,5 +492,6 @@ def summary(
         "providers": providers,
         "daily": daily,
         "sources": sources,
+        "by_source": _by_source(rows, prices, _registry_source_ids()),
         "failure_reasons": failure_reasons,
     }
