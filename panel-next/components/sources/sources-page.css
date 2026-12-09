@@ -509,3 +509,15 @@
 .sources-costs-outside .sources-outside {
   margin-top: 0;
 }
+
+/* «Расходы»: a long source id in the breakdown table wraps instead of widening the page. */
+.sources-page__embedded .provider-breakdowns {
+  min-width: 0;
+}
+.sources-page__embedded .provider-breakdowns th,
+.sources-page__embedded .provider-breakdowns td,
+.sources-page__embedded .provider-breakdowns code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}

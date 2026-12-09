@@ -363,7 +363,12 @@ Page (`panel-next/components/sources/SourcesOutside.tsx`, `SourcesVolume.tsx`):
 «Из чего состоит объём» (three parts, six biggest lines and «Ещё N» with the
 sum of the rest) between the KPI and the filters; the group «Сборщики вне
 реестра» after the site groups (hidden while filters are on) and the same block
-under the tab «Расходы». `tests/sources-fixture-proxy.mjs` adds these fields to
+under the tab «Расходы». The old generic table of the module (`?action=analytics&stats=sources`, 13
+columns, scrolled sideways) is gone: that address redirects to the list, like
+`overview` and `providers`. A long source id in the breakdown table of «Расходы»
+wraps. `sources-browser.mjs` checks that neither the page nor a scroll
+container is wider than the screen at 1280, 1440 and 390 on all three tabs.
+`tests/sources-fixture-proxy.mjs` adds these fields to
 the shared fixture server for `sources-browser.mjs`.
 
 Row: `source_id` (links and filters only, never shown), `title`, `site`,

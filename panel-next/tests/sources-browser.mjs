@@ -296,22 +296,61 @@ export default async function verify(page, root, output, fixture) {
       checks.failure = true;
     }
 
-    // 10. 1440 and 390: no horizontal scroll; the rows are cards on a phone.
-    for (const width of [1440, 390]) {
+    // 10. 1280, 1440 and 390: nothing scrolls sideways — not the page, not the list, not a table; the rows are cards on a phone.
+    // The widths of the page and of every scroll container inside it, as the owner sees them.
+    const sideways = () =>
+      page.evaluate(() => {
+        const wide = [...document.querySelectorAll('main *, #panel-main *')]
+          .filter(
+            node =>
+              !node.closest('.sr-only, .sources-cell__label, .ui-segmented-control__viewport') &&
+              getComputedStyle(node).overflowX !== 'visible' &&
+              node.scrollWidth > node.clientWidth + 1,
+          )
+          .map(node => node.tagName + '.' + node.className + ' +' + (node.scrollWidth - node.clientWidth));
+        const root = document.documentElement;
+        return {
+          page: root.scrollWidth - root.clientWidth,
+          wide,
+          tables: document.querySelectorAll('.table-scroll').length,
+        };
+      });
+    const noSideways = async where => {
+      const now = await sideways();
+      ensure(
+        now.page <= 0 && now.wide.length === 0,
+        'Scrolls sideways ' + where + ': ' + JSON.stringify(now),
+      );
+    };
+    for (const width of [1280, 1440, 390]) {
       await open('', width);
-      ensure((await overflow()) <= 0, 'Horizontal scroll at ' + width + ': ' + (await overflow()));
+      await noSideways('on the list at ' + width);
       const box = await items().first().boundingBox();
       ensure(box.x >= 0 && box.x + box.width <= width, 'Row is inside the screen at ' + width);
       await page.screenshot({ path: output + '/sources-' + width + '.png' });
       await page.screenshot({ path: output + '/sources-' + width + '-full.png', fullPage: true });
       await page.goto(root + '/?action=sources&tab=costs');
       await page.getByRole('heading', { level: 1, name: 'Расходы', exact: true }).waitFor();
-      ensure(
-        (await overflow()) <= 0,
-        'Horizontal scroll on the costs tab at ' + width + ': ' + (await overflow()),
-      );
+      // A real ledger has ids like `hsguru_meta_matrix:standard|diamond|black_empire_ban|on_coin`: the widest case.
+      await page.evaluate(() => {
+        for (const details of document.querySelectorAll('.provider-breakdowns details')) details.open = true;
+        for (const code of document.querySelectorAll('.provider-breakdowns code'))
+          code.textContent =
+            'hsguru_meta_matrix:standard|diamond|black_empire_ban|on_coin|going_first|past_week';
+      });
+      await noSideways('on the costs tab at ' + width);
       await page.screenshot({ path: output + '/sources-costs-' + width + '-full.png', fullPage: true });
+      await page.goto(root + '/?action=sources&tab=runs');
+      await page.getByRole('heading', { level: 1, name: 'Запуски', exact: true }).waitFor();
+      await noSideways('on the runs tab at ' + width);
     }
+    // The old table of the module (13 columns) is gone: its address opens the list.
+    await page.goto(root + '/?action=analytics&stats=sources');
+    await page.getByRole('search', { name: 'Фильтры источников' }).waitFor();
+    ensure(
+      page.url().includes('action=sources') && !page.url().includes('stats='),
+      'Old address: ' + page.url(),
+    );
     await open('&rows=attention', 390);
     ensure((await overflow()) <= 0, 'Horizontal scroll with the filter at 390');
     checks.noScroll = true;
