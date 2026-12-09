@@ -18,6 +18,8 @@ const page = async (search, action = 'analytics') => {
 // The registry modules `overview` and `providers` live on «Источники данных» (E25 S3, #190); the old
 // `?action=analytics&stats=…` addresses answer with a page redirect to it.
 const sourcePages = { overview: '', providers: '&tab=costs' };
+// The page's heading is the name of its tab (as in the menu and the breadcrumb), not the registry title.
+const sourceHeadings = { overview: 'Все источники', providers: 'Расходы' };
 const text = html =>
   html
     .replace(/<[^>]+>/g, ' ')
@@ -36,7 +38,8 @@ for (const [key, definition] of Object.entries(registry.modules)) {
       ? await page(sourcePages[key], 'sources')
       : await page('&stats=' + key);
     assert.equal(status, 200);
-    assert.ok(html.includes('<h1>' + definition.title + '</h1>'), 'heading ' + definition.title);
+    const title = onSources ? sourceHeadings[key] : definition.title;
+    assert.ok(html.includes('<h1') && html.includes('>' + title + '</h1>'), 'heading ' + title);
     assert.ok(!crashed(html), 'crash screen');
   });
 }
