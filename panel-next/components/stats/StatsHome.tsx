@@ -3,11 +3,16 @@ import { serverResult } from '@/lib/backend';
 import { analyticsRequest } from '@/lib/analytics-query';
 import {
   buildCard,
+  buildSources,
+  catalogLinks,
   homeCards,
+  sourcesDefinition,
   type HomeCard,
   type HomeCardDefinition,
   type HomeResult,
+  type SourcesBlock,
 } from '@/lib/stats-home';
+import { catalogHome } from '@/lib/navigation';
 import type { AnalyticsData, AnalyticsModule } from '@/lib/types';
 import { ClassIcon } from '../ClassIcon';
 import { Time } from '../ui';
@@ -18,7 +23,7 @@ const failure = 'Не удалось загрузить статистику.';
 
 /** One module on its own: a failure (even a thrown one) stays on its card; a login redirect still goes through. */
 async function load(
-  definition: HomeCardDefinition,
+  definition: Pick<HomeCardDefinition, 'module' | 'params'>,
   modules: Record<string, AnalyticsModule>,
 ): Promise<HomeResult> {
   const module = modules[definition.module];
@@ -36,22 +41,152 @@ async function load(
 }
 
 export async function StatsHome({ modules }: { modules: Record<string, AnalyticsModule> }) {
-  const results = await Promise.all(homeCards.map(definition => load(definition, modules)));
+  // The four modes and the sources are separate requests: a failure stays in its own card or block.
+  const [results, sourcesResult] = await Promise.all([
+    Promise.all(homeCards.map(definition => load(definition, modules))),
+    load(sourcesDefinition, modules),
+  ]);
   const cards = homeCards.map((definition, index) => buildCard(definition, results[index]));
+  const sources = buildSources(sourcesResult);
   return (
     <section className="stats-home">
       <header className="page-head">
         <div>
-          <h1>Статистика · Сводка</h1>
-          <p>Четыре режима игры: дата данных и три лидера. Нажмите на карточку, чтобы открыть режим.</p>
+          <h1>Обзор</h1>
+          <p>Что с данными: как идёт статистика по режимам, как работает сбор и где искать карты.</p>
         </div>
         <StatsHomeRefresh />
       </header>
-      <div className="stats-home__grid">
-        {cards.map(card => (
-          <Card key={card.key} card={card} />
-        ))}
+      <section className="stats-home__section" aria-labelledby="stats-home-modes">
+        <h2 id="stats-home-modes">Статистика по режимам</h2>
+        <p className="stats-home__lead">
+          Дата данных и три лидера. Нажмите на карточку, чтобы открыть режим.
+        </p>
+        <div className="stats-home__grid">
+          {cards.map(card => (
+            <Card key={card.key} card={card} />
+          ))}
+        </div>
+      </section>
+      <div className="stats-home__panels">
+        <Sources block={sources} />
+        <CatalogBlock />
       </div>
+    </section>
+  );
+}
+
+function Sources({ block }: { block: SourcesBlock }) {
+  const more = block.attentionTotal - block.attention.length;
+  return (
+    <section
+      className="stats-home__panel"
+      aria-labelledby="stats-home-sources"
+      data-block="sources"
+      data-status={block.status}
+    >
+      <header className="stats-home__panel-head">
+        <div>
+          <h2 id="stats-home-sources">Сбор данных</h2>
+          <p className="stats-home__lead">Откуда берём данные и всё ли обновляется.</p>
+        </div>
+        <Link href={block.href} className="stats-home__more">
+          Источники данных <span aria-hidden="true">→</span>
+        </Link>
+      </header>
+      {block.status === 'error' ? (
+        <p className="stats-home__state stats-home__state--bad" role="status">
+          Не удалось загрузить: {block.message}
+        </p>
+      ) : (
+        <>
+          <dl className="stats-home__kpis">
+            {block.kpis.map(kpi => (
+              <div key={kpi.key} className="stats-home__kpi" data-kpi={kpi.key} data-tone={kpi.tone}>
+                <dt>{kpi.label}</dt>
+                <dd>{kpi.value}</dd>
+              </div>
+            ))}
+          </dl>
+          <h3 className="stats-home__sub">Требуют внимания</h3>
+          {block.attention.length ? (
+            <>
+              <ul className="stats-home__issues">
+                {block.attention.map(item => (
+                  <li key={item.id || item.title}>
+                    <Link href={item.href} className="stats-home__issue" data-source={item.id}>
+                      <span className="stats-home__issue-name">
+                        <b title={item.title}>{item.title}</b>
+                        {item.site ? <small>{item.site}</small> : null}
+                      </span>
+                      <span className="stats-home__status" data-tone={item.tone}>
+                        {item.statusLabel}
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+              {more > 0 ? (
+                <Link href={block.href} className="stats-home__more">
+                  И ещё {more} в списке источников <span aria-hidden="true">→</span>
+                </Link>
+              ) : null}
+            </>
+          ) : (
+            <p className="stats-home__state stats-home__state--calm">
+              Источников, которые требуют внимания, нет.
+            </p>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+function CatalogBlock() {
+  const links = catalogLinks();
+  const base = process.env.NEXT_PUBLIC_PANEL_BASE_PATH || '';
+  return (
+    <section className="stats-home__panel" aria-labelledby="stats-home-catalog" data-block="catalog">
+      <header className="stats-home__panel-head">
+        <div>
+          <h2 id="stats-home-catalog">Каталог карт</h2>
+          <p className="stats-home__lead">Все карты и их данные: найти, открыть, поправить.</p>
+        </div>
+        <Link href={catalogHome} className="stats-home__more">
+          Открыть каталог <span aria-hidden="true">→</span>
+        </Link>
+      </header>
+      <form className="stats-home__search" action={base + '/'} method="get" role="search">
+        <input type="hidden" name="action" value="list" />
+        <label>
+          <span>Найти карту</span>
+          <input type="search" name="q" placeholder="Название, ID или текст" autoComplete="off" required />
+        </label>
+        <label>
+          <span>Раздел</span>
+          <select name="card_type" defaultValue="">
+            {links.map(link => (
+              <option key={link.key} value={link.key}>
+                {link.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button type="submit" className="button">
+          Найти
+        </button>
+      </form>
+      <h3 className="stats-home__sub">Разделы</h3>
+      <ul className="stats-home__links">
+        {links.map(link => (
+          <li key={link.key}>
+            <Link href={link.href} prefetch={false}>
+              {link.label}
+            </Link>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }

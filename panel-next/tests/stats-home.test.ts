@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   buildCard,
+  buildSources,
+  catalogLinks,
   dataDate,
   homeCards,
   readNumber,
@@ -239,4 +241,106 @@ test('an answer without usable rows is an empty card, still with its date', () =
     buildCard(card('standard'), { data: answer(undefined as never), message: '' }).status,
     'empty',
   );
+});
+
+const source = (id: string, status: string, extra: Record<string, unknown> = {}) => ({
+  source_id: id,
+  title: 'Источник ' + id,
+  site_name: 'Сайт ' + id,
+  status,
+  status_label: 'Статус ' + status,
+  tone: 'warning',
+  ...extra,
+});
+const kpi = (key: string, value: string | number, tone = 'neutral') => ({ key, label: key, value, tone });
+
+test('sources: the four numbers are the KPI of the module as written', () => {
+  const block = buildSources({
+    data: answer([], {
+      summary: [
+        kpi('sources', 14),
+        kpi('working', 9, 'good'),
+        kpi('attention', 3, 'warning'),
+        kpi('cost_30d', '$7.29'),
+        kpi('storage', '873,3 МБ'),
+      ],
+    }),
+    message: '',
+  });
+  assert.equal(block.status, 'ok');
+  assert.deepEqual(
+    block.kpis.map(item => [item.label, item.value, item.tone]),
+    [
+      ['Работают', '9', 'good'],
+      ['Требуют внимания', '3', 'warning'],
+      ['Расход за 30 дней', '$7.29', 'neutral'],
+      ['Объём данных', '873,3 МБ', 'neutral'],
+    ],
+  );
+  assert.equal(block.href, '/?action=sources');
+});
+
+test('sources: a KPI the module did not send is a dash, never 0', () => {
+  const block = buildSources({ data: answer([], { summary: [kpi('working', 2)] }), message: '' });
+  assert.deepEqual(
+    block.kpis.map(item => item.value),
+    ['2', '—', '—', '—'],
+  );
+});
+
+test('sources: «требуют внимания» are all rows except working and disabled, worst first, five at most', () => {
+  const rows = [
+    source('a', 'ok'),
+    source('b', 'provisional'),
+    source('c', 'disabled'),
+    source('d', 'degraded'),
+    source('e', 'stale'),
+    source('f', 'missing'),
+    source('g', 'waiting'),
+    source('h', 'stale'),
+    source('i', 'degraded'),
+  ];
+  const block = buildSources({ data: answer(rows), message: '' });
+  assert.deepEqual(
+    block.attention.map(item => item.id),
+    ['f', 'e', 'h', 'd', 'i'],
+  );
+  assert.equal(block.attentionTotal, 7);
+  assert.equal(block.attention[0].statusLabel, 'Статус missing');
+  assert.equal(block.attention[0].site, 'Сайт f');
+  assert.equal(block.attention[0].href, '/?action=sources&q=f');
+});
+
+test('sources: a row without title or id still reads, the id is escaped in the link', () => {
+  const block = buildSources({
+    data: answer([source('x y&z', 'missing', { title: '' }), { status: 'stale' }]),
+    message: '',
+  });
+  assert.equal(block.attention[0].title, 'x y&z');
+  assert.equal(block.attention[0].href, '/?action=sources&q=x%20y%26z');
+  assert.equal(block.attention[1].title, 'Источник без названия');
+  assert.equal(block.attention[1].href, '/?action=sources');
+});
+
+test('sources: a failure is an error block with the message; nothing else is invented', () => {
+  const block = buildSources({ data: null, message: 'Не удалось загрузить статистику.' });
+  assert.deepEqual(
+    [block.status, block.message, block.kpis, block.attention, block.attentionTotal],
+    ['error', 'Не удалось загрузить статистику.', [], [], 0],
+  );
+});
+
+test("catalogue block: the sections of the menu with the same addresses, the owner's first", () => {
+  const links = catalogLinks();
+  assert.deepEqual(
+    links.slice(0, 4).map(item => [item.label, item.href]),
+    [
+      ['Поля сражений', '/?action=list'],
+      ['Стандарт / Вольный', '/?card_type=constructed'],
+      ['Герои', '/?card_type=hero'],
+      ['Скины героев', '/?card_type=hero_skin'],
+    ],
+  );
+  assert.equal(links.length, 14);
+  assert.equal(new Set(links.map(item => item.key)).size, 14);
 });

@@ -1,4 +1,4 @@
-// «Сводка» (#110): four cards, dates, three clicks at most into a mode, a failing module on its own card.
+// «Обзор» (#110, #199): four mode cards, «Сбор данных», «Каталог карт»; one click into a mode, the catalogue and the sources; a failing module stays in its own card or block.
 // Runs like stats-browser.mjs: PANEL_TEST_ORIGIN=http://127.0.0.1:4180 PANEL_FIXTURE_ORIGIN=http://127.0.0.1:18768 node tests/stats-home-browser.mjs
 export default async function verify(page, root, fixture) {
   const checks = {};
@@ -11,7 +11,7 @@ export default async function verify(page, root, fixture) {
   const open = async (width = 1440) => {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(root + '/?action=analytics');
-    await page.getByRole('heading', { level: 1, name: 'Статистика · Сводка' }).waitFor();
+    await page.getByRole('heading', { level: 1, name: 'Обзор' }).waitFor();
     await page.locator('.stats-home__card').first().waitFor();
   };
   const fail = modules => page.request.get(fixture + '/test/fail?modules=' + modules.join(','));
@@ -49,7 +49,7 @@ export default async function verify(page, root, fixture) {
   const sidebar = page.getByRole('navigation', { name: 'Разделы панели' });
   await sidebar.getByRole('button', { name: 'Статистика', exact: true }).click(); // 1
   await sidebar.getByRole('link', { name: 'Обзор', exact: true }).click(); // 2
-  await page.getByRole('heading', { level: 1, name: 'Статистика · Сводка' }).waitFor();
+  await page.getByRole('heading', { level: 1, name: 'Обзор' }).waitFor();
   await card('wild').click(); // 3
   await page.waitForFunction(
     () => location.search.includes('stats=meta') && location.search.includes('format=wild'),
@@ -107,6 +107,57 @@ export default async function verify(page, root, fixture) {
       'A page-level alert for a card error',
     );
     checks.oneFailure = true;
+  } finally {
+    await fail([]);
+  }
+
+  // 4b. «Сбор данных» and «Каталог карт»: numbers, one click to sources and the catalogue, a card search.
+  await open(1440);
+  const sourcesBlock = page.getByRole('region', { name: 'Сбор данных' });
+  const sourcesText = await sourcesBlock.innerText();
+  for (const expected of [
+    /Работают\s+4/,
+    /Требуют внимания\s+8/,
+    /Расход за 30 дней\s+\$7\.29/,
+    /Объём данных\s+873,3 МБ/,
+  ])
+    ensure(expected.test(sourcesText), 'Sources KPI ' + expected + ': ' + sourcesText);
+  ensure((await sourcesBlock.locator('[data-source]').count()) === 5, 'Five sources that need attention');
+  ensure(/И ещё 3 в списке источников/.test(sourcesText), 'The rest is behind a link');
+  await sourcesBlock.getByRole('link', { name: /Источники данных/ }).click(); // 1 click
+  await page.waitForFunction(() => location.search.includes('action=sources'));
+  await open(1440);
+  await page.getByRole('region', { name: 'Сбор данных' }).locator('[data-source]').first().click();
+  await page.waitForFunction(
+    () => location.search.includes('action=sources') && location.search.includes('q='),
+  );
+  await open(1440);
+  const catalogBlock = page.getByRole('region', { name: 'Каталог карт' });
+  await catalogBlock.getByRole('link', { name: 'Скины героев', exact: true }).click(); // 1 click
+  await page.waitForFunction(() => location.search.includes('card_type=hero_skin'));
+  await open(1440);
+  await catalogBlock.getByRole('searchbox', { name: 'Найти карту' }).fill('Мурлок');
+  await catalogBlock.getByRole('button', { name: 'Найти' }).click();
+  await page.waitForFunction(
+    () => location.search.includes('action=list') && location.search.includes('q=%D0%9C'),
+  );
+  ensure(
+    (await page.getByRole('searchbox', { name: 'Поиск карт' }).inputValue()) === 'Мурлок',
+    'The catalogue search shows the typed name',
+  );
+  checks.sourcesAndCatalogue = true;
+
+  // 4c. `sources` answers 502: only «Сбор данных» says so, modes and catalogue stay.
+  await fail(['sources']);
+  try {
+    await open(1440);
+    const broken = page.getByRole('region', { name: 'Сбор данных' });
+    await broken.getByRole('status').waitFor();
+    ensure(/Не удалось загрузить/.test(await broken.innerText()), 'Error text in the sources block');
+    ensure((await page.locator('.stats-home__card[data-status="ok"]').count()) === 4, 'Modes lost data');
+    ensure(await page.getByRole('region', { name: 'Каталог карт' }).isVisible(), 'Catalogue block');
+    ensure((await page.locator('#panel-main [role="alert"]').count()) === 0, 'A page-level alert');
+    checks.sourcesFailure = true;
   } finally {
     await fail([]);
   }

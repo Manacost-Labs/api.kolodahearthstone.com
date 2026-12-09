@@ -1,4 +1,29 @@
-/* «Сводка» (S7): four mode cards, each a single link into the mode. Scoped to .stats-home; tokens only. */
+/* «Обзор»: four mode cards (each a single link into the mode), the blocks «Сбор данных» and «Каталог карт».
+   Scoped to .stats-home; tokens only. */
+.stats-home__section,
+.stats-home__panels {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.stats-home__section {
+  gap: var(--space-1);
+  margin-bottom: var(--space-6);
+}
+.stats-home__section > .stats-home__lead {
+  margin-bottom: var(--space-2);
+}
+.stats-home__section > h2,
+.stats-home__panel h2 {
+  margin: 0;
+  font-size: var(--text-xl);
+}
+.stats-home__lead {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
 .stats-home__grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -120,14 +145,216 @@
 .stats-home__open {
   color: var(--text);
 }
+/* Blocks: «Сбор данных» is the wider one (four numbers and a list), «Каталог карт» the narrower. */
+.stats-home__panels {
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+.stats-home__panel {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+.stats-home__panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+}
+.stats-home__more {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--link);
+  font-size: var(--text-sm);
+  text-decoration: none;
+}
+.stats-home__more:hover {
+  text-decoration: underline;
+}
+.stats-home__sub {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-md);
+}
+.stats-home__kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin: 0;
+}
+.stats-home__kpi {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+.stats-home__kpi dt {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.stats-home__kpi dd {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.stats-home__kpi[data-tone='good'] dd {
+  color: var(--good);
+}
+.stats-home__kpi[data-tone='warning'] dd {
+  color: var(--warn);
+}
+.stats-home__issues,
+.stats-home__links {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.stats-home__issue {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  min-height: 48px;
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--line);
+  color: inherit;
+  text-decoration: none;
+}
+.stats-home__issue:hover .stats-home__issue-name b {
+  text-decoration: underline;
+}
+.stats-home__issue-name {
+  display: grid;
+  min-width: 0;
+}
+.stats-home__issue-name b {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: var(--text-md);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.stats-home__issue-name small {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.stats-home__status {
+  max-width: 220px;
+  padding: var(--space-0-5) var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--soft);
+  color: var(--text);
+  font-size: var(--text-xs);
+  line-height: 1.3;
+  text-align: center;
+}
+.stats-home__status[data-tone='warning'] {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.stats-home__status[data-tone='bad'] {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+.stats-home__status[data-tone='info'] {
+  background: var(--info-soft);
+  color: var(--info);
+}
+.stats-home__state--calm {
+  min-height: 0;
+  color: var(--good);
+}
+.stats-home__search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--space-2);
+}
+.stats-home__search label {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.stats-home__search input[type='search'],
+.stats-home__search select {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  /* 16px keeps iOS from zooming the page when the field takes focus. */
+  font-size: var(--text-base);
+}
+.stats-home__search .button {
+  min-height: 40px;
+}
+.stats-home__search label:nth-of-type(2) {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+.stats-home__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.stats-home__links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-full);
+  color: var(--text);
+  font-size: var(--text-sm);
+  text-decoration: none;
+}
+.stats-home__links a:hover {
+  border-color: var(--line-strong);
+  background: var(--soft);
+}
+@media (max-width: 1100px) {
+  .stats-home__panels {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 @media (max-width: 900px) {
   .stats-home__grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 640px) {
-  .stats-home__card {
+  .stats-home__card,
+  .stats-home__panel {
     padding: var(--space-3);
+  }
+  .stats-home__kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .stats-home__issue {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+  }
+  .stats-home__search {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .stats-home__search label:nth-of-type(2) {
+    grid-column: auto;
+    grid-row: auto;
+  }
+  .stats-home__search .button {
+    width: 100%;
   }
   .stats-home__row {
     grid-template-columns: 18px minmax(0, 1fr) 52px 52px;

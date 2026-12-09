@@ -1,8 +1,11 @@
-// The model of the «Сводка» page: four mode cards, each with the data date and the top three. Pure
-// functions (no React, no server-only imports), so tests run as-is. The page asks the existing modules;
-// nothing here needs a new API field.
+// The model of the «Обзор» page (the home page): four mode cards with the data date and the top three, the
+// block «Сбор данных» (KPI and the sources that need attention, from the module `sources`) and the block
+// «Каталог карт» (links into the sections and a card search). Pure functions (no React, no server-only
+// imports), so tests run as-is. The page asks the existing modules; nothing here needs a new API field.
 import { archetypeIdentity, normalizeClass, type ClassSlug } from './archetypes.ts';
 import { classLabel, formatPercent, formatTwoDecimals, parseDate } from './format.ts';
+import { catalogHref } from './catalog-state.ts';
+import { categories, sourcesHref } from './navigation.ts';
 import type { AnalyticsData, Row } from './types.ts';
 
 export type HomeCardKey = 'standard' | 'wild' | 'bg' | 'arena';
@@ -231,4 +234,103 @@ export function buildCard(
     message: '',
     rows,
   };
+}
+
+// ---- «Сбор данных» ----
+
+/** The module of the block: the same one the page «Источники данных» reads, so the numbers are the same. */
+export const sourcesDefinition = { module: 'sources', params: {} as Record<string, string> };
+/** «Источники данных» — one click from the block. */
+export const sourcesPageHref = sourcesHref;
+
+/** The KPI of the module `sources` the block shows, with the names the owner reads (the module's own labels are longer). */
+const sourceKpis = [
+  { key: 'working', label: 'Работают' },
+  { key: 'attention', label: 'Требуют внимания' },
+  { key: 'cost_30d', label: 'Расход за 30 дней' },
+  { key: 'storage', label: 'Объём данных' },
+] as const;
+
+/** Rows in the list of sources that need attention; the rest is behind the link «Все источники». */
+export const ATTENTION_LIMIT = 5;
+/** What the module counts as «в порядке» (`working`, `disabled`): everything else needs attention (source_inventory.php). */
+const calm = ['ok', 'disabled'];
+/** Worst first: no data at all, then stale, then a failed last run, then waiting / provisional data. */
+const severity = ['missing', 'stale', 'degraded', 'waiting', 'provisional'];
+
+export type SourcesKpi = { key: string; label: string; value: string; tone: string };
+export type AttentionSource = {
+  id: string;
+  title: string;
+  site: string;
+  statusLabel: string;
+  tone: string;
+  /** The page «Источники данных» narrowed to this source. */
+  href: string;
+};
+export type SourcesBlock = {
+  status: 'ok' | 'error';
+  message: string;
+  href: string;
+  kpis: SourcesKpi[];
+  attention: AttentionSource[];
+  /** All sources that need attention, also those past the limit. */
+  attentionTotal: number;
+};
+
+const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+
+/** The block from the answer of the module `sources` (or its failure). Never throws. */
+export function buildSources(result: HomeResult): SourcesBlock {
+  const base = { href: sourcesPageHref, kpis: [], attention: [], attentionTotal: 0 };
+  if (!result.data) return { ...base, status: 'error', message: result.message };
+  const summary = result.data.summary ?? [];
+  const kpis = sourceKpis.map(({ key, label }) => {
+    const item = summary.find(candidate => candidate.key === key);
+    const value = item?.value;
+    return {
+      key,
+      label,
+      value: value === undefined || value === null || value === '' ? dash : String(value),
+      tone: item?.tone || 'neutral',
+    };
+  });
+  const flagged = (result.data.rows ?? [])
+    .map((row, index) => ({ row, index, status: text(row.status) }))
+    .filter(item => item.status && !calm.includes(item.status))
+    .sort((a, b) => rank(a.status) - rank(b.status) || a.index - b.index);
+  const attention = flagged.slice(0, ATTENTION_LIMIT).map(({ row, status }) => {
+    const id = text(row.source_id);
+    return {
+      id,
+      title: text(row.title) || id || 'Источник без названия',
+      site: text(row.site_name),
+      statusLabel: text(row.status_label) || status,
+      tone: text(row.tone) || 'warning',
+      href: sourcesPageHref + (id ? '&q=' + encodeURIComponent(id) : ''),
+    };
+  });
+  return { ...base, status: 'ok', message: '', kpis, attention, attentionTotal: flagged.length };
+}
+const rank = (status: string) => {
+  const index = severity.indexOf(status);
+  return index < 0 ? severity.length : index;
+};
+
+// ---- «Каталог карт» ----
+
+export type CatalogLink = { key: string; label: string; href: string };
+/** The sections the owner looks for first; the rest of the categories follow in the menu order. */
+const firstSections = ['', 'constructed', 'hero', 'hero_skin', 'minion', 'spell'];
+
+/** One link per catalogue category, the same names and addresses as the menu group «Каталог карт». */
+export function catalogLinks(): CatalogLink[] {
+  const all: [string, string][] = [['', 'Поля сражений'], ...Object.entries(categories)];
+  const label = new Map(all);
+  const keys = [...firstSections, ...all.map(([key]) => key).filter(key => !firstSections.includes(key))];
+  return keys.map(key => ({
+    key,
+    label: label.get(key) ?? key,
+    href: catalogHref('', { card_type: key }),
+  }));
 }
