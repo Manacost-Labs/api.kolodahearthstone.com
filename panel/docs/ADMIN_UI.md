@@ -256,6 +256,45 @@ These three PHP adapters are reachable only through the private
   minutes or more is always «просрочен на …»). The page behaviour above is
   covered by `panel-next/tests/ux-browser.mjs` on fixtures.
 
+## Module `sources` (inventory of data sources)
+
+`analytics.php?module=sources` (`lib/source_inventory.php`, read-only) returns
+one row per source from four Data API answers: `/v1/sources` (ttl 60, the row
+skeleton), `/ops/provider-usage?days=30` (ttl 300, `by_source` requests,
+failures, traffic and cost), `/ops/storage-usage` (ttl 600, stored bytes) and
+`/ops/summary?since_hours=72` (ttl 300, `vulnerabilities[].last_duration_ms`).
+A failure of any request except `/v1/sources` leaves its fields `null` and adds
+a Russian text to `warnings` (HTTP 200); a `/v1/sources` failure is a 502.
+Fields added by the API labels slice (`site_name`, `site_url`, `group_ru`,
+`title_ru`, `description_ru`, `schedule_label`) fall back to the site and
+category names in Russian on an older API. Parameters: `q` (text over title,
+site, group, description, schedule and id), `status` (`all` or a status key),
+`site` (site id or name).
+
+Row: `source_id` (links and filters only, never shown), `title`, `site`,
+`site_name`, `site_url`, `url`, `group`, `description`, `schedule`,
+`last_success_at`, `next_run_at`, `stale_after_hours`, `status`,
+`status_label`, `tone`, `requests_30d`, `failed_30d`, `traffic_bytes_30d`,
+`cost_usd_30d`, `storage_bytes`, `last_duration_ms` (`null` = no data; a source
+without provider calls has `0`). `summary` is computed from the returned rows:
+Источников, Работают, Требуют внимания, Отключены (Работают + Требуют внимания
++ Отключены = Источников), Запросов, Трафик, Расход ($) и Объём данных; the
+money and size KPI carry the raw number in `raw`. One function decides the
+status; conditions run in this order:
+
+| Condition | `status` | Label | `tone` |
+| --- | --- | --- | --- |
+| `enabled = false` | `disabled` | Отключён | neutral |
+| `freshness_state = upstream_pending` | `waiting` | Ждём публикацию у источника | info |
+| `freshness_state = missing` | `missing` | Нет данных | bad |
+| `freshness_state = stale` | `stale` | Устарело | warning |
+| fresh data, `diagnostics.reason` is not `none` | `degraded` | Данные свежие, последний сбор с ошибкой | warning |
+| `freshness_state = provisional` | `provisional` | Предварительные данные | info |
+| otherwise | `ok` | Работает | good |
+
+Tests: `php panel/tests/source_inventory_test.php` (saved answers, no network).
+Fixtures for the UI: `panel-next/tests/fixtures/analytics-data.mjs` (`sources`).
+
 ## Adding a statistics module
 
 1. Add an allowlisted path and typed query parameters to

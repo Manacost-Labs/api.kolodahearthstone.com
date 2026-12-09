@@ -33,8 +33,9 @@ test('five statistics groups in menu order, each module in exactly one place', (
   for (const { key } of sourceModules) assert.equal(keys.includes(key), false, key);
 });
 
-test('every one of the 13 registry modules has a place and none falls into «Прочее»', () => {
-  assert.equal(Object.keys(registry).length, 13);
+// `sources` (S4 #191) lives on «Источники данных» (S3 #190): no registry module falls into «Прочее».
+test('every one of the 14 registry modules has a place and none falls into «Прочее»', () => {
+  assert.equal(Object.keys(registry).length, 14);
   assert.equal(otherGroup(registry), null);
   for (const key of Object.keys(registry)) {
     const place = placeOf(key, registry);

@@ -21,6 +21,17 @@ function analytics_module_registry(): array
             'ttl' => 30,
             'params' => [],
         ],
+        'sources' => [
+            'title' => 'Источники данных',
+            'description' => 'Все источники: откуда берём данные, как часто, один понятный статус, расход за 30 дней и объём хранения.',
+            'composite' => true,
+            'ttl' => 0,
+            'params' => [
+                'q' => ['type' => 'string', 'max' => 120],
+                'status' => ['type' => 'enum', 'values' => ['all', 'ok', 'degraded', 'provisional', 'waiting', 'stale', 'missing', 'disabled'], 'default' => 'all'],
+                'site' => ['type' => 'string', 'max' => 80],
+            ],
+        ],
         'providers' => [
             'title' => 'Провайдеры',
             'description' => 'Каждый вызов Decodo, Scrape.do, Firecrawl и Scrapfly: успешность, время ответа, трафик и расход по дням (UTC).',
@@ -2766,6 +2777,10 @@ function analytics_module_payload(string $module, array $definition, array $quer
         }
         if ($module === 'providers') {
             return analytics_provider_usage($definition, $query);
+        }
+        if ($module === 'sources') {
+            require_once __DIR__ . '/source_inventory.php';
+            return analytics_source_inventory($definition, $query);
         }
         return analytics_card_statistics($definition, $query);
     }
