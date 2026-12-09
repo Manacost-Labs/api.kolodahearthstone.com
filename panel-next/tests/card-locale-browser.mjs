@@ -119,7 +119,6 @@ export default async function verify(page, root, output, fixtures, live) {
     const param = name => page.evaluate(n => new URL(location.href).searchParams.get(n), name);
     const choose = async (label, scope = page) =>
       scope.getByRole('radio', { name: label, exact: true }).click();
-    const catalogRequests = () => requests.length;
     const duplicates = () => {
       const seen = new Set();
       for (const { url } of requests) {
@@ -132,6 +131,15 @@ export default async function verify(page, root, output, fixtures, live) {
       page
         .locator('.card-tile', { has: page.locator('code', { hasText: new RegExp('^' + id + '$') }) })
         .locator('.card-art img');
+    let waitCount = 0;
+    const waitNamed = async (...args) => {
+      waitCount += 1;
+      try {
+        return await page.waitForFunction(...args);
+      } catch (error) {
+        throw Error(`wait #${waitCount}: ${args[0]} ${error.message}`);
+      }
+    };
     const srcOf = locator => locator.getAttribute('src');
     const gridName = id =>
       page
@@ -212,10 +220,11 @@ export default async function verify(page, root, output, fixtures, live) {
       ['Испанский', 'esES'],
     ]) {
       await choose(label, group);
-      await page.waitForFunction(
+      await waitNamed(
         expected => document.querySelector('.card-art img')?.getAttribute('src')?.includes(expected),
         '/card-renders/' + locale + '/',
       );
+      await page.waitForTimeout(600); // all the cards of the page are answered before the next language
       ensure(
         (await srcOf(gridArt('BG_FIXTURE_1'))).includes(`/card-renders/${locale}/512x/BG_FIXTURE_1`),
         label,
@@ -234,7 +243,12 @@ export default async function verify(page, root, output, fixtures, live) {
     }
     // A fallback keeps its mark next to the picture (the English render).
     await choose('Польский', group);
-    await page.waitForFunction(() => document.querySelector('.locale-note'));
+    await waitNamed(() =>
+      [...document.querySelectorAll('.card-tile')]
+        .find(tile => tile.querySelector('code')?.textContent === 'BG_FIXTURE_2')
+        ?.querySelector('.locale-note')
+        ?.textContent?.includes('польский'),
+    );
     ensure(
       (await srcOf(gridArt('BG_FIXTURE_2'))).includes('/card-renders/enUS/512x/BG_FIXTURE_2'),
       'fallback picture is the English render',
@@ -249,13 +263,13 @@ export default async function verify(page, root, output, fixtures, live) {
       .getByRole('radio', { name: 'Таблица' })
       .click();
     await settled();
-    await page.waitForFunction(() =>
+    await waitNamed(() =>
       [...document.querySelectorAll('.row-thumb img')].some(el =>
         el.getAttribute('src')?.includes('/card-renders/plPL/'),
       ),
     );
     const tableRow = page.locator('tr', {
-      has: page.locator('.row-name strong', { hasText: 'PL BG_FIXTURE_1' }),
+      has: page.locator('.row-name strong', { hasText: /^PL BG_FIXTURE_1(?!\d)/ }),
     });
     ensure(
       (await srcOf(tableRow.locator('.row-thumb img'))).includes('/card-renders/plPL/512x/BG_FIXTURE_1'),
@@ -268,11 +282,10 @@ export default async function verify(page, root, output, fixtures, live) {
       .getByRole('radio', { name: 'Плитки' })
       .click();
     await settled();
-    await page.waitForFunction(() =>
-      document.querySelector('.deck-tile__name')?.textContent?.includes('PL '),
+    await waitNamed(() =>
+      [...document.querySelectorAll('.deck-tile__name')].some(el => el.textContent?.includes('M.A.T.K.A.')),
     );
-    const tileArt = await page.locator('.deck-tile__art').first().getAttribute('src');
-    ensure(!tileArt.includes('card-renders'), 'tiles use the horizontal art: ' + tileArt);
+    equal(await page.locator('.deck-tile img[src*="card-renders"]').count(), 0, 'a tile shows a card render');
     await page
       .getByRole('radiogroup', { name: 'Вид каталога' })
       .getByRole('radio', { name: 'Карточки' })
@@ -672,7 +685,7 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
       await readFile(new URL(`./fixtures/card-locale/be036-${locale}.json`, import.meta.url), 'utf8'),
     );
   const cli = process.env.PLAYWRIGHT_CLI || 'playwright-cli';
-  const session = 'card-locale';
+  const session = process.env.PLAYWRIGHT_SESSION || 'card-locale';
   const command = (...args) => {
     const result = spawnSync(cli, ['-s=' + session, ...args], { encoding: 'utf8' });
     if (result.status !== 0) throw Error(result.stdout + '\n' + result.stderr);

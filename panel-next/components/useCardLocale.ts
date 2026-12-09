@@ -99,7 +99,6 @@ export function useRowLocales(rows: Row[], lang: CardLang, needsRussian?: (row: 
   const [failedKeys, setFailedKeys] = useState<ReadonlySet<string>>(new Set());
   const needsRef = useRef(needsRussian);
   needsRef.current = needsRussian;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the predicate comes from the ref; the rows and the language decide when the set is recomputed
   const lookups = useMemo(
     () => (lang === 'ru' ? rows.filter(row => needsRef.current?.(row) ?? false) : rows).map(rowLookup),
     [rows, lang],
