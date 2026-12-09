@@ -553,8 +553,17 @@ const modules = {
       'Чернокнижник',
       'Воин',
     ];
+    // Mirror of ANALYTICS_DECK_SOURCE_NO_FIELDS in panel/lib/analytics.php: the library filter decides the columns.
+    const noFields = {
+      hearthstone_decks: ['win_rate'],
+      metastats_decks: ['format_label', 'url'],
+      vicious_syndicate_radars: ['win_rate'],
+    };
+    const wanted = search.get('source_id');
     const all = make(812, 14, (i, r) => {
-      const [source, label] = sources[i % sources.length];
+      // MetaStats appears only from the 51st deck: the first two pages hold no win rate at all, and the
+      // last page of the whole list has no link, so a column set decided by one page would jump (#200).
+      const [source, label] = i < 50 ? sources[(i % 2) * 2] : sources[i % sources.length];
       const metastats = source === 'metastats_decks';
       return {
         id: 7000 + i,
@@ -567,23 +576,24 @@ const modules = {
         win_rate: metastats ? round(49 + r() * 4) : null,
         source_label: label,
         added_at: `2026-1${i % 2}-0${1 + (i % 9)}T16:03:19+00:00`,
-        url: `https://example.com/deck/${i + 1}`,
+        url: metastats || i >= 75 ? '' : `https://example.com/deck/${i + 1}`,
         deck_code: i === 0 ? deckCode : `AAECAQcC${String(i).padStart(4, '0')}FIXTURE+/=`,
       };
     });
-    const wanted = search.get('source_id');
     const rows = wanted ? all.filter(row => row.source_id === wanted) : all;
     return {
       columns: [
-        column('archetype', 'Колода'),
-        column('class_label', 'Класс'),
-        column('format_label', 'Формат'),
-        column('score', 'Результат'),
-        column('win_rate', 'Винрейт', 'percent'),
-        column('source_label', 'Источник'),
-        column('added_at', 'Добавлена', 'date'),
-        column('url', 'Ссылка', 'link'),
-        column('deck_code', 'Код', 'deck_code'),
+        ...[
+          column('archetype', 'Колода'),
+          column('class_label', 'Класс'),
+          column('format_label', 'Формат'),
+          column('score', 'Результат'),
+          column('win_rate', 'Винрейт', 'percent'),
+          column('source_label', 'Источник'),
+          column('added_at', 'Добавлена', 'date'),
+          column('url', 'Ссылка', 'link'),
+          column('deck_code', 'Код', 'deck_code'),
+        ].filter(item => !(noFields[wanted] ?? []).includes(item.key)),
       ],
       rows,
       total: rows.length,

@@ -1732,6 +1732,25 @@ function analytics_source_site_name(string $sourceId, array $names): string
     return $best !== '' ? ANALYTICS_SITE_NAMES[$best] : 'Другой сайт';
 }
 
+/**
+ * Fields a deck library never fills (checked on the live data, 2026-12-09): the column would be all
+ * dashes. Decided by the library filter, never by the rows of one page, so the set of columns does not
+ * change while the user pages. Without a filter every column has a value in some library.
+ */
+const ANALYTICS_DECK_SOURCE_NO_FIELDS = [
+    'hearthstone_decks' => ['win_rate'],
+    'metastats_decks' => ['format_label', 'url'],
+    'vicious_syndicate_radars' => ['win_rate'],
+];
+
+/** @return list<array> the deck columns that the chosen library can fill */
+function analytics_deck_columns(array $columns, string $sourceId): array
+{
+    $skip = ANALYTICS_DECK_SOURCE_NO_FIELDS[$sourceId] ?? [];
+
+    return array_values(array_filter($columns, static fn(array $column): bool => !in_array($column['key'], $skip, true)));
+}
+
 /** Deck rows as the table shows them: Russian class, format and site name; the raw fields stay for the class icon. */
 function analytics_deck_rows(array $rows): array
 {
@@ -2889,6 +2908,9 @@ function analytics_module_payload(string $module, array $definition, array $quer
 
     $fetch = analytics_fetch_json((string)$definition['path'], $query, (int)$definition['ttl']);
     $response = analytics_normalize($module, $definition, $fetch);
+    if ($module === 'decks') {
+        $response['columns'] = analytics_deck_columns($response['columns'], (string)($query['source_id'] ?? ''));
+    }
     return $module === 'overview'
         ? analytics_attach_parsing_reliability($response)
         : $response;

@@ -253,6 +253,12 @@ $deckSources = $registry['decks']['params']['source_id'];
 model_same('enum', $deckSources['type'], 'the deck source filter is a list');
 model_same(['', 'hearthstone_decks', 'metastats_decks', 'vicious_syndicate_radars'], $deckSources['values'], 'deck source values');
 
+// The deck columns follow the library filter, not the rows of a page (the table must not jump while paging).
+$allDeckKeys = array_column($decks['columns'], 'key');
+model_same($allDeckKeys, array_column(analytics_deck_columns($decks['columns'], ''), 'key'), 'no filter: all deck columns');
+model_assert(!in_array('win_rate', array_column(analytics_deck_columns($decks['columns'], 'hearthstone_decks'), 'key'), true), 'hearthstone_decks has no win rate');
+model_same(['archetype', 'class_label', 'score', 'win_rate', 'source_label', 'added_at', 'deck_code'], array_column(analytics_deck_columns($decks['columns'], 'metastats_decks'), 'key'), 'metastats_decks columns');
+
 // 6b. Section names carry no English except site brands.
 foreach ($registry as $key => $definition) {
     foreach (['title', 'description'] as $field) {

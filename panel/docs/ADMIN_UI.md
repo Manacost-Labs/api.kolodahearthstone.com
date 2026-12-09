@@ -268,14 +268,17 @@ These three PHP adapters are reachable only through the private
   `components/stats/ModuleView.tsx` is the empty slot for a module's own view.
 - «Колоды» (`decks`, `analytics_deck_rows`): the deck libraries
   (`hearthstone_decks`, `metastats_decks`, `vicious_syndicate_radars`) carry no
-  games, and only some rows have a win rate, so the columns are Колода, Класс
+  games, and only some have a win rate, a format or a link, so the columns are Колода, Класс
   (Russian), Формат (Стандарт / Вольный), Результат (`score`), Винрейт, Источник
   (the site: `site_name` from `/v1/sources`, cached 60 s; without it the
   dictionary of 8 sites by the id prefix), Добавлена, Ссылка and Код. The code
   is a `deck_code` column: a «Скопировать» button (`CopyButton` with `text`)
-  that announces «Скопировано» and never prints the base64. `DataTable` does
-  not draw a column that is empty in every loaded row (`nonEmptyColumns` in
-  `lib/stats-view.ts`); «Открыть» never breaks into letters. The filter
+  that announces «Скопировано» and never prints the base64. The set of columns
+  is decided by the server from the library filter (`analytics_deck_columns`,
+  `ANALYTICS_DECK_SOURCE_NO_FIELDS`), never by the rows of the loaded page, so
+  it does not jump while paging; `DataTable` hides nothing (a dash in the
+  spend/volume columns of «Источники» is an answer). «Открыть» never breaks into
+  letters and a date breaks only between the day and the time. The filter
   «Источник» is an `enum` of the three libraries with site names
   (`optionLabels.source_id`). Module titles and descriptions in
   `analytics_module_registry()` are Russian (only site brands stay Latin;

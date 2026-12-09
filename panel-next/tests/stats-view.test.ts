@@ -4,7 +4,6 @@ import {
   isChanged,
   isList,
   isServerPaged,
-  nonEmptyColumns,
   optionHints,
   optionValues,
   pageCaption,
@@ -237,19 +236,6 @@ test('a small bounded int without a default is a list; paging and defaulted ints
   assert.equal(isList('min_games', { type: 'int', default: 50, min: 50, max: 1000000 }, data({})), false);
   assert.equal(isList('level', { type: 'int', min: 1, max: 500 }, data({})), false);
   assert.equal(isList('level', { type: 'int' }, data({})), false);
-});
-
-test('a column empty in every loaded row is dropped, the first one and a column with one value stay', () => {
-  const columns = [{ key: 'name' }, { key: 'win_rate' }, { key: 'games' }, { key: 'score' }, { key: 'zero' }];
-  const rows = [
-    { name: '', win_rate: null, games: '', score: '14-4', zero: 0 },
-    { name: 'Воин', win_rate: undefined, games: '  ', score: null, zero: null },
-  ];
-  assert.deepEqual(
-    nonEmptyColumns(rows, columns).map(column => column.key),
-    ['name', 'score', 'zero'],
-  );
-  assert.equal(nonEmptyColumns([], columns).length, columns.length, 'an empty table keeps its header');
 });
 
 test('the deck source filter reads site names, and «Все» for no source', () => {

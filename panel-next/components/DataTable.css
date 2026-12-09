@@ -91,3 +91,7 @@ table.data-table td a.value-link:has(> span) {
 table.data-table td time[title] {
   white-space: normal;
 }
+table.data-table td time .time-part {
+  display: inline-block;
+  white-space: nowrap;
+}

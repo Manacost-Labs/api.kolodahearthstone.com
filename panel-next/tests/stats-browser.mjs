@@ -475,7 +475,8 @@ export default async function verify(page, root) {
   // 6e. «Колоды»: no column of dashes, Russian classes and sources, «Открыть» in one line, a button for the code (#200).
   const deckCode = 'AAECAQcC69YHstgHDuPmBqr8Bqv8BqWFB+iHB9KXB7etB+yyB7XAB5XCB5vCB5zCB6ngB/vgBwAA';
   for (const width of [1440, 390]) {
-    await open('decks', width);
+    // A library that fills every column: the server sends only columns it can fill, none is all dashes.
+    await open('decks&source_id=hearthstone_decks', width);
     const headers = await page.locator('.analytics-main thead th').allInnerTexts();
     const dashed = await page.locator('.analytics-main tbody').evaluate(body => {
       const rows = [...body.querySelectorAll('tr')];
@@ -486,7 +487,8 @@ export default async function verify(page, root) {
     });
     ensure(dashed.length === headers.length, 'Deck headers and cells differ');
     ensure(!dashed.some(Boolean), `Deck columns of dashes: ${headers.filter((_, i) => dashed[i])}`);
-    ensure(!headers.includes('Игры'), 'An empty games column: ' + headers);
+    ensure(!headers.includes('Игры') && !headers.includes('Винрейт'), 'An empty column: ' + headers);
+    await open('decks', width);
     const classes = await columnCells('Класс');
     const sites = new Set(await columnCells('Источник'));
     ensure(
@@ -494,10 +496,7 @@ export default async function verify(page, root) {
       'Deck classes: ' + classes,
     );
     ensure(!classes.some(text => /[A-Za-z]/.test(text)), 'English class in decks: ' + classes);
-    ensure(
-      [...sites].join() === 'Hearthstone-Decks,MetaStats,Vicious Syndicate',
-      'Deck sources: ' + [...sites],
-    );
+    ensure([...sites].join() === 'Hearthstone-Decks,Vicious Syndicate', 'Deck sources: ' + [...sites]);
     const deckText = await page.locator('.analytics-main tbody').innerText();
     ensure(
       !/hearthstone_decks|metastats_decks|vicious_syndicate_radars/.test(deckText),
@@ -515,6 +514,20 @@ export default async function verify(page, root) {
         }).length,
     );
     ensure(wrapped === 0, `${wrapped} «Открыть» links wrap at ${width}`);
+    // A date breaks only between the day and the time: two lines, never «день / время / UTC».
+    const lines = await page.locator('.analytics-main td time').evaluateAll(times =>
+      Math.max(
+        ...times.map(time => {
+          const tops = new Set(
+            [...time.querySelectorAll('.time-part')].map(part =>
+              Math.round(part.getBoundingClientRect().top),
+            ),
+          );
+          return time.querySelectorAll('.time-part').length === 2 ? tops.size : 99;
+        }),
+      ),
+    );
+    ensure(lines <= 2, `A date takes ${lines} lines at ${width}`);
   }
   // The copy button puts the exact code on the clipboard and announces it.
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: root });
@@ -533,6 +546,38 @@ export default async function verify(page, root) {
     'The button does not say «Скопировано»',
   );
   checks.deckTable = true;
+
+  // 6g. The set of columns is decided by the module and the filters, never by the loaded page: pages 1-4
+  // give the same headers although the first pages hold no win rate and the last one no link (the fixture).
+  const headersOf = () => page.locator('.analytics-main thead th').allInnerTexts();
+  for (const query of ['decks', 'decks&source_id=metastats_decks']) {
+    await open(query);
+    const first = (await headersOf()).join('|');
+    for (const number of [2, 3, 4]) {
+      await open(query + '&page=' + number);
+      ensure(
+        (await headersOf()).join('|') === first,
+        `${query}: columns of page ${number}: ${await headersOf()} / ${first}`,
+      );
+    }
+  }
+  await open('decks&page=4');
+  ensure(
+    (await columnCells('Ссылка')).every(text => text === '—'),
+    'The fixture page 4 should hold no links',
+  );
+  ensure(!(await headersOf()).includes('Игры'), 'Games column on decks');
+  checks.deckColumnsStable = true;
+
+  // 6h. «Источники данных»: spend and volume columns stay when there is no data; a dash is the answer.
+  await open('sources');
+  const sourceHeaders = await headersOf();
+  for (const name of ['Запросов', 'Расход'])
+    ensure(
+      sourceHeaders.some(text => text.includes(name)),
+      `sources: no «${name}» column: ${sourceHeaders}`,
+    );
+  checks.sourcesColumnsStay = true;
 
   // 6f. «Статистика карты»: the source is a site name, never an id.
   await open('card&card_name=Тестовая карта');
