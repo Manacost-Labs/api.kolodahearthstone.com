@@ -50,6 +50,14 @@ export default async function verify(page, root, output, fixtures, live) {
         body: '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#888"/></svg>',
       }),
     );
+    // Localised renders (E25 S6): any card-renders address answers with a tiny image.
+    await page.context().route('**/uploads/card-renders/**', route =>
+      route.fulfill({
+        contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#777"/></svg>',
+      }),
+    );
+    const renderOf = (locale, id) => `/uploads/card-renders/${locale}/512x/${id}.webp`;
     await page.context().route('**/api/v1/card-catalog/**', async route => {
       const request = route.request();
       const href = request.url();
@@ -73,7 +81,9 @@ export default async function verify(page, root, output, fixtures, live) {
           });
           return route.fulfill({ response: real });
         }
-        return json(fixtures[`be036-${locale}`]);
+        const body = JSON.parse(JSON.stringify(fixtures[`be036-${locale}`]));
+        body.data.localized.render_url = renderOf(locale, 'BE_036');
+        return json(body);
       }
       const number = Number(byDbf ? key - 69000 + 1 : key.replace('BG_FIXTURE_', ''));
       const id = byDbf ? 'BG_FIXTURE_' + number : key;
@@ -87,9 +97,12 @@ export default async function verify(page, root, output, fixtures, live) {
             requested_locale: locale,
             fallback: true,
             name: 'English fallback 2',
+            render_url: renderOf('enUS', id),
           }),
         );
       if (number === 6) return json(synthetic(locale, id, dbf, { render_url: '/uploads/test-render.webp' }));
+      // Card 1 has a render of its own in every language; the other cards have none.
+      if (number === 1) return json(synthetic(locale, id, dbf, { render_url: renderOf(locale, id) }));
       return json(synthetic(locale, id, dbf));
     });
 
@@ -106,7 +119,6 @@ export default async function verify(page, root, output, fixtures, live) {
     const param = name => page.evaluate(n => new URL(location.href).searchParams.get(n), name);
     const choose = async (label, scope = page) =>
       scope.getByRole('radio', { name: label, exact: true }).click();
-    const catalogRequests = () => requests.length;
     const duplicates = () => {
       const seen = new Set();
       for (const { url } of requests) {
@@ -115,6 +127,20 @@ export default async function verify(page, root, output, fixtures, live) {
       }
       return '';
     };
+    const gridArt = id =>
+      page
+        .locator('.card-tile', { has: page.locator('code', { hasText: new RegExp('^' + id + '$') }) })
+        .locator('.card-art img');
+    let waitCount = 0;
+    const waitNamed = async (...args) => {
+      waitCount += 1;
+      try {
+        return await page.waitForFunction(...args);
+      } catch (error) {
+        throw Error(`wait #${waitCount}: ${args[0]} ${error.message}`);
+      }
+    };
+    const srcOf = locator => locator.getAttribute('src');
     const gridName = id =>
       page
         .locator('.card-tile', { has: page.locator('code', { hasText: new RegExp('^' + id + '$') }) })
@@ -126,8 +152,23 @@ export default async function verify(page, root, output, fixtures, live) {
     await load('card_type=constructed&view=grid');
     equal(await param('lang'), null, 'Russian has no lang parameter');
     await page.waitForTimeout(300);
-    equal(catalogRequests(), 0, 'Russian made requests to the card catalogue');
+    // Only BE_036 has no picture of its own: it alone asks for its ruRU render; the 24 cards with pictures ask nothing.
+    equal(
+      JSON.stringify(requests.map(r => r.url)),
+      JSON.stringify(['/api/v1/card-catalog/BE_036?locale=ruRU']),
+      'Russian requests',
+    );
     equal(await gridName('BE_036').innerText(), 'МАТРИАРХ', 'panel name');
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll('.card-tile')]
+        .find(tile => tile.querySelector('code')?.textContent === 'BE_036')
+        ?.querySelector('.card-art img')
+        ?.getAttribute('src')
+        ?.includes('/card-renders/ruRU/512x/BE_036'),
+    );
+    ensure((await srcOf(gridArt('BG_FIXTURE_1'))).includes('BG26_146'), 'a card with a picture kept it');
+    const panelArt = await srcOf(gridArt('BG_FIXTURE_1'));
+    requests.length = 0;
     const group = page.getByRole('radiogroup', { name: 'Язык карт' });
     equal(await group.getByRole('radio').count(), 4, 'four languages');
     for (const name of ['Русский', 'Английский', 'Польский', 'Испанский'])
@@ -146,10 +187,7 @@ export default async function verify(page, root, output, fixtures, live) {
     equal((await be.innerText()).trim(), 'M.A.T.K.A.', 'Polish name');
     equal(await be.getAttribute('lang'), 'pl', 'lang attribute of the name');
     await page.waitForTimeout(500);
-    ensure(
-      requests.every(r => r.url.includes('locale=plPL')),
-      'only plPL requested',
-    );
+    ensure(requests.length > 0 && requests.every(r => r.url.includes('locale=plPL')), 'only plPL requested');
     ensure(
       requests.every(r => r.cookie === ''),
       'requests carried cookies (credentials must be omit)',
@@ -174,6 +212,94 @@ export default async function verify(page, root, output, fixtures, live) {
     equal(await gridName('BG_FIXTURE_2').getAttribute('lang'), 'en', 'a fallback name is English');
     await page.screenshot({ path: output + '/locale-grid-pl.png' });
     checks.gridPolish = true;
+
+    // ---- the picture follows the language in the cards and the table ----------------------------------
+    for (const [label, locale] of [
+      ['Английский', 'enUS'],
+      ['Польский', 'plPL'],
+      ['Испанский', 'esES'],
+    ]) {
+      await choose(label, group);
+      await waitNamed(
+        expected => document.querySelector('.card-art img')?.getAttribute('src')?.includes(expected),
+        '/card-renders/' + locale + '/',
+      );
+      await page.waitForTimeout(600); // all the cards of the page are answered before the next language
+      ensure(
+        (await srcOf(gridArt('BG_FIXTURE_1'))).includes(`/card-renders/${locale}/512x/BG_FIXTURE_1`),
+        label,
+      );
+      ensure(
+        (await srcOf(gridArt('BE_036'))).includes(`/card-renders/${locale}/512x/BE_036`),
+        label + ' BE_036',
+      );
+      // A card whose answer has no render keeps the panel's picture.
+      equal(
+        await srcOf(gridArt('BG_FIXTURE_7')),
+        panelArt,
+        'a card without render kept its picture, ' + label,
+      );
+      equal(await page.locator('.art-empty').count(), 0, 'an empty picture in ' + label);
+    }
+    // A fallback keeps its mark next to the picture (the English render).
+    await choose('Польский', group);
+    await waitNamed(() =>
+      [...document.querySelectorAll('.card-tile')]
+        .find(tile => tile.querySelector('code')?.textContent === 'BG_FIXTURE_2')
+        ?.querySelector('.locale-note')
+        ?.textContent?.includes('польский'),
+    );
+    ensure(
+      (await srcOf(gridArt('BG_FIXTURE_2'))).includes('/card-renders/enUS/512x/BG_FIXTURE_2'),
+      'fallback picture is the English render',
+    );
+    ensure(
+      (await gridName('BG_FIXTURE_2').innerText()).includes('Нет перевода на польский — показан английский'),
+      'fallback mark with the picture',
+    );
+    // Table: the thumbnail and the name change together.
+    await page
+      .getByRole('radiogroup', { name: 'Вид каталога' })
+      .getByRole('radio', { name: 'Таблица' })
+      .click();
+    await settled();
+    await waitNamed(() =>
+      [...document.querySelectorAll('.row-thumb img')].some(el =>
+        el.getAttribute('src')?.includes('/card-renders/plPL/'),
+      ),
+    );
+    const tableRow = page.locator('tr', {
+      has: page.locator('.row-name strong', { hasText: /^PL BG_FIXTURE_1(?!\d)/ }),
+    });
+    ensure(
+      (await srcOf(tableRow.locator('.row-thumb img'))).includes('/card-renders/plPL/512x/BG_FIXTURE_1'),
+      'table thumb',
+    );
+    await page.screenshot({ path: output + '/locale-table-pl-art.png' });
+    // Tiles: the name changes, the horizontal art does not.
+    await page
+      .getByRole('radiogroup', { name: 'Вид каталога' })
+      .getByRole('radio', { name: 'Плитки' })
+      .click();
+    await settled();
+    await waitNamed(() =>
+      [...document.querySelectorAll('.deck-tile__name')].some(el => el.textContent?.includes('M.A.T.K.A.')),
+    );
+    equal(await page.locator('.deck-tile img[src*="card-renders"]').count(), 0, 'a tile shows a card render');
+    await page
+      .getByRole('radiogroup', { name: 'Вид каталога' })
+      .getByRole('radio', { name: 'Карточки' })
+      .click();
+    await settled();
+    // Back and forth: no empty picture, no repeated request, the first language comes back from the cache.
+    for (const label of ['Русский', 'Английский', 'Русский', 'Польский']) {
+      await choose(label, group);
+      await page.waitForTimeout(150);
+      equal(await page.locator('.art-empty').count(), 0, 'an empty picture after ' + label);
+    }
+    equal(duplicates(), '', 'a request was repeated while switching back and forth');
+    ensure(peak <= 6, 'more than 6 requests at once: ' + peak);
+    checks.renderFollowsLanguage = true;
 
     // ---- the three views keep the language ---------------------------------------------------------
     const view = label =>
@@ -383,7 +509,10 @@ export default async function verify(page, root, output, fixtures, live) {
     await closeInspector();
     await load('card_type=constructed&view=grid&lang=pl');
     await page.waitForTimeout(700);
-    const settledCount = requests.length;
+    await choose('Русский', page.getByRole('radiogroup', { name: 'Язык карт' }).first());
+    await page.waitForTimeout(300);
+    const settledCount = requests.length; // Russian asked once for BE_036, which has no picture
+    await choose('Польский', page.getByRole('radiogroup', { name: 'Язык карт' }).first());
     await choose('Русский', page.getByRole('radiogroup', { name: 'Язык карт' }).first());
     await choose('Польский', page.getByRole('radiogroup', { name: 'Язык карт' }).first());
     await page.waitForTimeout(300);
@@ -502,6 +631,27 @@ export default async function verify(page, root, output, fixtures, live) {
     ensure(overflow <= 0, 'horizontal scroll at 390px: ' + overflow);
     await page.screenshot({ path: output + '/locale-inspector-pl-390.png' });
     checks.mobile = true;
+    for (const [query, name] of [
+      ['view=grid&lang=en', 'grid-en'],
+      ['view=list&lang=en', 'table-en'],
+      ['view=grid', 'grid-ru'],
+    ]) {
+      await load('card_type=constructed&' + query);
+      await page.waitForTimeout(400);
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      ensure(wide <= 0, `horizontal scroll at 390px (${name}): ${wide}`);
+      await page.screenshot({ path: output + `/locale-${name}-390.png` });
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    for (const [query, name] of [
+      ['view=grid&lang=en', 'grid-en'],
+      ['view=grid', 'grid-ru'],
+    ]) {
+      await load('card_type=constructed&' + query);
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: output + `/locale-${name}-1440.png` });
+    }
+    checks.mobileCatalogue = true;
 
     equal(pageErrors.length, 0, 'uncaught errors: ' + pageErrors.join('; '));
     ensure(
@@ -535,7 +685,7 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
       await readFile(new URL(`./fixtures/card-locale/be036-${locale}.json`, import.meta.url), 'utf8'),
     );
   const cli = process.env.PLAYWRIGHT_CLI || 'playwright-cli';
-  const session = 'card-locale';
+  const session = process.env.PLAYWRIGHT_SESSION || 'card-locale';
   const command = (...args) => {
     const result = spawnSync(cli, ['-s=' + session, ...args], { encoding: 'utf8' });
     if (result.status !== 0) throw Error(result.stdout + '\n' + result.stderr);
