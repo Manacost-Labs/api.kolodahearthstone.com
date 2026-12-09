@@ -290,6 +290,19 @@ category names in Russian on an older API. Parameters: `q` (text over title,
 site, group, description, schedule and id), `status` (`all` or a status key),
 `site` (site id or name).
 
+Storage totals beyond `data/` (`lib/storage_summary.php`, S11 #198) are global,
+not filtered by the rows. KPI `media` («Картинки и арты») comes from
+`panel/var/media-usage.json`, written after each run of
+`platform/scripts/index-media-assets.php` (never the S3 mount); KPI
+`catalog_db` («База каталога») from `information_schema.TABLES` of the panel
+schema (read-only, cached 10 minutes in `panel/var/catalog-db-usage.json`).
+Both KPI carry `raw` (bytes or `null`) and `measured_at` (ISO 8601 or `null`);
+without data the value is «нет замера» and nothing is added to `warnings`.
+The module answer has a top-level `storage_breakdown: [{label, bytes,
+measured_at}]` — pictures by folder («Картинки: …»), then the database by
+section («База каталога: …»: история карт, локализации, Поля сражений,
+конструкт, прочее) — empty when nothing is measured.
+
 Row: `source_id` (links and filters only, never shown), `title`, `site`,
 `site_name`, `site_url`, `url`, `group`, `description`, `schedule`,
 `last_success_at`, `next_run_at`, `stale_after_hours`, `status`,

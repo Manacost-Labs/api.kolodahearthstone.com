@@ -171,7 +171,41 @@ si_same(null, $bare['rows'][0]['last_duration_ms'], 'No summary data => null');
 $bareKpi = array_column($bare['summary'], null, 'key');
 si_same('—', $bareKpi['cost_30d']['value'], 'Unknown cost is a dash');
 si_same('—', $bareKpi['storage']['value'], 'Unknown storage is a dash');
-si_same(8, count($bare['summary']), 'The KPI set is stable');
+si_same(10, count($bare['summary']), 'The KPI set is stable');
+si_same('нет замера', $bareKpi['media']['value'], 'No media summary => «нет замера»');
+si_same(null, $bareKpi['media']['raw'], 'No media summary => raw null');
+si_same('нет замера', $bareKpi['catalog_db']['value'], 'No catalog size => «нет замера»');
+si_same(null, $bareKpi['catalog_db']['measured_at'], 'No catalog size => no date');
+si_same([], $bare['storage_breakdown'], 'No storage summary => empty breakdown');
+
+// Media and catalogue totals (S11 #198): global KPI with a date, breakdown for the page.
+$storageSummary = [
+    'media' => ['measured_at' => '2026-12-09T10:00:00+00:00', 'total_bytes' => 3 * 1024 * 1024 * 1024, 'files' => 5, 'groups' => [
+        ['label' => 'Арты карт', 'asset_group' => 'art', 'bytes' => 2 * 1024 * 1024 * 1024, 'files' => 3],
+        ['label' => 'Золотые карты', 'asset_group' => 'golden', 'bytes' => 1024 * 1024 * 1024, 'files' => 2],
+    ]],
+    'catalog' => ['measured_at' => '2026-12-09T10:05:00Z', 'total_bytes' => 5120, 'sections' => [
+        ['key' => 'history', 'label' => 'История карт', 'bytes' => 5120, 'tables' => 1],
+    ]],
+];
+$withStorage = source_inventory_build($definition, [], $sources, $usage, $storage, $summary, [], $storageSummary);
+$storageKpi = array_column($withStorage['summary'], null, 'key');
+si_same('Картинки и арты', $storageKpi['media']['label'], 'Media KPI label');
+si_same('3,0 ГБ', $storageKpi['media']['value'], 'Media KPI text');
+si_same(3 * 1024 * 1024 * 1024, $storageKpi['media']['raw'], 'Media KPI raw');
+si_same('2026-12-09T10:00:00+00:00', $storageKpi['media']['measured_at'], 'Media KPI date');
+si_same('База каталога', $storageKpi['catalog_db']['label'], 'Catalog KPI label');
+si_same('5,0 КБ', $storageKpi['catalog_db']['value'], 'Catalog KPI text');
+si_same([
+    ['label' => 'Картинки: Арты карт', 'bytes' => 2 * 1024 * 1024 * 1024, 'measured_at' => '2026-12-09T10:00:00+00:00'],
+    ['label' => 'Картинки: Золотые карты', 'bytes' => 1024 * 1024 * 1024, 'measured_at' => '2026-12-09T10:00:00+00:00'],
+    ['label' => 'База каталога: История карт', 'bytes' => 5120, 'measured_at' => '2026-12-09T10:05:00Z'],
+], $withStorage['storage_breakdown'], 'Breakdown lists pictures then the catalogue database');
+si_same(array_sum(array_column(array_slice($withStorage['storage_breakdown'], 0, 2), 'bytes')), $storageKpi['media']['raw'], 'Media breakdown adds up to the KPI');
+si_same(5120, array_column(source_inventory_build($definition, ['status' => 'degraded'], $sources, $usage, $storage, $summary, [], $storageSummary)['summary'], null, 'key')['catalog_db']['raw'], 'Storage totals ignore the row filter');
+$onlyCatalog = array_column(source_inventory_build($definition, [], $sources, $usage, $storage, $summary, [], ['media' => null, 'catalog' => $storageSummary['catalog']])['summary'], null, 'key');
+si_same('нет замера', $onlyCatalog['media']['value'], 'Each part degrades on its own');
+si_same(5120, $onlyCatalog['catalog_db']['raw'], 'The other part stays');
 
 // Old API: /ops/storage-usage is a 404 => 200 with a warning.
 $loaders = [
@@ -183,10 +217,17 @@ $loaders = [
     'summary' => static function (): array {
         throw new RuntimeException('Сервис недоступен: HTTP 500.');
     },
+    'storage_summary' => static fn(): array => ['media' => null, 'catalog' => null],
 ];
 $partial = analytics_source_inventory($definition, [], $loaders);
 si_same(true, $partial['ok'], 'Optional failures keep the module alive');
 si_same(2, count($partial['warnings']), 'One warning per failed request');
+si_same('нет замера', array_column($partial['summary'], null, 'key')['media']['value'], 'Module survives a missing media summary');
+$brokenSummary = analytics_source_inventory($definition, [], ['storage_summary' => static function (): array {
+    throw new RuntimeException('boom');
+}] + $loaders);
+si_same(true, $brokenSummary['ok'], 'A failing storage summary loader never breaks the module');
+si_same(2, count($brokenSummary['warnings']), 'The storage summary adds no warning');
 si_same(['requests_30d' => 120, 'storage_bytes' => null, 'last_duration_ms' => null], array_intersect_key($partial['rows'][0], ['storage_bytes' => 1, 'last_duration_ms' => 1, 'requests_30d' => 1]), 'Failed requests only empty their own fields');
 foreach ($partial['warnings'] as $warning) {
     si_true(preg_match('/[А-Яа-я]/u', $warning) === 1, 'Warnings are in Russian');
