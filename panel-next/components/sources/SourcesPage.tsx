@@ -50,7 +50,7 @@ async function List({ params }: { params: URLSearchParams }) {
   const data = result.data;
   const initial = readState(params);
   // Keyed by the filters of the address, so a link to another filtered view (Ctrl+K) starts from it.
-  const key = [initial.q, initial.status, initial.site, initial.sort].join('|');
+  const key = [initial.q, initial.status, initial.site, initial.source, initial.sort].join('|');
   return (
     <SourcesList
       key={key}

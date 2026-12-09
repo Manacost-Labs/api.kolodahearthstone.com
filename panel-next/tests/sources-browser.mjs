@@ -258,6 +258,33 @@ export default async function verify(page, root, output, fixture) {
     await page.getByRole('heading', { level: 1, name: 'Расходы', exact: true }).waitFor();
     checks.drawer = true;
 
+    // 7b. `source=<id>`: an exact filter (the search `rows_q` matches substrings). One row, its details open at once,
+    // no raw id in the visible text; it is cleared like the other filters.
+    await open('&source=fixture_source_03&rows_q=Герои');
+    const only = page.getByRole('dialog', { name: title });
+    await only.waitFor();
+    ensure((await items().count()) === 1, 'One source for source=: ' + (await items().count()));
+    ensure(
+      (await main()
+        .getByText(/Показано 1 из 14 источников/)
+        .count()) === 1,
+      'The count names the filter',
+    );
+    const shownText = (await main().innerText()) + (await only.innerText());
+    ensure(!/fixture_source_03|\b[a-z]+_[a-z0-9_]+\b/.test(shownText), 'A raw id for source=');
+    ensure(page.url().includes('source=fixture_source_03'), 'The address keeps source=');
+    await page.keyboard.press('Escape');
+    await only.waitFor({ state: 'hidden' });
+    ensure((await items().count()) === 1, 'Closing the details keeps the filter');
+    await main().getByRole('button', { name: 'Сбросить' }).click();
+    ensure(
+      (await items().count()) === 14 && !page.url().includes('source='),
+      'Reset clears source=: ' + page.url(),
+    );
+    await open('&source=no_such_source');
+    await main().getByText('Ничего не найдено').waitFor();
+    checks.sourceFilter = true;
+
     // 8. One heading per tab, the name of the tab.
     for (const [tab, name] of [
       ['costs', 'Расходы'],

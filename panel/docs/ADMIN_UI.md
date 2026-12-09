@@ -190,7 +190,9 @@ These three PHP adapters are reachable only through the private
   work in the browser and live in the address: `rows_q` (search over title,
   site, section, description, schedule; `q` is read too), `rows=attention`
   («Требуют внимания» = neither «Работает» nor «Отключён», the same number as
-  the KPI) or `status=<key>`, `site=<id or name>`, `sort=cost|storage|fresh`
+  the KPI) or `status=<key>`, `site=<id or name>`, `source=<source_id>` (exact
+  filter by id: one row and its details open at once, the id is never shown;
+  cleared with «Сбросить»), `sort=cost|storage|fresh`
   (default: worst status first). Under the filters «Показано N из M» names the
   rows and, while filtered, their cost and volume. Sources are grouped by site
   (count, cost and volume of the group); a row shows the title, what is

@@ -111,7 +111,10 @@ export function SourcesList({
 }) {
   const ids = useId();
   const [state, setState] = useState(initial);
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(
+    // `source=<id>` opens the details of that source at once.
+    initial.source && rows.some(row => row.sourceId === initial.source) ? initial.source : null,
+  );
   const shown = useRef<SourceRow | null>(null);
   // The first render uses the server's clock (same text on both sides); the browser's clock takes over after.
   const [now, setNow] = useState(serverNow);

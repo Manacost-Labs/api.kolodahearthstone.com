@@ -88,10 +88,12 @@ export interface SourcesState {
   status: string;
   /** Site id or name (`site=`). */
   site: string;
+  /** Exact source id (`source=`): one row and its details; a substring search cannot tell two titles apart. */
+  source: string;
   sort: SortKey;
 }
 
-export const defaultState: SourcesState = { q: '', status: '', site: '', sort: 'attention' };
+export const defaultState: SourcesState = { q: '', status: '', site: '', source: '', sort: 'attention' };
 
 /** The state an address stands for. `q` and `status` are the backend's names and are read too (old links). */
 export function readState(params: URLSearchParams): SourcesState {
@@ -101,6 +103,7 @@ export function readState(params: URLSearchParams): SourcesState {
     q: (params.get('rows_q') ?? params.get('q') ?? '').trim(),
     status: status === 'all' ? '' : status,
     site: (params.get('site') || '').trim(),
+    source: (params.get('source') || '').trim(),
     sort: sortKeys.find(key => key === sort) ?? 'attention',
   };
 }
@@ -108,16 +111,18 @@ export function readState(params: URLSearchParams): SourcesState {
 /** The address of a state: the other parameters stay, defaults are left out, the list is on its first view. */
 export function writeState(current: URLSearchParams, state: SourcesState): URLSearchParams {
   const next = new URLSearchParams(current);
-  for (const name of ['rows_q', 'q', 'rows', 'status', 'site', 'sort']) next.delete(name);
+  for (const name of ['rows_q', 'q', 'rows', 'status', 'site', 'source', 'sort']) next.delete(name);
   if (state.q) next.set('rows_q', state.q);
   if (state.status === 'attention') next.set('rows', 'attention');
   else if (state.status) next.set('status', state.status);
   if (state.site) next.set('site', state.site);
+  if (state.source) next.set('source', state.source);
   if (state.sort !== defaultState.sort) next.set('sort', state.sort);
   return next;
 }
 
-export const isFiltered = (state: SourcesState): boolean => Boolean(state.q || state.status || state.site);
+export const isFiltered = (state: SourcesState): boolean =>
+  Boolean(state.q || state.status || state.site || state.source);
 
 const lower = (value: string) => value.toLocaleLowerCase('ru-RU');
 
@@ -125,6 +130,7 @@ export function filterRows(rows: SourceRow[], state: SourcesState): SourceRow[] 
   const needle = lower(state.q.trim());
   const site = lower(state.site);
   return rows.filter(row => {
+    if (state.source && row.sourceId !== state.source) return false;
     if (state.status === 'attention' ? !isAttention(row) : state.status && row.status !== state.status)
       return false;
     if (site && lower(row.site) !== site && lower(row.siteName) !== site) return false;

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
 import {
+  defaultState,
+  isFiltered,
   expiryLabel,
   filterRows,
   groupBySite,
@@ -94,7 +96,13 @@ test('rows without an id or not an object are skipped, a missing number stays nu
 
 test('«Требуют внимания» is everything except working and switched off sources', () => {
   assert.deepEqual(rows().map(isAttention), [false, true, true, false, true]);
-  const attention = filterRows(rows(), { q: '', status: 'attention', site: '', sort: 'attention' });
+  const attention = filterRows(rows(), {
+    q: '',
+    status: 'attention',
+    site: '',
+    source: '',
+    sort: 'attention',
+  });
   assert.deepEqual(
     attention.map(row => row.sourceId),
     ['b', 'c', 'e'],
@@ -105,7 +113,7 @@ test('the address keeps the search, the status, the site and the order; defaults
   const state = readState(
     new URLSearchParams('action=sources&rows_q=мета&rows=attention&site=HSGuru&sort=cost'),
   );
-  assert.deepEqual(state, { q: 'мета', status: 'attention', site: 'HSGuru', sort: 'cost' });
+  assert.deepEqual(state, { q: 'мета', status: 'attention', site: 'HSGuru', source: '', sort: 'cost' });
   assert.equal(
     writeState(new URLSearchParams('action=sources&q=old'), state).toString(),
     'action=sources&rows_q=%D0%BC%D0%B5%D1%82%D0%B0&rows=attention&site=HSGuru&sort=cost',
@@ -125,11 +133,26 @@ test('the address keeps the search, the status, the site and the order; defaults
 
 test('search ignores case, a site is found by id or by name, a status filter is exact', () => {
   const all = rows();
-  assert.equal(filterRows(all, { q: 'ИСТОЧНИК C', status: '', site: '', sort: 'attention' }).length, 1);
-  assert.equal(filterRows(all, { q: '', status: '', site: 'hsreplay', sort: 'attention' }).length, 2);
-  assert.equal(filterRows(all, { q: '', status: '', site: 'HSReplay', sort: 'attention' }).length, 2);
-  assert.equal(filterRows(all, { q: '', status: 'stale', site: 'hsguru', sort: 'attention' }).length, 1);
-  assert.equal(filterRows(all, { q: 'нет такого', status: '', site: '', sort: 'attention' }).length, 0);
+  assert.equal(
+    filterRows(all, { q: 'ИСТОЧНИК C', status: '', site: '', source: '', sort: 'attention' }).length,
+    1,
+  );
+  assert.equal(
+    filterRows(all, { q: '', status: '', site: 'hsreplay', source: '', sort: 'attention' }).length,
+    2,
+  );
+  assert.equal(
+    filterRows(all, { q: '', status: '', site: 'HSReplay', source: '', sort: 'attention' }).length,
+    2,
+  );
+  assert.equal(
+    filterRows(all, { q: '', status: 'stale', site: 'hsguru', source: '', sort: 'attention' }).length,
+    1,
+  );
+  assert.equal(
+    filterRows(all, { q: 'нет такого', status: '', site: '', source: '', sort: 'attention' }).length,
+    0,
+  );
 });
 
 test('the default order puts the worst status first, the other orders put missing numbers last', () => {
@@ -296,4 +319,30 @@ test('volumeBytes: one decimal from a kilobyte, like the KPI cards', () => {
   assert.equal(volumeBytes(5120), '5,0 КБ');
   assert.equal(volumeBytes(6 * 1024 ** 3), '6,0 ГБ');
   assert.equal(volumeBytes(915_636_224), '873,2 МБ');
+});
+
+test('`source=<id>` is an exact filter: one row, whatever the search would match; it is in the address and resets', () => {
+  const all = [
+    raw('a', { title: 'Составы Полей сражений HSReplay' }),
+    raw('b', { title: 'Составы Полей сражений HSReplay, топ' }),
+    raw('c'),
+  ];
+  const rows = toSourceRows(all);
+  const state = readState(new URLSearchParams('action=sources&source=a&rows_q=Составы'));
+  assert.equal(state.source, 'a');
+  assert.deepEqual(
+    filterRows(rows, { ...state, q: '' }).map(row => row.sourceId),
+    ['a'],
+  );
+  assert.deepEqual(filterRows(rows, { ...state, source: 'zzz' }), []);
+  assert.equal(isFiltered(state), true);
+  assert.equal(isFiltered({ ...defaultState, source: 'a' }), true);
+  assert.equal(
+    writeState(new URLSearchParams('action=sources'), { ...defaultState, source: 'a' }).toString(),
+    'action=sources&source=a',
+  );
+  assert.equal(
+    writeState(new URLSearchParams('action=sources&source=a'), defaultState).toString(),
+    'action=sources',
+  );
 });
