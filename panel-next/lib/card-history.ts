@@ -1,3 +1,5 @@
+import { plainCardText } from './card-text.ts';
+import { formatValue, inferKind } from './format.ts';
 import type { Row } from './types.ts';
 
 export type HistoryVersion = {
@@ -21,6 +23,7 @@ export type CardHistoryData = {
   entity: string;
   card_id: string;
   versions: HistoryVersion[];
+  coverage?: { first_observed_at?: string | null };
   pagination: { page: number; total: number; total_pages: number };
 };
 
@@ -145,4 +148,131 @@ export function historyIdentity(row: Row, apiBase?: string) {
 export function historyDate(value: string) {
   const date = new Date(value.includes('T') ? value : value.replace(' ', 'T') + 'Z');
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString('ru-RU');
+}
+
+/** `2026-10-11 06:39:57` -> `11.10.2026`; the day as recorded, independent of the reader's time zone. */
+export function historyDay(value: string) {
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return match ? `${match[3]}.${match[2]}.${match[1]}` : historyDate(value);
+}
+
+const historyLabels: Record<string, string> = {
+  name: 'Название',
+  name_ru: 'Название',
+  name_en: 'Название (англ.)',
+  attack: 'Атака',
+  health: 'Здоровье',
+  durability: 'Прочность',
+  armor: 'Броня',
+  mana_cost: 'Стоимость',
+  cost: 'Стоимость',
+  tavern_tier: 'Уровень таверны',
+  card_type: 'Тип карты',
+  rarity: 'Редкость',
+  card_set: 'Набор',
+  creature_type: 'Тип существа',
+  minion_type: 'Тип существа',
+  spell_school: 'Школа магии',
+  artist: 'Художник',
+  collectible: 'Коллекционная',
+  in_pool: 'В пуле таверны',
+  duos_only: 'Только дуэты',
+  card_class: 'Класс',
+  classes: 'Классы',
+  keywords: 'Ключевые слова',
+  mechanics: 'Механики',
+  dbf_id: 'DBF ID',
+  dbf: 'DBF ID',
+  card_id: 'ID карты',
+  golden_variant: 'Золотая версия',
+};
+/** A reader-facing Russian name of a snapshot field; `fallback` names fields that are not listed. */
+export function historyFieldLabel(key: string, fallback: (key: string) => string) {
+  return historyLabels[key] ?? fallback(key);
+}
+
+const textKey = /^(text|flavor|description)(_[a-z]{2})?$/;
+const imageKey = /(^|_)(image|art|portrait)(_url)?$|^(card|golden|framed|hero)_image(_url)?$/;
+const languageNames: Record<string, string> = { ru: '', en: ' (англ.)' };
+
+export type FeedChange =
+  | { kind: 'value' | 'text'; key: string; label: string; before: string; after: string }
+  | { kind: 'image' | 'appeared' | 'removed'; key: string; label: string };
+export type FeedEntry = {
+  version: HistoryVersion;
+  previous: HistoryVersion | null;
+  day: string;
+  changes: FeedChange[];
+};
+
+/** A value as the reader sees it: no card-text markup, `—` for an empty one. */
+export function historyValue(key: string, value: unknown): string {
+  if (value === null || value === undefined || value === '') return '—';
+  if (Array.isArray(value)) return value.length ? value.map(item => historyValue(key, item)).join(', ') : '—';
+  if (typeof value === 'object') return JSON.stringify(value);
+  if (typeof value === 'string' && textKey.test(key))
+    return plainCardText(value, key.endsWith('_en') ? 'en' : 'ru') || '—';
+  // Names of creature types, rarities and the like as the rest of the panel writes them.
+  return formatValue(inferKind(key, value), value);
+}
+
+function describeChanges(older: HistoryVersion, newer: HistoryVersion, fallback: (key: string) => string) {
+  const result: FeedChange[] = [];
+  let image = false;
+  for (const change of historyChanges(older.snapshot, newer.snapshot)) {
+    const { key } = change;
+    if (imageKey.test(key)) {
+      if (!image) result.push({ kind: 'image', key, label: 'Новая картинка' });
+      image = true;
+      continue;
+    }
+    const before = historyValue(key, change.before);
+    const after = historyValue(key, change.after);
+    if (textKey.test(key)) {
+      const [name, language = ''] = key.split('_');
+      const noun = name === 'flavor' ? 'Флейвор-текст' : name === 'description' ? 'Описание' : 'Текст';
+      // Markup-only edits read the same; they are not a change the reader can see.
+      if (before !== after)
+        result.push({
+          kind: 'text',
+          key,
+          label: noun + (languageNames[language] ?? '') + ' изменён',
+          before,
+          after,
+        });
+      continue;
+    }
+    result.push({ kind: 'value', key, label: historyFieldLabel(key, fallback), before, after });
+  }
+  // Stats first, then the rest, then the text and the picture: the order a reader scans a card.
+  const order = Object.keys(historyLabels);
+  const rank = (change: FeedChange) =>
+    change.kind === 'image'
+      ? 3000
+      : change.kind === 'text'
+        ? 2000
+        : order.indexOf(change.key) < 0
+          ? 1000
+          : order.indexOf(change.key);
+  return result.sort((a, b) => rank(a) - rank(b));
+}
+
+/**
+ * The change feed, newest first: every version with a real change of card data and what changed.
+ * The oldest loaded version has no older neighbour to compare with and stays out until the next
+ * page arrives (or forever, when it is the first record). Service-only versions are dropped.
+ */
+export function historyFeed(versions: HistoryVersion[], fallback: (key: string) => string = key => key) {
+  const entries: FeedEntry[] = [];
+  for (const [index, version] of versions.entries()) {
+    const previous = versions[index + 1] ?? null;
+    let changes: FeedChange[] = [];
+    if (version.event === 'removed')
+      changes = [{ kind: 'removed', key: 'removed', label: 'Удалена из каталога' }];
+    else if (version.event === 'new')
+      changes = [{ kind: 'appeared', key: 'new', label: 'Карта появилась в каталоге' }];
+    else if (previous && version.event !== 'baseline') changes = describeChanges(previous, version, fallback);
+    if (changes.length) entries.push({ version, previous, day: historyDay(version.observed_at), changes });
+  }
+  return entries;
 }

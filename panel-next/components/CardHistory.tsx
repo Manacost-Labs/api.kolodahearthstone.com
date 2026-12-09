@@ -5,11 +5,14 @@ import {
   dataVersions,
   historyChanges,
   historyDate,
+  historyDay,
+  historyFeed,
   latestDataChange,
 } from '@/lib/card-history';
 import { fieldLabel } from '@/lib/format';
 import { Value } from './ui';
 import { HistoryImage } from './HistoryImage';
+import './card-history.css';
 
 const eventNames: Record<string, string> = {
   baseline: 'Начальный снимок',
@@ -18,7 +21,18 @@ const eventNames: Record<string, string> = {
   removed: 'Удалена из каталога',
   renamed: 'Изменён идентификатор',
 };
-export function CardHistory({ entity, cardId }: { entity: string; cardId: string }) {
+export function CardHistory({
+  entity,
+  cardId,
+  compare,
+  onCompareChange,
+}: {
+  entity: string;
+  cardId: string;
+  // Owned by the parent so that the open comparison survives a switch of the card variant.
+  compare: boolean;
+  onCompareChange: (open: boolean) => void;
+}) {
   const [legacy, setLegacy] = useState(false);
   const [data, setData] = useState<CardHistoryData | null>(null);
   const [request, setRequest] = useState({ page: 1 });
@@ -85,6 +99,27 @@ export function CardHistory({ entity, cardId }: { entity: string; cardId: string
   const newVersion = loaded.find(version => version.version_id === after);
   const changes =
     oldVersion && newVersion ? historyChanges(oldVersion.snapshot, newVersion.snapshot, !dataOnly) : [];
+  const feed = historyFeed(loaded, fieldLabel);
+  const startDay = historyDay(
+    data?.coverage?.first_observed_at || loaded[loaded.length - 1]?.observed_at || '',
+  );
+  const singleVersion = !!data && !hasMore && loaded.length === 1;
+  const days = feed.reduce<{ day: string; entries: typeof feed }[]>((groups, entry) => {
+    const last = groups[groups.length - 1];
+    if (last?.day === entry.day) last.entries.push(entry);
+    else groups.push({ day: entry.day, entries: [entry] });
+    return groups;
+  }, []);
+  const showMore = (
+    <button
+      type="button"
+      className="button secondary"
+      disabled={busy || !!error}
+      onClick={() => setRequest(value => ({ page: value.page + 1 }))}
+    >
+      Показать ещё
+    </button>
+  );
   const versionLabel = (version: (typeof versions)[number]) =>
     historyDate(version.observed_at) + ' · ' + (eventNames[version.event] || version.event);
   const select = (label: string, value: number, update: (value: number) => void) => (
@@ -133,10 +168,72 @@ export function CardHistory({ entity, cardId }: { entity: string; cardId: string
       )}
       {busy && <p role="status">Загружаем версии…</p>}
       {data && <p role="status">Сохранено версий: {data.pagination.total}</p>}
-      {!busy && !error && data && !versions.length && (
+      {!busy && !error && data && !loaded.length && (
         <p className="empty">Для этой карты ещё нет сохранённых версий.</p>
       )}
-      {versions.length > 0 && (
+      {singleVersion && (
+        <p role="status" className="history-none">
+          Изменений не было с {startDay}.
+        </p>
+      )}
+      {loaded.length > 1 && (
+        <section className="history-feed" aria-label="Лента изменений">
+          {days.map(group => (
+            <div key={group.day} className="history-day">
+              <h3>{group.day}</h3>
+              <ul>
+                {group.entries.map(entry => (
+                  <li key={entry.version.version_id} className="history-entry">
+                    <ul className="history-changes">
+                      {entry.changes.map(change => (
+                        <li key={change.key} data-kind={change.kind}>
+                          <strong>{change.label}</strong>
+                          {(change.kind === 'value' || change.kind === 'text') && (
+                            <span className="history-delta">
+                              <del>{change.before}</del>
+                              <span aria-hidden="true"> → </span>
+                              <span className="sr-only"> стало </span>
+                              <ins>{change.after}</ins>
+                            </span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                    {entry.previous && entry.changes.some(change => change.kind === 'image') && (
+                      <div className="history-image-comparison">
+                        <HistoryImage version={entry.previous} label="До" />
+                        <HistoryImage version={entry.version} label="После" />
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+          {!feed.length && !busy && !error && !hasMore && (
+            <p role="status" className="history-none">
+              Изменений данных карты не найдено. Записываем с {startDay}.
+            </p>
+          )}
+          {!feed.length && !busy && !error && hasMore && (
+            <p role="status" className="history-none">
+              На загруженных страницах изменений данных карты нет.
+            </p>
+          )}
+          {hasMore && showMore}
+        </section>
+      )}
+      {loaded.length > 1 && (
+        <button
+          type="button"
+          className="button secondary history-compare-toggle"
+          aria-expanded={compare}
+          onClick={() => onCompareChange(!compare)}
+        >
+          {compare ? 'Скрыть сравнение' : 'Сравнить версии'}
+        </button>
+      )}
+      {compare && versions.length > 0 && (
         <>
           <label className="history-filter">
             <input
@@ -153,14 +250,7 @@ export function CardHistory({ entity, cardId }: { entity: string; cardId: string
             <div role="status" className="notice history-no-change">
               <p>На загруженных страницах менялись только служебные поля, изменений данных карты нет.</p>
               {hasMore ? (
-                <button
-                  type="button"
-                  className="button secondary"
-                  disabled={busy || !!error}
-                  onClick={() => setRequest(value => ({ page: value.page + 1 }))}
-                >
-                  Показать ещё
-                </button>
+                showMore
               ) : (
                 <button type="button" className="button secondary" onClick={() => setDataOnly(false)}>
                   Показать все версии
@@ -237,16 +327,6 @@ export function CardHistory({ entity, cardId }: { entity: string; cardId: string
               </li>
             ))}
           </ol>
-          {hasMore && !noDataChange && (
-            <button
-              type="button"
-              className="button secondary"
-              disabled={busy || !!error}
-              onClick={() => setRequest(value => ({ page: value.page + 1 }))}
-            >
-              Показать более ранние версии
-            </button>
-          )}
         </>
       )}
     </div>
@@ -263,6 +343,7 @@ export function CardHistoryFamily({
   goldenId?: string;
 }) {
   const [variant, setVariant] = useState(cardId);
+  const [compare, setCompare] = useState(false);
   return (
     <>
       {goldenId && (
@@ -274,7 +355,13 @@ export function CardHistoryFamily({
           </select>
         </label>
       )}
-      <CardHistory key={variant} entity={entity} cardId={variant} />
+      <CardHistory
+        key={variant}
+        entity={entity}
+        cardId={variant}
+        compare={compare}
+        onCompareChange={setCompare}
+      />
     </>
   );
 }

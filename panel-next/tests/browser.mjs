@@ -104,6 +104,8 @@ assert.equal(
 assert.ok(checks.api.includes('/api/v1/cards/BG_FIXTURE_1_G'));
 assert.ok(checks.api.includes('/api/v1/cards/by-dbf/79000'));
 await click('.inspector-mode [role="tab"]:nth-child(2)');
+await waitFor('document.querySelectorAll(".history-feed .history-changes li").length===3');
+await click('.history-compare-toggle');
 await waitFor('document.querySelector(".history-timeline")?.children.length===2');
 assert.equal(await evaluate('document.querySelectorAll(".history-diff tbody tr").length'), 3);
 await evaluate(

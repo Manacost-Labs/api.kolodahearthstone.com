@@ -73,19 +73,25 @@ These three PHP adapters are reachable only through the private
   `stats_format`, `stats_rank`, and `stats_period` in the URL.
 - Card rows link to `stats=card` using the English card name. The card module
   combines ranked trends with Battlegrounds minion and hero matches.
-- Card inspector → “История изменений” opens on the newest real change of the
-  card: the last version whose data differ from the previous one, compared with
-  that previous version. Service fields (`local_*` mirrors of images,
-  `source_hash`, polling timestamps, raw payload) are not changes. The
-  “Только изменения данных” switch (on by default) hides versions that differ
-  only in service fields from the lists and the changes table; off, every
-  loaded version and field is shown. When the loaded page holds no data change
-  the panel says so and offers “Показать ещё” (or “Показать все версии” once
-  everything is loaded). The “После” and “До” pictures are the archive of the
-  version's own `image_url`; the local mirror (`local_image_url`) is only a
-  fallback, because at the moment of a change it still points to the old file.
-  The two pictures load with high priority behind a skeleton of their final
-  size.
+- Card inspector → “История изменений” opens on a change feed: dates
+  (`dd.mm.yyyy`, as recorded), newest first, and under each date what changed in
+  Russian: “Атака: 3 → 4”, “Текст изменён” (before and after as plain text, no
+  `<b>`, `[x]`, `$`, `#`, `{0}`), “Новая картинка” (the archived “До” and
+  “После” pictures), “Карта появилась в каталоге”, “Удалена из каталога”. Field
+  names come from `historyFieldLabel` (`lib/card-history.ts`), unlisted fields
+  fall back to `fieldLabel`. Service fields (`local_*` mirrors of images,
+  `source_hash`, polling timestamps, raw payload) are not changes and never
+  reach the feed. One saved version reads “Изменений не было с <дата начала
+  записи>” (`coverage.first_observed_at`), without selects. “Показать ещё”
+  loads the next page; a load error shows “Повторить”. The two-version
+  comparison is behind “Сравнить версии”: the “До”/“После” lists, the
+  “Только изменения данных” switch (on by default; off shows every loaded
+  version and field) and the changes table. The comparison pictures are the
+  archive of the version's own `image_url`; the local mirror
+  (`local_image_url`) is only a fallback, because at the moment of a change it
+  still points to the old file. The pictures load with high priority behind a
+  skeleton of their final size. For Battlegrounds cards the history source
+  (catalog snapshots or the old log) is kept.
 - Card inspector text follows the game: `<b>` is bold, `<i>` italic, `\n` a
   line break; `[x]`, `$N` and `#N` markers are reduced to the number, `_` is a
   non-breaking space, `{0}` shows as `X`, unknown tags are dropped. `@`
