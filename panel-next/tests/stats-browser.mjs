@@ -1,4 +1,4 @@
-// Statistics filters, pager, KPI and number formats on the 13 modules, asserted through roles and visible text.
+// Statistics filters, pager, KPI and number formats on the 12 modules, asserted through roles and visible text.
 export default async function verify(page, root) {
   const checks = {};
   const pageErrors = [];
@@ -18,7 +18,6 @@ export default async function verify(page, root) {
     'arena_cards',
     'card',
     'patches',
-    'overview',
     'providers',
   ];
   const open = async (query, width = 1440) => {
@@ -63,18 +62,11 @@ export default async function verify(page, root) {
       '',
     );
     ensure(!/[A-Za-z]/.test(title), `${key}: English in the title «${title}»`);
-    if (key === 'overview') await page.locator('.reliability').waitFor();
     const fields = await page.locator('input[name="limit"], input[name="offset"]').count();
     ensure(fields === 0, key + ': limit/offset fields are shown');
     const shares = await page
       .locator('.analytics-main td, .stats-kpis, .reliability')
       .evaluateAll(cells => cells.flatMap(cell => cell.textContent.match(/[\d., ]+\s?%/g) ?? []));
-    // The reliability tiles sit outside the table: make sure their shares are actually read.
-    if (key === 'overview')
-      ensure(
-        /\d\s?%/.test(await page.locator('.reliability').innerText()),
-        'overview: no shares read from the reliability block',
-      );
     for (const share of shares)
       ensure(percentShape.test(share.trim()), `${key}: share «${share}» is not in the common shape`);
     ensure(!/\d\.\d+\s?%/.test(shares.join(' ')), key + ': 7.98% style share');
@@ -547,6 +539,19 @@ export default async function verify(page, root) {
   );
   checks.deckTable = true;
 
+  // 6i. No clipped columns on 1280 and 1440: «Колоды» and every other module with a date column fit the screen.
+  // («Источники данных» is its own page since #197; `overview` redirects there and is not walked here.)
+  for (const width of [1280, 1440])
+    for (const key of modules.filter(item => !['providers'].includes(item))) {
+      await open(key + (key === 'card' ? '&card_name=Тестовая карта' : ''), width);
+      const over = await page.evaluate(() => {
+        const scroll = document.querySelector('.analytics-main .table-scroll');
+        return scroll ? scroll.scrollWidth - scroll.clientWidth : 0;
+      });
+      ensure(over <= 0, `${key} at ${width}: the table scrolls sideways by ${over}px`);
+    }
+  checks.tablesFitDesktop = true;
+
   // 6g. The set of columns is decided by the module and the filters, never by the loaded page: pages 1-4
   // give the same headers although the first pages hold no win rate and the last one no link (the fixture).
   const headersOf = () => page.locator('.analytics-main thead th').allInnerTexts();
@@ -568,16 +573,6 @@ export default async function verify(page, root) {
   );
   ensure(!(await headersOf()).includes('Игры'), 'Games column on decks');
   checks.deckColumnsStable = true;
-
-  // 6h. «Источники данных»: spend and volume columns stay when there is no data; a dash is the answer.
-  await open('sources');
-  const sourceHeaders = await headersOf();
-  for (const name of ['Запросов', 'Расход'])
-    ensure(
-      sourceHeaders.some(text => text.includes(name)),
-      `sources: no «${name}» column: ${sourceHeaders}`,
-    );
-  checks.sourcesColumnsStay = true;
 
   // 6f. «Статистика карты»: the source is a site name, never an id.
   await open('card&card_name=Тестовая карта');

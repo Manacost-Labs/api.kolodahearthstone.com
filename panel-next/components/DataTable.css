@@ -82,7 +82,7 @@ table.data-table td a.value-link:has(> span) {
   gap: var(--space-1);
   width: auto;
   height: 28px;
-  padding: 0 var(--space-2);
+  padding: 0 6px;
   border-color: var(--line);
   font-size: var(--text-xs);
   white-space: nowrap;
@@ -94,4 +94,15 @@ table.data-table td time[title] {
 table.data-table td time .time-part {
   display: inline-block;
   white-space: nowrap;
+}
+/* A short single-value cell (a class, a format, a score) needs no more than its text: the 120 px floor of the
+   statistics tables pushed the «Колоды» table past a 1280 px screen (#200). */
+.analytics-main table.data-table td:has(> span:only-child) {
+  min-width: 72px;
+}
+.analytics-main table.data-table :is(th, td) {
+  padding-inline: 8px;
+}
+.analytics-main table.data-table td:first-child {
+  min-width: 128px;
 }
