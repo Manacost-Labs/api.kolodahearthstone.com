@@ -1,16 +1,20 @@
 'use client';
 import { useId, useRef, type FocusEvent, type KeyboardEvent } from 'react';
 import { MagnifyingGlassIcon } from '@phosphor-icons/react/dist/ssr/MagnifyingGlass';
+import { queryHref } from '@/lib/model';
 import { optionLabel, paramLabel } from '@/lib/format';
 import { defaultOf, isList, optionHints, optionValues, visibleParams, type Param } from '@/lib/stats-view';
 import type { AnalyticsData, AnalyticsModule } from '@/lib/types';
 import { Button } from '../varylo-ui/basic/Button';
+import { CardNameSuggest } from './CardNameSuggest';
 import { Select } from '../varylo-ui/forms/Select';
 import { TextInput } from '../varylo-ui/forms/TextInput';
 import './stats-filters.css';
 
 type Changes = Record<string, string | number | null>;
 const searchKeys = ['q', 'card_name'];
+// Shown on the empty «Статистика карты»: Russian names, as the statistics are stored under them.
+const cardExamples = ['Маг крови Талнос', 'Огненный шар', 'Король-лич', 'Ониксия'];
 
 /** One card of filters: lists apply on choosing, typed fields on Enter or when the field loses focus. */
 export function StatsFilters({
@@ -47,6 +51,16 @@ export function StatsFilters({
   };
   const typed = (key: string, param: Param, id: string) => {
     const search = searchKeys.includes(key);
+    if (key === 'card_name')
+      return (
+        <CardNameSuggest
+          id={id}
+          value={current(key, param)}
+          placeholder="Название карты"
+          maxLength={param.max && param.type !== 'int' ? param.max : undefined}
+          onCommit={value => commit(key, param, value)}
+        />
+      );
     return (
       <TextInput
         id={id}
@@ -99,11 +113,37 @@ export function StatsFilters({
               typed(key, param, id)
             )}
             {key === 'q' && <small>Enter — найти</small>}
+            {key === 'card_name' && !current(key, param).trim() && (
+              <div className="stats-examples">
+                <small>Начните вводить название (от двух букв) или откройте пример:</small>
+                {cardExamples.map(name => (
+                  <a
+                    key={name}
+                    href={queryHref(query.toString(), { card_name: name, page: null })}
+                    onClick={event => {
+                      if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+                      event.preventDefault();
+                      commit(key, param, name);
+                    }}
+                  >
+                    {name}
+                  </a>
+                ))}
+              </div>
+            )}
           </div>
         );
       })}
       <div className="stats-reset" hidden={!changed}>
-        <Button type="button" variant="ghost" size="lg" onClick={onReset}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="lg"
+          onClick={() => {
+            sent.current = {};
+            onReset();
+          }}
+        >
           Сбросить
         </Button>
       </div>

@@ -448,7 +448,7 @@ export default async function verify(page, root) {
 
   // 8. The card module without a card: the field and the hint, no table.
   await open('card');
-  const field = page.getByRole('searchbox', { name: 'Карта', exact: true });
+  const field = page.getByRole('combobox', { name: 'Карта', exact: true });
   await field.waitFor();
   await page.getByRole('heading', { name: 'Выберите карту' }).waitFor();
   ensure((await page.locator('table').count()) === 0, 'A table without a card');
