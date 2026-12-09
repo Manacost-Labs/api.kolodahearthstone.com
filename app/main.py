@@ -664,6 +664,14 @@ def ops_provider_usage(
     return summary(days=days, provider=provider, source_id=source_id)
 
 
+@app.get("/ops/storage-usage", dependencies=[Depends(require_admin)])
+def ops_storage_usage(response: Response) -> dict:
+    from .storage_usage import storage_usage
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return storage_usage()
+
+
 @app.get("/demo/overview")
 def demo_overview() -> dict:
     return cached_overview()
