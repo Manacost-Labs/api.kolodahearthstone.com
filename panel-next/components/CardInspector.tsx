@@ -6,14 +6,14 @@ import { CaretLeftIcon } from '@phosphor-icons/react/dist/ssr/CaretLeft';
 import { CaretRightIcon } from '@phosphor-icons/react/dist/ssr/CaretRight';
 import { ChartBarIcon } from '@phosphor-icons/react/dist/ssr/ChartBar';
 import { PencilSimpleIcon } from '@phosphor-icons/react/dist/ssr/PencilSimple';
-import { SparkleIcon } from '@phosphor-icons/react/dist/ssr/Sparkle';
 import { cardDetail } from '@/lib/card-detail';
-import { fallbackNote, missingNote, shownLang, withRender, type CardLang } from '@/lib/card-locale';
+import { cardMedia } from '@/lib/card-media';
+import { fallbackNote, missingNote, shownLang, type CardLang } from '@/lib/card-locale';
 import { parseCardText } from '@/lib/card-text';
 import { text } from '@/lib/model';
 import './inspector.css';
 import type { Row } from '@/lib/types';
-import { Artwork } from './Artwork';
+import { CardMedia } from './CardMedia';
 import { CopyButton } from './CopyButton';
 import { RecordHistory, RecordTabs } from './Details';
 import { LocaleSwitch } from './LocaleSwitch';
@@ -21,7 +21,6 @@ import { Modal } from './Modal';
 import { useCardLang, useRowLocales } from './useCardLocale';
 import { StatusBadge, Time } from './ui';
 import { Tabs } from './varylo-ui/navigation/Tabs';
-import { SegmentedControl } from './varylo-ui/navigation/SegmentedControl';
 
 type Props = {
   row: Row;
@@ -86,8 +85,6 @@ export function CardInspector({
 }: Props) {
   const [section, setSection] = useState<'card' | 'history'>('card');
   const detail = cardDetail(row, cardType, tribes);
-  const [golden, setGolden] = useState(false);
-  const showGolden = golden && detail.images.golden.length > 0;
   const { lang, setLang } = useCardLang();
   const rows = useMemo(() => [row], [row]);
   const locales = useRowLocales(rows, lang);
@@ -95,8 +92,12 @@ export function CardInspector({
   const translated = entry.state === 'ok' ? entry : null;
   const shown = shownLang(lang, entry) ?? lang;
   const title = translated ? translated.value.name : detail.name;
-  // The localised render leads the normal version; the golden one is not localised.
-  const images = showGolden ? detail.images.golden : withRender(detail.images.normal, entry);
+  // The render in the chosen language leads the gallery; the other versions are not localised.
+  const media = useMemo(
+    () =>
+      cardMedia(row, translated?.value.renderUrl ? { url: translated.value.renderUrl, lang: shown } : null),
+    [row, translated, shown],
+  );
   const subtitle = translated ? { value: detail.name, lang: 'ru' } : { value: detail.nameEn, lang: 'en' };
   const mainText = translated
     ? { value: translated.value.text, lang: shown }
@@ -162,26 +163,7 @@ export function CardInspector({
           </div>
           <div className="inspector">
             <div className="inspector-media">
-              <div className="inspector-art" data-golden={showGolden || undefined}>
-                <Artwork key={images.join('|')} urls={images} alt={title} />
-              </div>
-              {detail.images.golden.length > 0 && (
-                <SegmentedControl
-                  aria-label="Версия карты"
-                  size="sm"
-                  fullWidth
-                  value={showGolden ? 'golden' : 'normal'}
-                  onValueChange={value => setGolden(value === 'golden')}
-                  options={[
-                    { value: 'normal', label: 'Обычная' },
-                    {
-                      value: 'golden',
-                      label: 'Золотая',
-                      icon: <SparkleIcon size={14} weight="fill" aria-hidden="true" />,
-                    },
-                  ]}
-                />
-              )}
+              <CardMedia items={media} title={title} />
             </div>
             <div className="inspector-body">
               {subtitle.value && subtitle.value !== title && (

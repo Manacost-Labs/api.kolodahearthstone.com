@@ -112,6 +112,19 @@ These three PHP adapters are reachable only through the private
   column with a Russian label and a value without tags or markers; JSON blobs
   and service columns (`local_*`, `*_hash`, `referenced_tags_json`) stay in the
   “JSON API” tab.
+- Card gallery (card inspector, `lib/card-media.ts` + `components/CardMedia.tsx`):
+  the picture of a card is a big stage plus a strip of thumbnails, one per art
+  the record has: the render in the chosen language (“Рендер · EN”, first), “Обычная”,
+  “Полный арт”, “Горизонтальный арт”, “Золотая”, “Сигнатурная”, “Бриллиантовая”
+  and the animated ones (“… · анимация”). A link that several columns hold is
+  shown once; a card with a single picture has no strip. Only the chosen art
+  and the thumbnails are loaded (thumbnails are lazy); a clip is a `<video
+  controls muted preload="none">` with the still frame of its version as
+  `poster` and never autoplays. The strip is a radio group (`role=radio`): arrows,
+  Home and End choose an art and keep the focus in the strip, while the same arrows
+  outside it still page through the cards. “Открыть крупно” opens the chosen art
+  in a second dialog where the arrows page through the arts and Escape closes only
+  that dialog. The chosen version is kept while paging through cards.
 - Card language (catalogue and inspector): the “Язык карт” switch (RU · EN · PL
   · ES; accessible names “Русский”, “Английский”, “Польский”, “Испанский”)
   changes only card data: name, text, flavor and the render. The choice is
