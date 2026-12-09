@@ -15,7 +15,11 @@ from ..source_contracts import (
     HSREPLAY_FRESHNESS_GATED_SOURCE_IDS,
     HSREPLAY_META_FRESHNESS_GATED_SOURCE_IDS,
 )
-from ..source_catalog import next_source_runs, public_catalog_metadata, source_summary
+from ..source_catalog import (
+    public_catalog_metadata,
+    source_schedule_view,
+    source_summary,
+)
 from ..sources import SOURCES
 from ..stale_while_revalidate import StaleWhileRevalidate
 from ..storage import load_status
@@ -125,6 +129,13 @@ class SourceSummary(SourceFreshnessSummary):
     dataset_fetched_at: str | None = None
     upstream_freshness: dict[str, Any] | None = None
     fresh_only_eligible: bool | None = None
+    site_name: str | None = None
+    site_url: str | None = None
+    group_ru: str | None = None
+    title_ru: str | None = None
+    description_ru: str | None = None
+    schedule_label: str | None = None
+    recovery_schedule_label: str | None = None
 
 
 class DatasetSummary(SourceFreshnessSummary):
@@ -585,7 +596,7 @@ def sources(
     ]
     rows: list[dict[str, Any]] = []
     now = datetime.now(UTC)
-    next_runs = next_source_runs(now)
+    next_runs, schedule_labels = source_schedule_view(now)
     for source in selected:
         dataset = public_catalog_metadata(source.id)
         upstream_freshness, fresh_only_eligible = _public_upstream_freshness(
@@ -600,7 +611,13 @@ def sources(
                 "url": source.url,
                 "has_dataset": dataset is not None,
                 "dataset_fetched_at": dataset.get("fetched_at") if dataset else None,
-                **source_summary(source, now=now, next_runs=next_runs, projection=dataset),
+                **source_summary(
+                    source,
+                    now=now,
+                    next_runs=next_runs,
+                    projection=dataset,
+                    schedule_labels=schedule_labels,
+                ),
                 "upstream_freshness": upstream_freshness,
                 "fresh_only_eligible": fresh_only_eligible,
             }
@@ -626,7 +643,7 @@ def sources(
 def datasets() -> Envelope[list[DatasetSummary]]:
     rows: list[dict[str, Any]] = []
     now = datetime.now(UTC)
-    next_runs = next_source_runs(now)
+    next_runs, schedule_labels = source_schedule_view(now)
     for source in SOURCES:
         dataset = public_catalog_metadata(source.id)
         status = load_status(source.id) or {}
@@ -640,7 +657,13 @@ def datasets() -> Envelope[list[DatasetSummary]]:
                 "has_dataset": dataset is not None,
                 "fetched_at": dataset.get("fetched_at") if dataset else None,
                 "state": status.get("state"),
-                **source_summary(source, now=now, next_runs=next_runs, projection=dataset),
+                **source_summary(
+                    source,
+                    now=now,
+                    next_runs=next_runs,
+                    projection=dataset,
+                    schedule_labels=schedule_labels,
+                ),
                 "upstream_freshness": upstream_freshness,
                 "fresh_only_eligible": fresh_only_eligible,
             }

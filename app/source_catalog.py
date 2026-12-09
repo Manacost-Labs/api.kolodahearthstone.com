@@ -16,6 +16,7 @@ from .post_patch_policy import (
     POST_PATCH_BASELINE_LABEL,
     STABLE_PUBLICATION_BASELINE_LABEL,
 )
+from .source_labels_ru import DISABLED_LABEL, NO_SCHEDULE_LABEL, source_labels
 from .source_state import SourceState
 from .sources import STATUS_ONLY_SOURCE_IDS, Source
 from .storage import dataset_path, load_status
@@ -54,7 +55,11 @@ def _age(timestamp: Any, now: datetime) -> float | None:
         return None
 
 
-def next_source_runs(now: datetime) -> dict[str, str]:
+def source_schedule_view(
+    now: datetime,
+) -> tuple[dict[str, str], dict[str, dict[str, str | None]]]:
+    """Build the schedule inventory once: next runs and Russian schedule labels."""
+
     from .parser_control_schedule import build_schedule_inventory
 
     result: dict[str, str] = {}
@@ -66,7 +71,18 @@ def next_source_runs(now: datetime) -> dict[str, str]:
             continue
         for source_id in row.get("sourceIds", []):
             result[source_id] = min(result.get(source_id, next_run), next_run)
-    return result
+    labels = {
+        source_id: {
+            "schedule_label": view.get("schedule"),
+            "recovery_schedule_label": view.get("recoverySchedule"),
+        }
+        for source_id, view in inventory.get("sources", {}).items()
+    }
+    return result, labels
+
+
+def next_source_runs(now: datetime) -> dict[str, str]:
+    return source_schedule_view(now)[0]
 
 
 def upstream_pending_status(source_id: str, status: dict[str, Any]) -> bool:
@@ -91,6 +107,7 @@ def source_summary(
     now: datetime,
     next_runs: dict[str, str],
     projection: dict[str, Any] | None,
+    schedule_labels: dict[str, dict[str, str | None]] | None = None,
 ) -> dict[str, Any]:
     status = load_status(source.id) or {}
     enabled = source_operationally_enabled(source.id)
@@ -119,7 +136,19 @@ def source_summary(
     )
     from .source_diagnostics import failure_diagnostics
 
+    if schedule_labels is None:
+        schedule_labels = source_schedule_view(now)[1]
+    labels = schedule_labels.get(source.id) or {}
     return {
+        **source_labels(source),
+        "schedule_label": (
+            (labels.get("schedule_label") or NO_SCHEDULE_LABEL)
+            if enabled
+            else DISABLED_LABEL
+        ),
+        "recovery_schedule_label": (
+            labels.get("recovery_schedule_label") if enabled else None
+        ),
         "enabled": enabled,
         "freshness_state": freshness,
         "stale": stale,
