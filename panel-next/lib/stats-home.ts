@@ -265,7 +265,7 @@ export type AttentionSource = {
   site: string;
   statusLabel: string;
   tone: string;
-  /** The page «Источники данных» narrowed to this source: its Russian title (the page searches by title) and its site. */
+  /** The page «Источники данных» narrowed to exactly this source (`source=<source_id>`). */
   href: string;
 };
 export type SourcesBlock = {
@@ -310,17 +310,14 @@ export function buildSources(result: HomeResult): SourcesBlock {
   const attention = flagged.slice(0, ATTENTION_LIMIT).map(({ row, status }) => {
     const id = text(row.source_id);
     const title = text(row.title) || id || 'Источник без названия';
-    const site = text(row.site) || text(row.site_name);
-    // The page searches titles (`rows_q`, not ids) and narrows by site, so title + site is exactly one source.
-    const params = new URLSearchParams({ rows_q: text(row.title) || id });
-    if (site) params.set('site', site);
     return {
       id,
       title,
       site: text(row.site_name),
       statusLabel: text(row.status_label) || status,
       tone: text(row.tone) || 'warning',
-      href: sourcesPageHref + (params.get('rows_q') ? '&' + params.toString() : ''),
+      // `source=<id>` is the exact filter of the page: one source, its details open (`rows_q` matches substrings).
+      href: sourcesPageHref + (id ? '&source=' + encodeURIComponent(id) : ''),
     };
   });
   return { ...base, status: 'ok', message: '', kpis, attention, attentionTotal: flagged.length };

@@ -127,11 +127,11 @@ export default async function verify(page, root, fixture) {
   await sourcesBlock.getByRole('link', { name: /Источники данных/ }).click(); // 1 click
   await page.waitForFunction(() => location.search.includes('action=sources'));
   await open(1440);
-  // A row leads to exactly that source on the page «Источники данных»: one row, with its title.
+  // A row leads to exactly that source on the page «Источники данных» (`source=<id>`): one row, its details open.
   const firstRow = page.getByRole('region', { name: 'Сбор данных' }).locator('[data-source]').first();
   const rowTitle = (await firstRow.locator('b').innerText()).trim();
   await firstRow.click();
-  await page.waitForFunction(() => location.search.includes('rows_q='));
+  await page.waitForFunction(() => location.search.includes('source='));
   const list = page.getByRole('main');
   await list.getByText(/Показано \d+ из 14 источников/).waitFor();
   ensure(
@@ -142,6 +142,8 @@ export default async function verify(page, root, fixture) {
     (await list.getByRole('button', { name: rowTitle, exact: true }).count()) === 1,
     'No row «' + rowTitle + '»',
   );
+  // The details of exactly this source are open at once.
+  await page.getByRole('dialog', { name: rowTitle }).waitFor();
   // «И ещё N» opens the filter «Требуют внимания»: all eight of them, not all fourteen.
   await open(1440);
   await page
