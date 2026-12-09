@@ -5,6 +5,19 @@ export default async function verify(page, root, output) {
   const ensure = (condition, message) => {
     if (!condition) throw Error(message);
   };
+  // The playwright-cli `run-code` sandbox has no URL/URLSearchParams: plain string parsing of the address.
+  const query = address => {
+    const map = new Map();
+    for (const pair of (address.split('#')[0].split('?')[1] ?? '').split('&')) {
+      if (!pair) continue;
+      const [key, ...rest] = pair.split('=');
+      map.set(decodeURIComponent(key), decodeURIComponent(rest.join('=').replace(/\+/g, ' ')));
+    }
+    return {
+      get: name => (map.has(name) ? map.get(name) : null),
+      has: name => map.has(name),
+    };
+  };
   const settled = () =>
     page.waitForFunction(
       () => document.querySelector('.catalog-results')?.getAttribute('aria-busy') === 'false',
@@ -36,7 +49,7 @@ export default async function verify(page, root, output) {
     await page.evaluate(() => window.uxInput === document.querySelector('input[name=q]')),
     'Search node was remounted',
   );
-  ensure(new URL(page.url()).searchParams.get('q') === 'BG_FIXTURE_2', 'Latest search did not win');
+  ensure(query(page.url()).get('q') === 'BG_FIXTURE_2', 'Latest search did not win');
   checks.searchAndStaleResponses = true;
   await load('view=grid');
   await page.getByRole('combobox', { name: 'Уровень таверны' }).click();
@@ -45,17 +58,15 @@ export default async function verify(page, root, output) {
   await page.getByRole('option', { name: 'Зверь', exact: true }).click();
   await settled();
   ensure(
-    new URL(page.url()).searchParams.get('tier') === '2' &&
-      new URL(page.url()).searchParams.get('creature_type') === 'beast',
+    query(page.url()).get('tier') === '2' && query(page.url()).get('creature_type') === 'beast',
     'Rapid filter changes overwrote one another',
   );
   checks.rapidFilters = true;
   await load('view=grid');
   const searches = [];
   const track = request => {
-    const url = new URL(request.url());
-    if (url.searchParams.get('q') === 'BG_FIXTURE_24' && url.searchParams.has('_rsc'))
-      searches.push(url.href);
+    const params = query(request.url());
+    if (params.get('q') === 'BG_FIXTURE_24' && params.has('_rsc')) searches.push(request.url());
   };
   page.on('request', track);
   await search.fill('BG_FIXTURE_24');
@@ -71,10 +82,10 @@ export default async function verify(page, root, output) {
     .getByRole('button', { name: 'Страница 2', exact: true })
     .click();
   await settled();
-  ensure(new URL(page.url()).searchParams.get('page') === '2', 'Pagination did not navigate');
+  ensure(query(page.url()).get('page') === '2', 'Pagination did not navigate');
   await page.goBack();
   await settled();
-  ensure(!new URL(page.url()).searchParams.has('page'), 'Browser Back did not restore the previous page');
+  ensure(!query(page.url()).has('page'), 'Browser Back did not restore the previous page');
   checks.history = true;
   await page
     .getByRole('navigation', { name: 'Страницы каталога' })
@@ -86,7 +97,7 @@ export default async function verify(page, root, output) {
   await settled();
   await page.waitForTimeout(750);
   ensure(
-    !new URL(page.url()).searchParams.has('q') && !new URL(page.url()).searchParams.has('page'),
+    !query(page.url()).has('q') && !query(page.url()).has('page'),
     'An old debounce overrode browser Back',
   );
   checks.backCancelsDebounce = true;
@@ -103,10 +114,10 @@ export default async function verify(page, root, output) {
   const originalY = await page.evaluate(() => window.scrollY);
   await page
     .getByRole('navigation', { name: 'Разделы панели' })
-    .getByRole('link', { name: 'Реестр источников' })
+    .getByRole('link', { name: 'Источники данных' })
     .click();
   await page.waitForFunction(
-    () => location.search.includes('action=analytics') && document.querySelector('.analytics-layout'),
+    () => location.search.includes('action=sources') && document.querySelector('#panel-main h1'),
   );
   ensure(
     await page.evaluate(() => window.uxHeader === document.querySelector('.ui-app-shell__header')),
@@ -127,16 +138,13 @@ export default async function verify(page, root, output) {
   await search.fill('UNSENT_SEARCH');
   await page
     .getByRole('navigation', { name: 'Разделы панели' })
-    .getByRole('link', { name: 'Реестр источников' })
+    .getByRole('link', { name: 'Источники данных' })
     .click();
   await page.waitForFunction(
-    () => location.search.includes('action=analytics') && document.querySelector('.analytics-layout'),
+    () => location.search.includes('action=sources') && document.querySelector('#panel-main h1'),
   );
   await page.waitForTimeout(750);
-  ensure(
-    new URL(page.url()).searchParams.get('action') === 'analytics',
-    'A search timer overrode section navigation',
-  );
+  ensure(query(page.url()).get('action') === 'sources', 'A search timer overrode section navigation');
   await page
     .getByRole('navigation', { name: 'Разделы панели' })
     .getByRole('link', { name: 'Поля сражений' })
@@ -165,10 +173,11 @@ export default async function verify(page, root, output) {
     await page.getByRole('radio', { name, exact: true }).click();
     await settled();
     ensure((await page.locator(selector).count()) > 0, 'View did not change: ' + name);
-    const view = new URL(page.url()).searchParams.get('view');
-    await page.goto(root + '/');
+    const view = query(page.url()).get('view');
+    // The bare `/` is the overview since the navigation rework; the catalogue is `/?action=list`.
+    await page.goto(root + '/?action=list');
     await settled();
-    ensure(new URL(page.url()).searchParams.get('view') === view, 'Remembered view did not load: ' + view);
+    ensure(query(page.url()).get('view') === view, 'Remembered view did not load: ' + view);
   }
   checks.allViewModesRemembered = true;
   await search.fill('НЕТ_ТАКОЙ_КАРТЫ');
@@ -216,6 +225,75 @@ export default async function verify(page, root, output) {
   checks.reducedMotion = true;
   // Closing a shared card uses asynchronous Back; wait for its URL before navigating again.
   await page.waitForFunction(() => !new URLSearchParams(location.search).has('card'));
+  // ---- card inspector (E25 S7): groups, Russian values, no tags, all fields open ----------------------
+  // Fixture card CORE_EX1_012 carries engine codes (MINION, LEGENDARY, DEATHRATTLE, CORE) and tagged text.
+  for (const [width, height] of [
+    [1440, 900],
+    [390, 844],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await load('card_type=constructed&view=grid&card=CORE_EX1_012');
+    const dialog = page.getByRole('dialog');
+    await dialog.waitFor();
+    await dialog.getByRole('heading', { name: 'Параметры', exact: true }).waitFor();
+    for (const group of ['Основное', 'Параметры', 'Текст', 'Идентификаторы', 'Ещё'])
+      ensure(
+        await dialog.getByRole('heading', { name: group, exact: true }).isVisible(),
+        'No group «' + group + '» at ' + width,
+      );
+    const shown = await dialog.innerText();
+    for (const word of [
+      'Предсмертный хрип',
+      'Урон от заклинаний',
+      'Основные наборы',
+      'Легендарная',
+      'Нежить',
+    ])
+      ensure(shown.includes(word), 'Card tab misses «' + word + '» at ' + width);
+    const codes = shown
+      .replaceAll('CORE_EX1_012', '')
+      .split(/[^A-Za-z0-9_]+/)
+      .filter(token => token !== 'JSON' && /^[A-Z][A-Z0-9_]{3,}$/.test(token));
+    ensure(codes.length === 0, 'Latin codes on the card tab at ' + width + ': ' + codes.join(', '));
+    ensure(!/[<>]|\[x\]/.test(shown), 'Tags or markers on the card tab at ' + width);
+    const keywords = await dialog
+      .getByRole('list', { name: 'Механики' })
+      .getByRole('listitem')
+      .allInnerTexts();
+    ensure(keywords.join('|') === 'Предсмертный хрип|Урон от заклинаний', 'Keywords: ' + keywords.join('|'));
+    const flavor = dialog.locator('.inspector-flavor');
+    ensure(
+      (await flavor.innerText()).replace(/\u00a0/g, ' ') ===
+        'Он отвечает за ежегодный кровавый бал в Монастыре Алого ордена.',
+      'Flavor text: ' + (await flavor.innerText()),
+    );
+    ensure(
+      (await flavor.evaluate(node => getComputedStyle(node).fontStyle)) === 'italic',
+      'Flavor is not italic',
+    );
+    // «Все поля» is open with no click: Russian labels, text without tags; service columns only in JSON.
+    const fields = dialog.getByRole('tabpanel', { name: 'Все поля' });
+    ensure(await fields.isVisible(), 'All fields are hidden at ' + width);
+    const list = await fields.innerText();
+    ensure(list.includes('Текст RU') && list.includes('Основные наборы'), 'All fields lack Russian labels');
+    ensure(
+      list.includes('Предсмертный хрип: вы берёте карту.') && !/[<>]|\[x\]/.test(list),
+      'text_ru is not readable in all fields',
+    );
+    ensure(!list.includes('f3a9c2d1') && !list.includes('referenced_tags'), 'Service columns in all fields');
+    await dialog.getByRole('tab', { name: 'JSON API' }).click();
+    const json = await dialog.locator('pre').innerText();
+    ensure(json.includes('"source_hash": "f3a9c2d1"'), 'Service columns are missing from JSON API');
+    ensure(
+      !(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)),
+      'Horizontal scroll at ' + width,
+    );
+    await dialog.getByRole('tab', { name: 'Все поля' }).click();
+    await page.screenshot({ path: output + '/inspector-' + width + '.png' });
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+  }
+  checks.cardInspectorGroups = true;
   await page.goto(root + '/?view=tiles&q=__fixture_error__');
   await page.getByRole('heading', { name: 'Не удалось загрузить панель' }).waitFor();
   ensure(

@@ -1,0 +1,61 @@
+/* Card inspector: groups of the «Карточка» tab. Tokens come from app/globals.css; nothing there is overridden. */
+.inspector-group {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.inspector-group__title {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.inspector-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0 var(--space-4);
+  margin: 0;
+}
+.inspector-facts > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+.inspector-facts dt {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.inspector-facts dd {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.inspector-ids code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.inspector-flavor {
+  font-style: italic;
+}
+.inspector-more .field-text {
+  white-space: pre-line;
+}
+.inspector-more .facts-note {
+  margin: var(--space-3) 0 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+@media (max-width: 760px) {
+  .inspector-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

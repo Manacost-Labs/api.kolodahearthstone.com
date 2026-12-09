@@ -94,6 +94,18 @@ These three PHP adapters are reachable only through the private
   `|4(ход,хода,ходов)` resolve to the form for the number written before them.
   The text is built from React elements; markup from data is never inserted
   into the DOM.
+- Card inspector, tab “Карточка”, is split into groups: “Основное” (type, class,
+  rarity, set, formats, pool), “Параметры” (cost, attack, health, armor,
+  durability, tier), “Текст” (text, flavor, keywords), “Идентификаторы” (Card ID,
+  DBF, golden version, with a copy button) and “Ещё” (artist, Wiki, updated).
+  Sets, keywords, spell schools, types and tribes read in Russian
+  (`lib/card-labels.ts`, `lib/format.ts`); engine tags (`TRIGGER_VISUAL`, `AURA`)
+  are dropped, and a code the dictionaries do not know is never a badge: it is
+  listed under “Идентификаторы” as “… (код)”. Flavor goes through the same
+  parser as the text. “Все поля” (always open, no collapsed block) shows every
+  column with a Russian label and a value without tags or markers; JSON blobs
+  and service columns (`local_*`, `*_hash`, `referenced_tags_json`) stay in the
+  “JSON API” tab.
 - Card language (catalogue and inspector): the “Язык карт” switch (RU · EN · PL
   · ES; accessible names “Русский”, “Английский”, “Польский”, “Испанский”)
   changes only card data: name, text, flavor and the render. The choice is
