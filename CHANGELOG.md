@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Панель (panel-next): `/` открывает обзор с данными, а не каталог Полей сражений.
+  Меню из четырёх групп («Статистика», «Каталог карт», «Источники данных»,
+  «Настройки»); три похожих пункта («Источники», «Реестр источников»,
+  «Провайдеры») заменены одной страницей `/?action=sources` с вкладками
+  `tab=list|costs|runs`. Старые адреса `?action=parsers` и
+  `?action=analytics&stats=overview|providers` перенаправляются на неё с
+  сохранением параметров; каталог открывается по `?action=list…` и по прежним
+  параметрам (`card_type`, `view`, `card` и др.). Деплоится только `panel-next`.
 - Статистика героев Полей сражений по срезам (HSReplay): новый pipeline
   `hsreplay_battlegrounds_hero_stats` и `GET /v1/battlegrounds/heroes/stats`
   (`mmr`, `period`, `sort`, `limit`, `offset`, весь срез одним ответом) и

@@ -127,21 +127,40 @@ These three PHP adapters are reachable only through the private
 
 ## Navigation and page states
 
-- The sidebar has four groups: **Каталог** (fifteen categories) and
-  **Статистика** (five groups: «Стандарт и Вольный», «Поля сражений», «Арена»,
-  «Карты», «Патчи»), then **Мониторинг** (Источники, Реестр источников,
-  Провайдеры) and **Управление** (API-токены, Переводы Wiki). Catalogue and
-  statistics unfold on their own pages (or by hand), so monitoring stays above
-  the fold elsewhere. The breadcrumb names the same group and item as the
-  sidebar; in the card editor it links back to the catalogue address the
-  editor was opened from.
+- `/` without `action` and without catalogue parameters opens the overview
+  («Статистика · Сводка»), not the card catalogue. The catalogue is any link
+  with `action=list` (canonical form `/?action=list…`) or with one of its
+  parameters (`card_type`, `q`, `card`, `view`, `page`, `per_page`, `tier`,
+  `creature_type`, `pool`, `duos`, `constructed_format`, `rarity`, `media`); the
+  `hs_catalog_view` redirect applies to the catalogue only. The brand in the
+  header leads to the overview.
+- The sidebar has four groups, all in Russian: **Статистика** (Обзор,
+  «Стандарт и Вольный», «Поля сражений», «Арена», «Карты», «Патчи»), **Каталог
+  карт** (the categories; unfolded only on catalogue pages), **Источники данных**
+  (one item) and **Настройки** (API-токены, Переводы Wiki). Any statistics mode,
+  the catalogue and «Источники данных» are at most two clicks from `/`. The
+  breadcrumb and Ctrl+K use the same names (Ctrl+K lists «Обзор», «Источники
+  данных», «Каталог карт» and the categories). In the card editor the breadcrumb
+  links back to the catalogue address the editor was opened from.
+- «Источники данных» is one page, `/?action=sources`, with the tabs
+  `tab=list` (default, «Все источники»: the old registry `overview`), `costs`
+  («Расходы»: the old `providers`) and `runs` («Запуски»: the old parsers page).
+  Old addresses redirect with their parameters kept: `?action=parsers…` →
+  `?action=sources&tab=runs…`; `?action=analytics&stats=overview…` →
+  `?action=sources…`; `?action=analytics&stats=providers…` →
+  `?action=sources&tab=costs…` (`lib/navigation.ts`, `legacySourcesRedirect`).
+  The page is the async server component `components/sources/SourcesPage.tsx`
+  (takes the query string, loads its own data); `app/page.tsx` only calls it, so
+  the source table of E25 S10 replaces the content of `components/sources/` without
+  touching the page or the menu.
 - Statistics modules are placed by `panel-next/lib/stats-sections.ts`: group,
   order and short tab names. A group page shows Valyro `Tabs` with only the
-  modules of that group (groups with one module have no tabs). The registry
-  and providers are the monitoring pages, without tabs. A registry module the
+  modules of that group (groups with one module have no tabs). The modules
+  `overview`, `providers` and the future `sources` belong to «Источники данных»
+  and are in no statistics group and not in «Прочее». A registry module the
   map does not know lands in the «Прочее» group (menu item and tabs appear on
   their own), so it is never lost; `tests/stats-sections.test.ts` covers this.
-  `/?action=analytics` without `stats` opens «Мета»; old
+  `/?action=analytics` without `stats` opens the overview; old
   `/?action=analytics&stats=<key>` links keep working. The page heading stays
   the registry title of the module.
 - Meta view (`panel-next/components/stats/MetaView.tsx`, registered in
