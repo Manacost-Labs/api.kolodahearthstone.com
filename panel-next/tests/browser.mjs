@@ -93,7 +93,6 @@ checks.details = await evaluate(
 );
 checks.cardUrl = await evaluate('new URLSearchParams(location.search).get("card")');
 assert.equal(checks.cardUrl, 'BG_FIXTURE_1');
-await click('.inspector-more summary');
 await click('#detail-tab-json');
 checks.api = await evaluate('[...document.querySelectorAll(".api-links a")].map(a=>a.getAttribute("href"))');
 assert.equal(

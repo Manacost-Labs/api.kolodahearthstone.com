@@ -11,6 +11,7 @@ import { Artwork } from './Artwork';
 import { Value } from './ui';
 import { CardHistoryFamily } from './CardHistory';
 import { historyIdentity } from '@/lib/card-history';
+import { type FieldView, readableFields } from '@/lib/card-detail';
 const isVideo = (url: string) => /\.(mp4|webm)(\?|$)/i.test(url);
 
 /** The change history of one record, without the surrounding data tabs. */
@@ -32,19 +33,25 @@ export function RecordTabs({
   apiBase,
   initialTab = 'data',
   withHistory = true,
+  cardFields = false,
 }: {
   row: Row;
   apiBase?: string;
   initialTab?: string;
   /** False where the change history already has its own place (the card inspector). */
   withHistory?: boolean;
+  /** A card record: readable «Все поля» (Russian values, no tags, service columns left to «JSON API»). */
+  cardFields?: boolean;
 }) {
   const [tab, setTab] = useState(initialTab);
   const [preview, setPreview] = useState<{ label: string; url: string } | null>(null);
   const images = imagesFrom(row);
+  const fields: FieldView[] = cardFields
+    ? readableFields(row)
+    : Object.entries(row).map(([key, value]) => ({ key, label: fieldLabel(key), value }));
   const identity = withHistory ? historyIdentity(row, apiBase) : null;
   const tabs = [
-    ['data', 'Данные'],
+    ['data', cardFields ? 'Все поля' : 'Данные'],
     ['images', `Изображения · ${images.length}`],
     ['json', 'JSON API'],
     ...(identity ? [['history', 'История']] : []),
@@ -90,15 +97,24 @@ export function RecordTabs({
         hidden={tab !== 'data'}
       >
         <dl className="facts">
-          {Object.entries(row).map(([key, value]) => (
-            <div key={key}>
-              <dt>{fieldLabel(key)}</dt>
+          {fields.map(field => (
+            <div key={field.key}>
+              <dt>{field.label}</dt>
               <dd>
-                <Value value={value} name={key} row={row} />
+                {field.text === undefined ? (
+                  <Value value={field.value} name={field.key} row={row} />
+                ) : field.text ? (
+                  <span className="field-text">{field.text}</span>
+                ) : (
+                  <span className="value-empty">—</span>
+                )}
               </dd>
             </div>
           ))}
         </dl>
+        {cardFields && (
+          <p className="facts-note">Служебные поля и вложенные данные — во вкладке «JSON API».</p>
+        )}
       </section>
       <section
         role="tabpanel"
