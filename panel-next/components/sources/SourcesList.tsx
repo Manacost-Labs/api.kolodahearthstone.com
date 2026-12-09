@@ -15,8 +15,10 @@ import {
   statusOptions,
   sumKnown,
   writeState,
+  type Outside,
   type SourceRow,
   type SourcesState,
+  type Volume,
 } from '@/lib/sources-view';
 import type { AnalyticsData } from '@/lib/types';
 import { KpiCard } from '../ui';
@@ -24,7 +26,9 @@ import { Button } from '../varylo-ui/basic/Button';
 import { Select } from '../varylo-ui/forms/Select';
 import { TextInput } from '../varylo-ui/forms/TextInput';
 import { SourceDetails, SourceStatus } from './SourceDetails';
+import { SourcesOutside } from './SourcesOutside';
 import { SourcesRefresh } from './SourcesRefresh';
+import { SourcesVolume } from './SourcesVolume';
 
 // A KPI that is also a filter: it applies the status of the same name (the counts match the list by construction).
 const kpiFilters: Record<string, string> = { working: 'ok', attention: 'attention', disabled: 'disabled' };
@@ -92,11 +96,18 @@ export function SourcesList({
   rows,
   initial,
   serverNow,
+  outside,
+  volume,
+  totalCostUsd,
 }: {
   data: AnalyticsData;
   rows: SourceRow[];
   initial: SourcesState;
   serverNow: number;
+  /** Collectors outside the registry and the provider total; `null` while provider usage is unavailable. */
+  outside: Outside | null;
+  volume: Volume | null;
+  totalCostUsd: number | null;
 }) {
   const ids = useId();
   const [state, setState] = useState(initial);
@@ -163,6 +174,7 @@ export function SourcesList({
           })}
         </div>
       </section>
+      {volume && <SourcesVolume volume={volume} headingId={ids + '-volume'} />}
       <form
         className="sources-filters"
         role="search"
@@ -286,6 +298,9 @@ export function SourcesList({
             </section>
           ))}
         </div>
+      )}
+      {outside && !isFiltered(state) && (
+        <SourcesOutside outside={outside} totalCostUsd={totalCostUsd} headingId={ids + '-outside'} />
       )}
       <SourceDetails
         row={selected ?? shown.current}

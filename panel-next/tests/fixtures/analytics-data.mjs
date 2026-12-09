@@ -355,6 +355,104 @@ const formatBytes = bytes => {
   }
   return (unit === 0 ? String(bytes) : value.toFixed(1).replace('.', ',')) + ' ' + units[unit];
 };
+// Collectors outside the registry (S17 #220) and the volume parts: what PHP builds from /ops/provider-usage
+// (`unregistered`) and /ops/storage-usage + storage_summary.php. Sums are literals that add up on purpose.
+const outsideItems = [
+  {
+    label: 'Радар баланса',
+    sources: 1,
+    requests: 1882,
+    failed: 12,
+    traffic_bytes: 412_000_000,
+    cost_usd: 67.8129,
+  },
+  {
+    label: 'HSGuru: каталог колод',
+    sources: 14,
+    requests: 40176,
+    failed: 310,
+    traffic_bytes: 2_100_000_000,
+    cost_usd: 6.2379,
+  },
+  {
+    label: 'HSReplay: арена по классам',
+    sources: 11,
+    requests: 987,
+    failed: 4,
+    traffic_bytes: 90_000_000,
+    cost_usd: 0.5619,
+  },
+  {
+    label: 'Прочие сборщики',
+    sources: 10,
+    requests: 504,
+    failed: 0,
+    traffic_bytes: 12_000_000,
+    cost_usd: 0.2074,
+  },
+];
+const outsideLine = providerCost => ({
+  requests: sum(outsideItems, 'requests'),
+  failed: sum(outsideItems, 'failed'),
+  traffic_bytes: sum(outsideItems, 'traffic_bytes'),
+  cost_usd: round(sum(outsideItems, 'cost_usd'), 4),
+  items: outsideItems.map(item => ({ ...item, share: round(item.cost_usd / providerCost, 4) })),
+});
+const GiB = 1024 ** 3;
+const volumeParts = [
+  {
+    key: 'media',
+    label: 'Картинки и арты',
+    bytes: 6 * GiB,
+    measured_at: '2026-11-19T10:00:00+00:00',
+    items: [
+      ['Арты карт', 2.5 * GiB],
+      ['Золотые карты', 1.5 * GiB],
+      ['Рендеры карт', 1 * GiB],
+      ['Плитки карт', 0.5 * GiB],
+      ['Образы героев', 0.25 * GiB],
+      ['Картинки истории карт', 0.125 * GiB],
+      ['Питомцы', 0.0625 * GiB],
+      ['Загруженные файлы', 0.0625 * GiB],
+    ],
+  },
+  {
+    key: 'catalog',
+    label: 'База каталога',
+    bytes: 3 * GiB,
+    measured_at: '2026-11-19T10:05:00+00:00',
+    items: [
+      ['История карт', 1.5 * GiB],
+      ['Локализации', 1 * GiB],
+      ['Конструкт', 0.5 * GiB],
+    ],
+  },
+  {
+    key: 'data',
+    label: 'Данные API',
+    bytes: 0,
+    measured_at: null,
+    items: [
+      ['Данные источников', 0],
+      ['Разобранные матчи', 1 * GiB],
+      ['Резервные копии', 0.5 * GiB],
+      ['Кэши и логи', 0.25 * GiB],
+    ],
+  },
+].map(part => ({ ...part, items: part.items.map(([label, bytes]) => ({ label, bytes })) }));
+// «Данные источников» is the KPI «Объём данных» (the sum of the registry rows), so the parts add up to the KPIs.
+const volumeAnswer = sourcesBytes => {
+  const parts = volumeParts.map(part =>
+    part.key === 'data'
+      ? {
+          ...part,
+          items: part.items.map((item, index) => (index === 0 ? { ...item, bytes: sourcesBytes } : item)),
+          bytes: sourcesBytes + sum(part.items.slice(1), 'bytes'),
+        }
+      : part,
+  );
+  return { total_bytes: sum(parts, 'bytes'), complete: true, missing: [], parts };
+};
 const sourcesAnswer = search => {
   const status = search.get('status') || 'all';
   const site = (search.get('site') || '').toLowerCase();
@@ -375,7 +473,26 @@ const sourcesAnswer = search => {
   const traffic = sum(rows, 'traffic_bytes_30d');
   const cost = round(sum(rows, 'cost_usd_30d'), 6);
   const storage = sum(rows, 'storage_bytes');
+  const unfiltered = status === 'all' && !site && !needle;
+  // Provider totals are global: the registry rows plus the collectors outside it, whatever the filter.
+  const everything = sourceRows();
+  const providerCost = round(sum(everything, 'cost_usd_30d') + sum(outsideItems, 'cost_usd'), 6);
+  const outside = outsideLine(providerCost);
+  const spend = {
+    requests: requests + (unfiltered ? outside.requests : 0),
+    traffic: traffic + (unfiltered ? outside.traffic_bytes : 0),
+    cost: round(cost + (unfiltered ? outside.cost_usd : 0), 6),
+  };
+  const volume = volumeAnswer(sum(everything, 'storage_bytes'));
   return {
+    outside_registry: outside,
+    usage_totals: {
+      requests: sum(everything, 'requests_30d') + outside.requests,
+      failed: sum(everything, 'failed_30d') + outside.failed,
+      traffic_bytes: sum(everything, 'traffic_bytes_30d') + outside.traffic_bytes,
+      cost_usd: providerCost,
+    },
+    volume,
     columns: [
       column('title', 'Источник'),
       column('site_name', 'Сайт'),
@@ -408,25 +525,46 @@ const sourcesAnswer = search => {
       {
         key: 'requests_30d',
         label: 'Запросов за 30 дней',
-        value: String(requests).replace(/\B(?=(\d{3})+$)/g, ' '),
+        value: String(spend.requests).replace(/\B(?=(\d{3})+$)/g, ' '),
         type: 'text',
-        raw: requests,
+        raw: spend.requests,
       },
       {
         key: 'traffic_30d',
         label: 'Трафик за 30 дней',
-        value: formatBytes(traffic),
+        value: formatBytes(spend.traffic),
         type: 'text',
-        raw: traffic,
+        raw: spend.traffic,
       },
       {
         key: 'cost_30d',
         label: 'Расход за 30 дней, $',
-        value: '$' + cost.toFixed(2),
+        value: '$' + spend.cost.toFixed(2),
         type: 'text',
-        raw: cost,
+        raw: spend.cost,
       },
       { key: 'storage', label: 'Объём данных', value: formatBytes(storage), type: 'text', raw: storage },
+      {
+        key: 'media',
+        label: 'Картинки и арты',
+        value: formatBytes(volumeParts[0].bytes),
+        type: 'text',
+        raw: volumeParts[0].bytes,
+      },
+      {
+        key: 'catalog_db',
+        label: 'База каталога',
+        value: formatBytes(volumeParts[1].bytes),
+        type: 'text',
+        raw: volumeParts[1].bytes,
+      },
+      {
+        key: 'storage_total',
+        label: 'Всего занято',
+        value: formatBytes(volume.total_bytes),
+        type: 'text',
+        raw: volume.total_bytes,
+      },
     ],
   };
 };

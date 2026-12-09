@@ -248,3 +248,142 @@ export function expiryLabel(row: SourceRow, now: number): string | null {
 export function thresholdLabel(hours: number | null): string {
   return hours === null ? '—' : spanLabel(hours * 3_600_000);
 }
+
+/** A collector that spends provider budget but is not in the registry (`outside_registry.items` of the module). */
+export interface OutsideItem {
+  label: string;
+  /** How many ledger ids (variants) stand behind the name. */
+  sources: number;
+  requests: number;
+  failed: number;
+  trafficBytes: number;
+  costUsd: number;
+  /** Share of the provider totals, 0..1. */
+  share: number | null;
+}
+
+export interface Outside {
+  requests: number;
+  failed: number;
+  trafficBytes: number;
+  costUsd: number;
+  items: OutsideItem[];
+}
+
+const count = (value: unknown): number => {
+  const number = amount(value);
+  return number !== null && number >= 0 ? number : 0;
+};
+
+/** The block `outside_registry`; `null` when the module could not read provider usage. */
+export function toOutside(value: unknown): Outside | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const line = value as Record<string, unknown>;
+  const items: OutsideItem[] = [];
+  for (const raw of Array.isArray(line.items) ? line.items : []) {
+    if (typeof raw !== 'object' || raw === null) continue;
+    const item = raw as Record<string, unknown>;
+    const label = text(item.label);
+    if (!label) continue;
+    items.push({
+      label,
+      sources: count(item.sources),
+      requests: count(item.requests),
+      failed: count(item.failed),
+      trafficBytes: count(item.traffic_bytes),
+      costUsd: count(item.cost_usd),
+      share: amount(item.share),
+    });
+  }
+  return {
+    requests: count(line.requests),
+    failed: count(line.failed),
+    trafficBytes: count(line.traffic_bytes),
+    costUsd: count(line.cost_usd),
+    items,
+  };
+}
+
+/** «74,4 %»; a small non-zero share is never rounded down to zero. */
+export function shareLabel(share: number | null): string {
+  if (share === null) return '—';
+  if (share <= 0) return '0 %';
+  if (share < 0.001) return 'меньше 0,1 %';
+  return `${(share * 100).toLocaleString('ru-RU', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} %`;
+}
+
+export interface VolumeItem {
+  label: string;
+  bytes: number;
+}
+export interface VolumePart {
+  key: string;
+  label: string;
+  bytes: number;
+  measuredAt: string | null;
+  items: VolumeItem[];
+}
+export interface Volume {
+  /** `null` while a part is not measured: a partial sum would look like the whole. */
+  totalBytes: number | null;
+  parts: VolumePart[];
+  missing: string[];
+}
+
+/** The block `volume` of the module: pictures, catalogue database and API data with one total. */
+export function toVolume(value: unknown): Volume | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const block = value as Record<string, unknown>;
+  const parts: VolumePart[] = [];
+  for (const raw of Array.isArray(block.parts) ? block.parts : []) {
+    if (typeof raw !== 'object' || raw === null) continue;
+    const part = raw as Record<string, unknown>;
+    const bytes = amount(part.bytes);
+    if (!text(part.key) || !text(part.label) || bytes === null) continue;
+    const items: VolumeItem[] = [];
+    for (const entry of Array.isArray(part.items) ? part.items : []) {
+      const item = (typeof entry === 'object' && entry !== null ? entry : {}) as Record<string, unknown>;
+      const itemBytes = amount(item.bytes);
+      if (text(item.label) && itemBytes !== null) items.push({ label: text(item.label), bytes: itemBytes });
+    }
+    parts.push({
+      key: text(part.key),
+      label: text(part.label),
+      bytes,
+      measuredAt: text(part.measured_at) || null,
+      items,
+    });
+  }
+  return {
+    totalBytes: amount(block.total_bytes),
+    parts,
+    missing: (Array.isArray(block.missing) ? block.missing : []).map(text).filter(Boolean),
+  };
+}
+
+/** The `limit` biggest items and one line «Ещё N» with the sum of the others, so the lines still add up. */
+export function withRest(items: VolumeItem[], limit: number): VolumeItem[] {
+  const sorted = [...items].sort((a, b) => b.bytes - a.bytes);
+  if (sorted.length <= limit) return sorted;
+  const rest = sorted.slice(limit);
+  return [
+    ...sorted.slice(0, limit),
+    { label: `Ещё ${rest.length}`, bytes: rest.reduce((sum, item) => sum + item.bytes, 0) },
+  ];
+}
+
+/** Bytes as the KPI cards write them (panel/lib/analytics.php `analytics_format_bytes`): one decimal from a kilobyte up. */
+export function volumeBytes(bytes: number): string {
+  const units = ['Б', 'КБ', 'МБ', 'ГБ'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const number =
+    unit === 0
+      ? String(bytes)
+      : value.toLocaleString('ru-RU', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  return `${number} ${units[unit]}`;
+}
