@@ -1817,7 +1817,7 @@ curl -L "https://api.kolodahearthstone.com/api/bg/compositions/screenshot/latest
 | `GET` | `/health/premium` | Проверка локального premium auth состояния. |
 | `GET` | `/health/premium?live=true` | Live-probe HSReplay/VS premium endpoints. |
 | `GET` | `/ops/summary` | Сводка событий refresh за период. |
-| `GET` | `/ops/provider-usage` | Учёт вызовов платных провайдеров парсинга по дням. |
+| `GET` | `/ops/provider-usage` | Учёт вызовов платных провайдеров парсинга по дням; `by_source` — полный расход по источникам реестра. |
 | `GET` | `/ops/events` | Журнал событий refresh с фильтрами. |
 | `GET` | `/ops/trace/{trace_id}` | Timeline одного source trace. |
 | `GET` | `/ops/run/{run_id}` | Timeline одного refresh run. |

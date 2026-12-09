@@ -9,6 +9,8 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from fastapi.testclient import TestClient
 
 from app import provider_usage
@@ -279,3 +281,100 @@ def test_ops_endpoint_requires_admin(ledger, monkeypatch) -> None:
         headers={"X-API-Key": "secret"},
     )
     assert bad.status_code == 422
+
+
+def _registry_ids() -> list[str]:
+    from app.sources import SOURCES
+
+    return [source.id for source in SOURCES]
+
+
+def test_by_source_is_full_and_folds_subkinds_into_registry_id(ledger) -> None:
+    registry = _registry_ids()
+    assert len(registry) > 60
+    # More distinct registry sources than the legacy top-50 cut-off.
+    for source_id in registry[:60]:
+        record("decodo", status=200, content="x" * 10, cost=1, source_id=source_id)
+    record(
+        "scrape_do",
+        status=200,
+        content="p" * 100,
+        cost=5,
+        source_id=f"{registry[0]}:page",
+    )
+    record("decodo", status=403, cost=0, source_id=f"{registry[0]}:page:2")
+    record("decodo", status=200, content="u" * 7, cost=1, source_id="not_in_registry")
+    record("decodo", status=200, content="n" * 3, cost=1)  # no attribution
+
+    result = provider_usage.summary(days=7)
+    assert len(result["sources"]) <= 50  # legacy field unchanged
+    by_source = {item["source_id"]: item for item in result["by_source"]}
+    assert all(registry[i] in by_source for i in range(60))
+    assert not any(":" in key for key in by_source)
+    folded = by_source[registry[0]]
+    assert folded["total"] == 3 and folded["failed"] == 1
+    assert folded["registered"] is True
+    outside = by_source[provider_usage.OUTSIDE_REGISTRY]
+    assert outside["registered"] is False
+    assert outside["total"] == 2 and outside["bytes"] == 10
+    for field in ("total", "success", "failed", "bytes"):
+        assert sum(i[field] for i in result["by_source"]) == result["totals"][field]
+    assert sum(i["cost_usd"] for i in result["by_source"]) == pytest.approx(
+        result["totals"]["cost_usd"], abs=1e-3
+    )
+    for field in (
+        "success_rate",
+        "avg_ms",
+        "p95_ms",
+        "cost_units",
+        "usd_per_1k_success",
+    ):
+        assert field in folded
+
+
+def test_by_source_respects_source_id_filter(ledger) -> None:
+    registry = _registry_ids()
+    record("decodo", status=200, content="x", cost=1, source_id=f"{registry[1]}:page")
+    record("decodo", status=200, content="x", cost=1, source_id=registry[2])
+    result = provider_usage.summary(days=7, source_id=f"{registry[1]}:page")
+    assert [i["source_id"] for i in result["by_source"]] == [registry[1]]
+
+
+@settings(max_examples=60, deadline=None)
+@given(
+    st.lists(
+        st.tuples(
+            st.sampled_from(["a", "b", "c", "zzz", "", "a:page", "b:x:y", "zzz:page"]),
+            st.sampled_from(["success", "failed"]),
+            st.integers(0, 5000),
+            st.integers(0, 10_000),
+            st.floats(0, 50, allow_nan=False),
+        ),
+        max_size=40,
+    )
+)
+def test_by_source_partition_property(items) -> None:
+    prices = {"decodo": {"unit": "gb", "usd_per_unit": 0.5, "basis": "default"}}
+    data = [
+        {
+            "provider": "decodo",
+            "source_id": sid or None,
+            "outcome": outcome,
+            "duration_ms": ms,
+            "bytes": size,
+            "cost": cost,
+        }
+        for sid, outcome, ms, size, cost in items
+    ]
+    out = provider_usage._by_source(data, prices, {"a", "b", "c"})
+    keys = [row["source_id"] for row in out]
+    assert len(keys) == len(set(keys))
+    assert all(":" not in key for key in keys)
+    assert sum(row["total"] for row in out) == len(data)
+    assert sum(row["bytes"] for row in out) == sum(r["bytes"] for r in data)
+    assert sum(row["failed"] for row in out) == sum(
+        r["outcome"] == "failed" for r in data
+    )
+    assert all(
+        (row["source_id"] in {"a", "b", "c"}) == row["registered"] for row in out
+    )
