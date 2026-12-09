@@ -55,7 +55,384 @@ const count = (label, value) => ({ key: 'rows', label, value, type: 'number' });
 const games = value => ({ key: 'games', label: 'Игр в выборке', value, type: 'number' });
 const column = (key, label, type = 'text') => ({ key, label, type });
 
+// Module `sources` (panel/lib/source_inventory.php): one row per source, one status, KPI summed from the rows.
+// 14 rows cover every status; `null` is what PHP sends when an API answer (storage, summary) is missing.
+const sourceStatuses = {
+  ok: ['Работает', 'good'],
+  degraded: ['Данные свежие, последний сбор с ошибкой', 'warning'],
+  provisional: ['Предварительные данные', 'info'],
+  waiting: ['Ждём публикацию у источника', 'info'],
+  stale: ['Устарело', 'warning'],
+  missing: ['Нет данных', 'bad'],
+  disabled: ['Отключён', 'neutral'],
+};
+const sourceSites = {
+  hsguru: ['HSGuru', 'https://www.hsguru.com'],
+  hsreplay: ['HSReplay', 'https://hsreplay.net'],
+  firestone: ['Firestone', 'https://www.firestoneapp.com'],
+  blizzard: ['Blizzard', 'https://hearthstone.blizzard.com'],
+  heartharena: ['HearthArena', 'https://www.heartharena.com'],
+};
+const hour = 3600000;
+const sourceDefs = [
+  [
+    'ok',
+    'hsguru',
+    'Мета',
+    'Мета Standard, Legend',
+    'Архетипы HSGuru: винрейт и популярность.',
+    'Каждый час в :25',
+    1,
+    1.5,
+    720,
+    4,
+    31200,
+    1.248,
+    52428800,
+    6400,
+  ],
+  [
+    'ok',
+    'hsreplay',
+    'Рейтинговая игра',
+    'Архетипы HSReplay, Legend',
+    'Архетипы рейтинговой игры.',
+    'Каждые 3 часа',
+    2,
+    1,
+    360,
+    0,
+    8400000,
+    0.84,
+    18874368,
+    5200,
+  ],
+  [
+    'ok',
+    'firestone',
+    'Поля сражений',
+    'Герои Полей сражений, топ 5 %, 7 дней',
+    'Статистика героев Полей сражений.',
+    'Каждые 6 часов',
+    3,
+    3,
+    1440,
+    12,
+    95000000,
+    2.1,
+    210763776,
+    12800,
+  ],
+  [
+    'ok',
+    'hsguru',
+    'Матчапы',
+    'Матчапы HSGuru, Diamond–Legend',
+    'Матрица матчапов архетипов.',
+    'Каждый час в :25',
+    1,
+    2,
+    24,
+    0,
+    0,
+    0,
+    1048576,
+    null,
+  ],
+  [
+    'degraded',
+    'hsreplay',
+    'Рейтинговая игра',
+    'Карты HSReplay, Wild Legend, 1 день',
+    'Винрейт карт в рейтинговой игре.',
+    'Каждые 3 часа',
+    4,
+    4,
+    360,
+    18,
+    9100000,
+    0.91,
+    7340032,
+    8100,
+  ],
+  [
+    'degraded',
+    'firestone',
+    'Поля сражений',
+    'Карты Полей сражений, ранг 1–2',
+    'Статистика карт Полей сражений.',
+    'Каждые 6 часов',
+    5,
+    5,
+    720,
+    31,
+    66000000,
+    1.32,
+    132120576,
+    9700,
+  ],
+  [
+    'provisional',
+    'hsguru',
+    'Колоды стримеров',
+    'Колоды стримеров, Legend 1000',
+    'Свежие колоды стримеров.',
+    'Каждые 2 часа',
+    1.5,
+    1,
+    120,
+    2,
+    1200000,
+    0.12,
+    2097152,
+    3100,
+  ],
+  [
+    'provisional',
+    'heartharena',
+    'Арена',
+    'Оценки карт арены',
+    'Рейтинг карт для арены.',
+    'Раз в сутки',
+    20,
+    4,
+    1440,
+    0,
+    0,
+    0,
+    524288,
+    null,
+  ],
+  [
+    'waiting',
+    'hsreplay',
+    'Рейтинговая игра',
+    'Колоды HSReplay, Legend',
+    'Колоды рейтинговой игры.',
+    'Каждые 3 часа',
+    8,
+    2,
+    360,
+    6,
+    2100000,
+    0.21,
+    13631488,
+    7300,
+  ],
+  [
+    'stale',
+    'firestone',
+    'Поля сражений',
+    'Квесты Полей сражений, 7 дней',
+    'Статистика наград за квесты.',
+    'Каждые 6 часов',
+    80,
+    3,
+    24,
+    44,
+    5400000,
+    0.54,
+    1572864,
+    21000,
+  ],
+  [
+    'stale',
+    'blizzard',
+    'Таблицы лидеров',
+    'Таблица лидеров Поля сражений',
+    'Топ игроков по рейтингу.',
+    'Каждый час в :10',
+    50,
+    1,
+    48,
+    3,
+    640000,
+    0,
+    471859200,
+    2400,
+  ],
+  [
+    'missing',
+    'hsguru',
+    'Весёлые колоды',
+    'Весёлые колоды HSGuru',
+    'Необычные колоды сообщества.',
+    'Раз в сутки',
+    null,
+    6,
+    72,
+    9,
+    0,
+    0,
+    0,
+    null,
+  ],
+  [
+    'disabled',
+    'hsreplay',
+    'Потасовка',
+    'Потасовка HSReplay',
+    'Статистика колод потасовки.',
+    'Отключён',
+    400,
+    null,
+    168,
+    0,
+    0,
+    0,
+    262144,
+    null,
+  ],
+  [
+    'disabled',
+    'firestone',
+    'Поля сражений',
+    'Герои Полей сражений, топ 50 %, 30 дней',
+    'Статистика героев Полей сражений.',
+    'Отключён',
+    300,
+    null,
+    720,
+    0,
+    0,
+    0,
+    3145728,
+    null,
+  ],
+];
+const sourceRows = () =>
+  sourceDefs.map((d, i) => {
+    const [
+      status,
+      site,
+      group,
+      title,
+      description,
+      schedule,
+      ageHours,
+      nextHours,
+      staleAfter,
+      failed,
+      traffic,
+      cost,
+      storage,
+      duration,
+    ] = d;
+    const [label, tone] = sourceStatuses[status];
+    const requests =
+      status === 'disabled' || traffic === 0 ? (failed ? failed + 40 : 0) : Math.round(traffic / 9000);
+    return {
+      source_id: `fixture_source_${String(i + 1).padStart(2, '0')}`,
+      title,
+      site,
+      site_name: sourceSites[site][0],
+      site_url: sourceSites[site][1],
+      url: `${sourceSites[site][1]}/fixture/${i + 1}`,
+      group,
+      description,
+      schedule,
+      last_success_at: ageHours == null ? null : new Date(Date.parse(asOf) - ageHours * hour).toISOString(),
+      next_run_at: nextHours == null ? null : new Date(Date.parse(asOf) + nextHours * hour).toISOString(),
+      stale_after_hours: staleAfter,
+      status,
+      status_label: label,
+      tone,
+      requests_30d: requests,
+      failed_30d: failed,
+      traffic_bytes_30d: traffic,
+      cost_usd_30d: cost,
+      storage_bytes: storage,
+      last_duration_ms: duration,
+    };
+  });
+const formatBytes = bytes => {
+  const units = ['Б', 'КБ', 'МБ', 'ГБ'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return (unit === 0 ? String(bytes) : value.toFixed(1).replace('.', ',')) + ' ' + units[unit];
+};
+const sourcesAnswer = search => {
+  const status = search.get('status') || 'all';
+  const site = (search.get('site') || '').toLowerCase();
+  const needle = (search.get('q') || '').trim().toLowerCase();
+  const rows = sourceRows().filter(
+    row =>
+      (status === 'all' || row.status === status) &&
+      (!site || row.site === site || row.site_name.toLowerCase() === site) &&
+      (!needle ||
+        [row.title, row.site_name, row.group, row.description, row.schedule, row.source_id].some(v =>
+          v.toLowerCase().includes(needle),
+        )),
+  );
+  const working = rows.filter(row => row.status === 'ok').length;
+  const disabled = rows.filter(row => row.status === 'disabled').length;
+  const attention = rows.length - working - disabled;
+  const requests = sum(rows, 'requests_30d');
+  const traffic = sum(rows, 'traffic_bytes_30d');
+  const cost = round(sum(rows, 'cost_usd_30d'), 6);
+  const storage = sum(rows, 'storage_bytes');
+  return {
+    columns: [
+      column('title', 'Источник'),
+      column('site_name', 'Сайт'),
+      column('group', 'Раздел'),
+      column('schedule', 'Как часто'),
+      column('last_success_at', 'Последний успех', 'date'),
+      column('next_run_at', 'Следующий запуск', 'date'),
+      column('status_label', 'Статус'),
+      column('requests_30d', 'Запросов за 30 дней', 'number'),
+      column('failed_30d', 'Неудачных', 'number'),
+      column('traffic_bytes_30d', 'Трафик, байт', 'number'),
+      column('cost_usd_30d', 'Расход, $', 'number'),
+      column('storage_bytes', 'Объём, байт', 'number'),
+      column('last_duration_ms', 'Длительность, мс', 'number'),
+    ],
+    rows,
+    total: rows.length,
+    warnings: [],
+    summary: [
+      { key: 'sources', label: 'Источников', value: rows.length, type: 'number' },
+      { key: 'working', label: 'Работают', value: working, type: 'number', tone: 'good' },
+      {
+        key: 'attention',
+        label: 'Требуют внимания',
+        value: attention,
+        type: 'number',
+        tone: attention ? 'warning' : 'neutral',
+      },
+      { key: 'disabled', label: 'Отключены', value: disabled, type: 'number', tone: 'neutral' },
+      {
+        key: 'requests_30d',
+        label: 'Запросов за 30 дней',
+        value: String(requests).replace(/\B(?=(\d{3})+$)/g, ' '),
+        type: 'text',
+        raw: requests,
+      },
+      {
+        key: 'traffic_30d',
+        label: 'Трафик за 30 дней',
+        value: formatBytes(traffic),
+        type: 'text',
+        raw: traffic,
+      },
+      {
+        key: 'cost_30d',
+        label: 'Расход за 30 дней, $',
+        value: '$' + cost.toFixed(2),
+        type: 'text',
+        raw: cost,
+      },
+      { key: 'storage', label: 'Объём данных', value: formatBytes(storage), type: 'text', raw: storage },
+    ],
+  };
+};
+
 const modules = {
+  sources: sourcesAnswer,
   meta: () => {
     const rows = make(53, 11, (i, r) => ({
       // Row 2 has a name without a class word: its icon must come from `class_name` (#107).
@@ -341,7 +718,7 @@ export function moduleAnswer(module, definition, search) {
   let rows = built.rows;
   if (needle)
     rows = rows.filter(row =>
-      String(row.name ?? row.archetype ?? '')
+      String(row.name ?? row.archetype ?? row.title ?? '')
         .toLowerCase()
         .includes(needle),
     );

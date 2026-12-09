@@ -48,7 +48,7 @@ export default async function verify(page, root, fixture) {
   await page.goto(root + '/?action=list');
   const sidebar = page.getByRole('navigation', { name: 'Разделы панели' });
   await sidebar.getByRole('button', { name: 'Статистика', exact: true }).click(); // 1
-  await sidebar.getByRole('link', { name: 'Сводка', exact: true }).click(); // 2
+  await sidebar.getByRole('link', { name: 'Обзор', exact: true }).click(); // 2
   await page.getByRole('heading', { level: 1, name: 'Статистика · Сводка' }).waitFor();
   await card('wild').click(); // 3
   await page.waitForFunction(

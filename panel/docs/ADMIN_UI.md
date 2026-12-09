@@ -127,21 +127,40 @@ These three PHP adapters are reachable only through the private
 
 ## Navigation and page states
 
-- The sidebar has four groups: **Каталог** (fifteen categories) and
-  **Статистика** (five groups: «Стандарт и Вольный», «Поля сражений», «Арена»,
-  «Карты», «Патчи»), then **Мониторинг** (Источники, Реестр источников,
-  Провайдеры) and **Управление** (API-токены, Переводы Wiki). Catalogue and
-  statistics unfold on their own pages (or by hand), so monitoring stays above
-  the fold elsewhere. The breadcrumb names the same group and item as the
-  sidebar; in the card editor it links back to the catalogue address the
-  editor was opened from.
+- `/` without `action` and without catalogue parameters opens the overview
+  («Статистика · Сводка»), not the card catalogue. The catalogue is any link
+  with `action=list` (canonical form `/?action=list…`) or with one of its
+  parameters (`card_type`, `q`, `card`, `view`, `page`, `per_page`, `tier`,
+  `creature_type`, `pool`, `duos`, `constructed_format`, `rarity`, `media`); the
+  `hs_catalog_view` redirect applies to the catalogue only. The brand in the
+  header leads to the overview.
+- The sidebar has four groups, all in Russian: **Статистика** (Обзор,
+  «Стандарт и Вольный», «Поля сражений», «Арена», «Карты», «Патчи»), **Каталог
+  карт** (the categories; unfolded only on catalogue pages), **Источники данных**
+  (one item) and **Настройки** (API-токены, Переводы Wiki). Any statistics mode,
+  the catalogue and «Источники данных» are at most two clicks from `/`. The
+  breadcrumb and Ctrl+K use the same names (Ctrl+K lists «Обзор», «Источники
+  данных», «Каталог карт» and the categories). In the card editor the breadcrumb
+  links back to the catalogue address the editor was opened from.
+- «Источники данных» is one page, `/?action=sources`, with the tabs
+  `tab=list` (default, «Все источники»: the old registry `overview`), `costs`
+  («Расходы»: the old `providers`) and `runs` («Запуски»: the old parsers page).
+  Old addresses redirect with their parameters kept: `?action=parsers…` →
+  `?action=sources&tab=runs…`; `?action=analytics&stats=overview…` →
+  `?action=sources…`; `?action=analytics&stats=providers…` →
+  `?action=sources&tab=costs…` (`lib/navigation.ts`, `legacySourcesRedirect`).
+  The page is the async server component `components/sources/SourcesPage.tsx`
+  (takes the query string, loads its own data); `app/page.tsx` only calls it, so
+  the source table of E25 S10 replaces the content of `components/sources/` without
+  touching the page or the menu.
 - Statistics modules are placed by `panel-next/lib/stats-sections.ts`: group,
   order and short tab names. A group page shows Valyro `Tabs` with only the
-  modules of that group (groups with one module have no tabs). The registry
-  and providers are the monitoring pages, without tabs. A registry module the
+  modules of that group (groups with one module have no tabs). The modules
+  `overview`, `providers` and the future `sources` belong to «Источники данных»
+  and are in no statistics group and not in «Прочее». A registry module the
   map does not know lands in the «Прочее» group (menu item and tabs appear on
   their own), so it is never lost; `tests/stats-sections.test.ts` covers this.
-  `/?action=analytics` without `stats` opens «Мета»; old
+  `/?action=analytics` without `stats` opens the overview; old
   `/?action=analytics&stats=<key>` links keep working. The page heading stays
   the registry title of the module.
 - Meta view (`panel-next/components/stats/MetaView.tsx`, registered in
@@ -236,6 +255,45 @@ These three PHP adapters are reachable only through the private
   (a future plan is never overdue, under five minutes late is «сейчас», five
   minutes or more is always «просрочен на …»). The page behaviour above is
   covered by `panel-next/tests/ux-browser.mjs` on fixtures.
+
+## Module `sources` (inventory of data sources)
+
+`analytics.php?module=sources` (`lib/source_inventory.php`, read-only) returns
+one row per source from four Data API answers: `/v1/sources` (ttl 60, the row
+skeleton), `/ops/provider-usage?days=30` (ttl 300, `by_source` requests,
+failures, traffic and cost), `/ops/storage-usage` (ttl 600, stored bytes) and
+`/ops/summary?since_hours=72` (ttl 300, `vulnerabilities[].last_duration_ms`).
+A failure of any request except `/v1/sources` leaves its fields `null` and adds
+a Russian text to `warnings` (HTTP 200); a `/v1/sources` failure is a 502.
+Fields added by the API labels slice (`site_name`, `site_url`, `group_ru`,
+`title_ru`, `description_ru`, `schedule_label`) fall back to the site and
+category names in Russian on an older API. Parameters: `q` (text over title,
+site, group, description, schedule and id), `status` (`all` or a status key),
+`site` (site id or name).
+
+Row: `source_id` (links and filters only, never shown), `title`, `site`,
+`site_name`, `site_url`, `url`, `group`, `description`, `schedule`,
+`last_success_at`, `next_run_at`, `stale_after_hours`, `status`,
+`status_label`, `tone`, `requests_30d`, `failed_30d`, `traffic_bytes_30d`,
+`cost_usd_30d`, `storage_bytes`, `last_duration_ms` (`null` = no data; a source
+without provider calls has `0`). `summary` is computed from the returned rows:
+Источников, Работают, Требуют внимания, Отключены (Работают + Требуют внимания
++ Отключены = Источников), Запросов, Трафик, Расход ($) и Объём данных; the
+money and size KPI carry the raw number in `raw`. One function decides the
+status; conditions run in this order:
+
+| Condition | `status` | Label | `tone` |
+| --- | --- | --- | --- |
+| `enabled = false` | `disabled` | Отключён | neutral |
+| `freshness_state = upstream_pending` | `waiting` | Ждём публикацию у источника | info |
+| `freshness_state = missing` | `missing` | Нет данных | bad |
+| `freshness_state = stale` | `stale` | Устарело | warning |
+| fresh data, `diagnostics.reason` is not `none` | `degraded` | Данные свежие, последний сбор с ошибкой | warning |
+| `freshness_state = provisional` | `provisional` | Предварительные данные | info |
+| otherwise | `ok` | Работает | good |
+
+Tests: `php panel/tests/source_inventory_test.php` (saved answers, no network).
+Fixtures for the UI: `panel-next/tests/fixtures/analytics-data.mjs` (`sources`).
 
 ## Adding a statistics module
 

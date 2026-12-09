@@ -6,7 +6,8 @@ import {
   groupTabs,
   isStatsHome,
   menuIdOf,
-  monitoringModules,
+  sourceModules,
+  sourcesMenuId,
   otherGroup,
   placeOf,
   resolveModule,
@@ -26,19 +27,22 @@ test('five statistics groups in menu order, each module in exactly one place', (
     statsGroups.map(group => group.label),
     ['Стандарт и Вольный', 'Поля сражений', 'Арена', 'Карты', 'Патчи'],
   );
-  const keys = [...statsGroups.flatMap(group => group.modules), ...monitoringModules].map(item => item.key);
+  const keys = statsGroups.flatMap(group => group.modules).map(item => item.key);
   assert.equal(new Set(keys).size, keys.length);
+  // The source modules are not in any group.
+  for (const { key } of sourceModules) assert.equal(keys.includes(key), false, key);
 });
 
-test('every one of the 13 registry modules has a place and none falls into «Прочее»', () => {
-  assert.equal(Object.keys(registry).length, 13);
+// `sources` (S4 #191) lives on «Источники данных» (S3 #190): no registry module falls into «Прочее».
+test('every one of the 14 registry modules has a place and none falls into «Прочее»', () => {
+  assert.equal(Object.keys(registry).length, 14);
   assert.equal(otherGroup(registry), null);
   for (const key of Object.keys(registry)) {
     const place = placeOf(key, registry);
     const listed =
       place.section === 'statistics'
         ? place.group.modules.some(item => item.key === key)
-        : monitoringModules.some(item => item.key === key);
+        : sourceModules.some(item => item.key === key);
     assert.ok(listed, key);
   }
 });
@@ -61,12 +65,22 @@ test('the tabs of a group carry the short names and only the modules of that gro
   for (const group of statsGroups) for (const tab of groupTabs(group, registry)) assert.ok(registry[tab.key]);
 });
 
-test('monitoring pages are not in any statistics group', () => {
-  for (const { key } of monitoringModules) {
-    assert.equal(placeOf(key, registry).section, 'monitoring');
-    assert.equal(menuIdOf(key, registry), 'stats:' + key);
-    assert.equal(groupLabelOf(key, registry), 'Мониторинг');
+test('source modules belong to «Источники данных»: no statistics group, no «Прочее», own addresses', () => {
+  assert.deepEqual(
+    sourceModules.map(item => item.key),
+    ['overview', 'providers', 'sources'],
+  );
+  for (const { key } of sourceModules) {
+    assert.equal(placeOf(key, registry).section, 'sources');
+    assert.equal(menuIdOf(key, registry), sourcesMenuId);
+    assert.equal(groupLabelOf(key, registry), 'Источники данных');
   }
+  assert.equal(statsHref('overview'), '/?action=sources');
+  assert.equal(statsHref('sources'), '/?action=sources');
+  assert.equal(statsHref('providers'), '/?action=sources&tab=costs');
+  // The future `sources` module (S4) and the old ones never fall into «Прочее».
+  const extended = { ...registry, sources: { title: 'Источники' } };
+  assert.equal(otherGroup(extended), null);
   assert.equal(
     statsGroups.some(group => group.modules.some(item => item.key === 'overview')),
     false,
@@ -100,7 +114,7 @@ test('a link without `stats` opens the summary; old links and unknown keys still
 });
 
 test('the summary has its own address and menu id; no module collides with it', () => {
-  assert.equal(statsHomeHref, '/?action=analytics');
+  assert.equal(statsHomeHref, '/');
   assert.equal(statsHref(statsHomeKey), statsHomeHref);
   assert.equal(statsHref('meta'), '/?action=analytics&stats=meta');
   assert.equal(statsHomeMenuId, 'stats:home');

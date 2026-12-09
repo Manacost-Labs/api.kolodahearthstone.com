@@ -87,15 +87,22 @@ export type RowLocales = {
 };
 
 /**
- * Localisations of a set of rows in `lang`. Russian is the panel's own data and needs no request.
+ * Localisations of a set of rows in `lang`. Russian is the panel's own data and needs no request,
+ * except for the rows `needsRussian` picks (those without a picture of their own: the catalogue asks
+ * `ruRU` for their render). In Russian a row that is not loaded yet, or cannot be, stays `panel`.
  * Rows without an id or DBF are "missing"; the unfinished requests are cancelled when the set or the
  * language changes.
  */
-export function useRowLocales(rows: Row[], lang: CardLang): RowLocales {
+export function useRowLocales(rows: Row[], lang: CardLang, needsRussian?: (row: Row) => boolean): RowLocales {
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   const [round, nextRound] = useReducer((n: number) => n + 1, 0);
   const [failedKeys, setFailedKeys] = useState<ReadonlySet<string>>(new Set());
-  const lookups = useMemo(() => rows.map(rowLookup), [rows]);
+  const needsRef = useRef(needsRussian);
+  needsRef.current = needsRussian;
+  const lookups = useMemo(
+    () => (lang === 'ru' ? rows.filter(row => needsRef.current?.(row) ?? false) : rows).map(rowLookup),
+    [rows, lang],
+  );
   // A stable signature: the set is the same while its ids are.
   const signature = lookups.map(lookup => (lookup ? lookupKey(lookup) : '-')).join('|');
   const latest = useRef(lookups);
@@ -103,7 +110,6 @@ export function useRowLocales(rows: Row[], lang: CardLang): RowLocales {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `signature` (the set of ids) and `round` (a retry) restart the loads; the rows themselves come from the ref
   useEffect(() => {
-    if (lang === 'ru') return;
     const controller = new AbortController();
     const seen = new Set<string>();
     for (const lookup of latest.current) {
@@ -135,16 +141,18 @@ export function useRowLocales(rows: Row[], lang: CardLang): RowLocales {
 
   // Not memoised: the cache fills without the arguments changing, and each render reads it afresh.
   const of = (row: Row): RowLocale => {
-    if (lang === 'ru') return { state: 'panel' };
+    if (lang === 'ru' && !(needsRef.current?.(row) ?? false)) return { state: 'panel' };
     const lookup: Lookup | null = rowLookup(row);
-    if (!lookup) return { state: 'missing' };
+    if (!lookup) return lang === 'ru' ? { state: 'panel' } : { state: 'missing' };
     const settled = sharedLoader().peek(lang, lookup);
-    if (settled) return settled.state === 'ok' ? { state: 'ok', value: settled.value } : { state: 'missing' };
+    if (settled?.state === 'ok') return { state: 'ok', value: settled.value };
+    if (lang === 'ru') return { state: 'panel' };
+    if (settled) return { state: 'missing' };
     return failedKeys.has(lang + '|' + lookupKey(lookup)) ? { state: 'error' } : { state: 'loading' };
   };
 
   const failed = useMemo(() => {
-    if (lang === 'ru') return 0;
+    if (lang === 'ru') return 0; // a missing Russian render is not worth a status line
     const keys = new Set<string>();
     for (const lookup of lookups) {
       if (!lookup) continue;
