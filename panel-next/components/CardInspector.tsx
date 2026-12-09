@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { ArrowSquareOutIcon } from '@phosphor-icons/react/dist/ssr/ArrowSquareOut';
 import { CaretLeftIcon } from '@phosphor-icons/react/dist/ssr/CaretLeft';
@@ -11,6 +11,7 @@ import { cardDetail } from '@/lib/card-detail';
 import { fallbackNote, missingNote, shownLang, withRender, type CardLang } from '@/lib/card-locale';
 import { parseCardText } from '@/lib/card-text';
 import { text } from '@/lib/model';
+import './inspector.css';
 import type { Row } from '@/lib/types';
 import { Artwork } from './Artwork';
 import { CopyButton } from './CopyButton';
@@ -50,6 +51,26 @@ function CardText({ value, lang }: { value: string; lang: CardLang }) {
     offset += 1;
   }
   return nodes;
+}
+
+function Group({
+  title,
+  className,
+  children,
+}: {
+  title: string;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  const id = useId();
+  return (
+    <section className={['inspector-group', className].filter(Boolean).join(' ')} aria-labelledby={id}>
+      <h3 id={id} className="inspector-group__title">
+        {title}
+      </h3>
+      {children}
+    </section>
+  );
 }
 
 export function CardInspector({
@@ -168,79 +189,101 @@ export function CardInspector({
                   {subtitle.value}
                 </p>
               )}
-              <div className="inspector-badges">
-                {detail.badges.map(badge => (
-                  <StatusBadge key={badge.label} label={badge.label} tone={badge.tone ?? 'neutral'} />
-                ))}
-              </div>
+              {detail.main.length > 0 && (
+                <Group title="Основное" className="inspector-main">
+                  <dl className="inspector-facts">
+                    {detail.main.map(item => (
+                      <div key={item.key} data-fact={item.key}>
+                        <dt>{item.label}</dt>
+                        <dd>
+                          {item.tone && item.tone !== 'neutral' ? (
+                            <StatusBadge label={item.value} tone={item.tone} />
+                          ) : (
+                            item.value
+                          )}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </Group>
+              )}
               {detail.stats.length > 0 && (
-                <dl className="inspector-stats">
-                  {detail.stats.map(stat => (
-                    <div key={stat.key} data-stat={stat.key}>
-                      <dt>{stat.label}</dt>
-                      <dd>{stat.value}</dd>
-                    </div>
-                  ))}
-                </dl>
+                <Group title="Параметры">
+                  <dl className="inspector-stats">
+                    {detail.stats.map(stat => (
+                      <div key={stat.key} data-stat={stat.key}>
+                        <dt>{stat.label}</dt>
+                        <dd>{stat.value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </Group>
               )}
               {(mainText.value || detail.mechanics.length > 0 || secondText.value || flavor) && (
-                <section className="inspector-text" aria-label="Текст карты">
-                  {mainText.value && (
-                    <p lang={mainText.lang}>
-                      <CardText value={mainText.value} lang={mainText.lang} />
-                    </p>
-                  )}
-                  {detail.mechanics.length > 0 && (
-                    <ul className="mechanics" aria-label="Механики">
-                      {detail.mechanics.map(mechanic => (
-                        <li key={mechanic}>{mechanic}</li>
-                      ))}
-                    </ul>
-                  )}
-                  {secondText.value && (
-                    <p className="inspector-text__en" lang={secondText.lang}>
-                      <CardText value={secondText.value} lang={secondText.lang} />
-                    </p>
-                  )}
-                  {flavor && (
-                    <p className="inspector-flavor" lang={translated ? shown : undefined}>
-                      {flavor}
-                    </p>
-                  )}
-                </section>
+                <Group title="Текст">
+                  <div className="inspector-text">
+                    {mainText.value && (
+                      <p lang={mainText.lang}>
+                        <CardText value={mainText.value} lang={mainText.lang} />
+                      </p>
+                    )}
+                    {detail.mechanics.length > 0 && (
+                      <ul className="mechanics" aria-label="Механики">
+                        {detail.mechanics.map(mechanic => (
+                          <li key={mechanic}>{mechanic}</li>
+                        ))}
+                      </ul>
+                    )}
+                    {secondText.value && (
+                      <p className="inspector-text__en" lang={secondText.lang}>
+                        <CardText value={secondText.value} lang={secondText.lang} />
+                      </p>
+                    )}
+                    {flavor && (
+                      <p className="inspector-flavor" lang={translated ? shown : 'ru'}>
+                        <CardText value={flavor} lang={translated ? shown : 'ru'} />
+                      </p>
+                    )}
+                  </div>
+                </Group>
               )}
               {detail.ids.length > 0 && (
-                <dl className="inspector-ids">
-                  {detail.ids.map(id => (
-                    <div key={id.label}>
-                      <dt>{id.label}</dt>
-                      <dd>
-                        <code>{id.value}</code>
-                        <CopyButton value={id.value} label={id.label} />
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
+                <Group title="Идентификаторы">
+                  <dl className="inspector-ids">
+                    {detail.ids.map(id => (
+                      <div key={id.label}>
+                        <dt>{id.label}</dt>
+                        <dd>
+                          <code>{id.value}</code>
+                          {id.copy && <CopyButton value={id.value} label={id.label} />}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </Group>
               )}
-              <p className="inspector-meta">
-                {Boolean(detail.updatedAt) && (
-                  <span>
-                    Обновлено <Time value={detail.updatedAt} relative />
-                  </span>
-                )}
-                {detail.artist && <span>Художник: {detail.artist}</span>}
-                {detail.wikiUrl && (
-                  <a href={detail.wikiUrl} target="_blank" rel="noopener noreferrer">
-                    Wiki <ArrowSquareOutIcon size={13} aria-hidden="true" />
-                  </a>
-                )}
-              </p>
+              {(Boolean(detail.updatedAt) || detail.artist || detail.wikiUrl) && (
+                <Group title="Ещё">
+                  <p className="inspector-meta">
+                    {Boolean(detail.updatedAt) && (
+                      <span>
+                        Обновлено <Time value={detail.updatedAt} relative />
+                      </span>
+                    )}
+                    {detail.artist && <span>Художник: {detail.artist}</span>}
+                    {detail.wikiUrl && (
+                      <a href={detail.wikiUrl} target="_blank" rel="noopener noreferrer">
+                        Wiki <ArrowSquareOutIcon size={13} aria-hidden="true" />
+                      </a>
+                    )}
+                  </p>
+                </Group>
+              )}
             </div>
           </div>
-          <details className="inspector-more">
-            <summary>Все поля, изображения и JSON API</summary>
-            <RecordTabs row={row} apiBase={apiBase} withHistory={false} />
-          </details>
+          <section className="inspector-more" aria-label="Все поля, изображения и JSON API">
+            <RecordTabs row={row} apiBase={apiBase} withHistory={false} cardFields />
+          </section>
           <footer className="inspector-footer">
             {(onPrev || onNext) && (
               <div className="inspector-nav">

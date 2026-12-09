@@ -1,18 +1,19 @@
-import { getPage, getSession, serverData, serverResult } from '@/lib/backend';
-import { analyticsRequest } from '@/lib/analytics-query';
+import { getPage, getSession, serverData } from '@/lib/backend';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { matchesCard } from '@/lib/card-detail';
 import { catalogView, defaultPageSize } from '@/lib/catalog-state';
+import { cardLangCookieName, redirectLang } from '@/lib/card-locale';
 import { Catalog } from '@/components/Catalog';
-import { Analytics } from '@/components/Analytics';
-import { Parsers } from '@/components/Parsers';
+import { AnalyticsModulePage } from '@/components/AnalyticsModulePage';
+import { SourcesPage } from '@/components/sources/SourcesPage';
 import { Tokens } from '@/components/Tokens';
 import { Editor } from '@/components/Editor';
 import { Terms } from '@/components/Terms';
 import { isStatsHome, resolveModule } from '@/lib/stats-sections';
+import { legacySourcesRedirect, panelAction } from '@/lib/navigation';
 import { StatsHome } from '@/components/stats/StatsHome';
-import type { AnalyticsData, AnalyticsModule, Row } from '@/lib/types';
+import type { AnalyticsModule, Row } from '@/lib/types';
 export const dynamic = 'force-dynamic';
 export default async function Page({
   searchParams,
@@ -22,77 +23,50 @@ export default async function Page({
   const input = await searchParams;
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(input)) if (typeof value === 'string') query.set(key, value);
-  const action = query.get('action') || 'list';
-  if (action === 'list' && !query.has('view')) {
-    const saved = (await cookies()).get('hs_catalog_view')?.value;
-    if (saved && ['grid', 'list', 'tiles'].includes(saved)) {
+  // Old addresses of the source pages live on «Источники данных» now; every other parameter stays.
+  const legacy = legacySourcesRedirect(query);
+  if (legacy) {
+    await getSession();
+    redirect((process.env.NEXT_PUBLIC_PANEL_BASE_PATH || '') + legacy);
+  }
+  const route = panelAction(query);
+  // `/` without `action` and without catalogue parameters is the overview; a catalogue link is a list.
+  const action = route === 'home' ? 'analytics' : route;
+  if (action === 'list') {
+    // One redirect for both saved preferences, so a catalogue link opens on the final address at once:
+    // the view and the card language (no Russian names drawn before the translation).
+    const jar = await cookies();
+    let moved = false;
+    const savedView = jar.get('hs_catalog_view')?.value;
+    if (!query.has('view') && savedView && ['grid', 'list', 'tiles'].includes(savedView)) {
+      query.set('view', catalogView(savedView));
+      if (savedView === 'tiles') query.set('per_page', '15');
+      moved = true;
+    }
+    // An address with `lang` (even an unknown one, which the page drops itself) is never overridden.
+    const savedLang = query.has('lang') ? null : redirectLang(jar.get(cardLangCookieName)?.value);
+    if (savedLang) {
+      query.set('lang', savedLang);
+      moved = true;
+    }
+    if (moved) {
       await getSession();
-      query.set('view', catalogView(saved));
-      if (saved === 'tiles') query.set('per_page', '15');
       redirect((process.env.NEXT_PUBLIC_PANEL_BASE_PATH || '') + '/?' + query.toString());
     }
   }
   if (action === 'list' && query.get('view') === 'tiles') query.set('per_page', '15');
   if (action === 'list' && !query.has('per_page'))
     query.set('per_page', String(defaultPageSize(catalogView(query.get('view')))));
+  if (action === 'sources') return <SourcesPage query={query.toString()} />;
   if (action === 'analytics') {
     const registry = await serverData<{ modules: Record<string, AnalyticsModule> }>(
       'panel',
       new URLSearchParams({ action: 'analytics_registry' }),
     );
-    // Without `stats` the page opens the summary; an old link with a key the registry does not know opens «Мета».
+    // Without `stats` the page opens the overview; an old link with a key the registry does not know opens «Мета».
     if (isStatsHome(query.get('stats'))) return <StatsHome modules={registry.modules} />;
     const moduleKey = resolveModule(query.get('stats'), registry.modules);
-    const definition = registry.modules[moduleKey];
-    const { backend, page, missing } = analyticsRequest(query, moduleKey, definition);
-    let data: AnalyticsData = {
-      ok: true,
-      title: definition.title,
-      description: definition.description,
-      columns: [],
-      rows: [],
-      summary: [],
-      meta: {},
-    };
-    let notice: { tone: 'hint' | 'error'; text: string } | null = null;
-    // A missing required filter is answered by the page itself (a field and a hint), not by a request.
-    if (!missing.length) {
-      // A failing module is shown inside its page: the menu stays and "Обновить" asks again.
-      const result = await serverResult<AnalyticsData>('analytics', backend);
-      if (result.data) data = result.data;
-      else notice = { tone: 'error', text: result.message };
-    }
-    return (
-      <>
-        {notice && (
-          <p
-            role={notice.tone === 'error' ? 'alert' : 'status'}
-            className={notice.tone === 'error' ? 'notice bad' : 'notice'}
-          >
-            {notice.text}
-          </p>
-        )}
-        <Analytics
-          key={page.toString()}
-          data={data}
-          modules={registry.modules}
-          module={moduleKey}
-          query={page.toString()}
-        />
-      </>
-    );
-  }
-  if (action === 'parsers') {
-    const session = await getSession();
-    const response = await serverData<{ data: Row }>('parsers', new URLSearchParams());
-    // Keyed by the filters so a link to another filtered view (e.g. from Ctrl+K) starts from that URL.
-    return (
-      <Parsers
-        key={['q', 'status', 'section'].map(key => query.get(key) || '').join('|')}
-        initial={response.data}
-        csrf={session.parserCsrf}
-      />
-    );
+    return <AnalyticsModulePage modules={registry.modules} moduleKey={moduleKey} query={query} />;
   }
   const allowed = ['list', 'edit', 'new', 'api_tokens', 'wiki_terms'];
   if (!allowed.includes(action)) query.set('action', 'list');

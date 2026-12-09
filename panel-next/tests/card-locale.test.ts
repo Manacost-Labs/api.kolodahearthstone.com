@@ -4,6 +4,9 @@ import { readFileSync } from 'node:fs';
 import fc from 'fast-check';
 import {
   LocaleLoader,
+  cardLangCookie,
+  langFromCookieHeader,
+  redirectLang,
   fallbackNote,
   missingNote,
   parseLang,
@@ -46,6 +49,20 @@ test('withLangParam writes lang for pl and removes it for ru, keeping the rest',
   assert.equal(withLangParam('/?lang=pl&page=2', 'ru'), '/?page=2');
   assert.equal(withLangParam('/?lang=pl', 'es'), '/?lang=es');
   assert.equal(withLangParam('/', 'ru'), '/');
+});
+
+test('cookie: a language is written for a year, Russian deletes it, the header is read back', () => {
+  assert.match(cardLangCookie('pl'), /^hs_card_lang=pl; Path=\/; SameSite=Lax; Max-Age=31536000$/);
+  assert.match(cardLangCookie('ru'), /^hs_card_lang=; Path=\/; SameSite=Lax; Max-Age=0$/);
+  assert.equal(langFromCookieHeader('a=1; hs_card_lang=es; hs_catalog_view=list'), 'es');
+  assert.equal(langFromCookieHeader('hs_catalog_view=list'), null);
+  assert.equal(langFromCookieHeader('hs_card_lang=xx'), null);
+  assert.equal(langFromCookieHeader(''), null);
+});
+
+test('redirect language: only a saved non-Russian language redirects', () => {
+  for (const lang of ['en', 'pl', 'es']) assert.equal(redirectLang(lang), lang);
+  for (const none of ['ru', 'xx', '', null, undefined, 5]) assert.equal(redirectLang(none), null);
 });
 
 test('row lookup: card_id, hero_card_id, only dbf, nothing', () => {

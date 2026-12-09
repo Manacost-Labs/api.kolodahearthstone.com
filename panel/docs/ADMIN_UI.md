@@ -100,6 +100,18 @@ These three PHP adapters are reachable only through the private
   `|4(ход,хода,ходов)` resolve to the form for the number written before them.
   The text is built from React elements; markup from data is never inserted
   into the DOM.
+- Card inspector, tab “Карточка”, is split into groups: “Основное” (type, class,
+  rarity, set, formats, pool), “Параметры” (cost, attack, health, armor,
+  durability, tier), “Текст” (text, flavor, keywords), “Идентификаторы” (Card ID,
+  DBF, golden version, with a copy button) and “Ещё” (artist, Wiki, updated).
+  Sets, keywords, spell schools, types and tribes read in Russian
+  (`lib/card-labels.ts`, `lib/format.ts`); engine tags (`TRIGGER_VISUAL`, `AURA`)
+  are dropped, and a code the dictionaries do not know is never a badge: it is
+  listed under “Идентификаторы” as “… (код)”. Flavor goes through the same
+  parser as the text. “Все поля” (always open, no collapsed block) shows every
+  column with a Russian label and a value without tags or markers; JSON blobs
+  and service columns (`local_*`, `*_hash`, `referenced_tags_json`) stay in the
+  “JSON API” tab.
 - Card language (catalogue and inspector): the “Язык карт” switch (RU · EN · PL
   · ES; accessible names “Русский”, “Английский”, “Польский”, “Испанский”)
   changes only card data: name, text, flavor and the render. The choice is
@@ -124,6 +136,18 @@ These three PHP adapters are reachable only through the private
   `localized.render_url`, when valid, leads the images of the normal version.
   Plural forms `|4(…)` follow the language of the text: pl and ru differ
   (21 is the first form in ru, the third in pl); en and es have two forms.
+- Card language everywhere (E25 S14): the choice is also the cookie
+  `hs_card_lang` (`Path=/`, one year; Russian deletes it and the storage key),
+  next to `localStorage`. A catalogue address without `lang` (`app/page.tsx`) is
+  redirected by the server to the address with the saved language, together with
+  the saved view, so the address never changes after load. An address with
+  `lang` (even an unknown one) is never redirected; an unknown value is Russian
+  and is dropped. While a translation loads, a name is a shimmer
+  (`NamePending`), never the Russian name; a failed or missing translation keeps
+  the panel name with its mark (and “Повторить”). Menu and Ctrl+K catalogue links
+  carry the language of the address, else the saved one (`useLinkLang`, read-only:
+  statistics pages keep no `lang`); Ctrl+K shows the name in that language when
+  its translation is loaded and opens the card with the same `lang`.
 - Every statistics row has “Подробнее”. The keyboard-accessible drawer exposes
   every scalar and nested source field, including all HSGuru decks and all BG
   combat rounds; raw JSON remains available for integration/debugging.
@@ -133,21 +157,59 @@ These three PHP adapters are reachable only through the private
 
 ## Navigation and page states
 
-- The sidebar has four groups: **Каталог** (fifteen categories) and
-  **Статистика** (five groups: «Стандарт и Вольный», «Поля сражений», «Арена»,
-  «Карты», «Патчи»), then **Мониторинг** (Источники, Реестр источников,
-  Провайдеры) and **Управление** (API-токены, Переводы Wiki). Catalogue and
-  statistics unfold on their own pages (or by hand), so monitoring stays above
-  the fold elsewhere. The breadcrumb names the same group and item as the
-  sidebar; in the card editor it links back to the catalogue address the
-  editor was opened from.
+- `/` without `action` and without catalogue parameters opens the overview
+  («Статистика · Сводка»), not the card catalogue. The catalogue is any link
+  with `action=list` (canonical form `/?action=list…`) or with one of its
+  parameters (`card_type`, `q`, `card`, `view`, `page`, `per_page`, `tier`,
+  `creature_type`, `pool`, `duos`, `constructed_format`, `rarity`, `media`); the
+  `hs_catalog_view` redirect applies to the catalogue only. The brand in the
+  header leads to the overview.
+- The sidebar has four groups, all in Russian: **Статистика** (Обзор,
+  «Стандарт и Вольный», «Поля сражений», «Арена», «Карты», «Патчи»), **Каталог
+  карт** (the categories; unfolded only on catalogue pages), **Источники данных**
+  (one item) and **Настройки** (API-токены, Переводы Wiki). Any statistics mode,
+  the catalogue and «Источники данных» are at most two clicks from `/`. The
+  breadcrumb and Ctrl+K use the same names (Ctrl+K lists «Обзор», «Источники
+  данных», «Каталог карт» and the categories). In the card editor the breadcrumb
+  links back to the catalogue address the editor was opened from.
+- «Источники данных» is one page, `/?action=sources`, with the tabs
+  `tab=list` (default, «Все источники»: the old registry `overview`), `costs`
+  («Расходы»: the old `providers`) and `runs` («Запуски»: the old parsers page).
+  Old addresses redirect with their parameters kept: `?action=parsers…` →
+  `?action=sources&tab=runs…`; `?action=analytics&stats=overview…` →
+  `?action=sources…`; `?action=analytics&stats=providers…` →
+  `?action=sources&tab=costs…` (`lib/navigation.ts`, `legacySourcesRedirect`).
+  The page is the async server component `components/sources/SourcesPage.tsx`
+  (takes the query string, loads its own data); `app/page.tsx` only calls it.
+  The one `h1` is the name of the tab («Все источники», «Расходы», «Запуски»),
+  the same words as the menu and the breadcrumb; the older pages inside the
+  tabs keep their description and «Обновить», their own heading is hidden.
+- «Все источники» (`components/sources/SourcesList.tsx`, rules in
+  `lib/sources-view.ts`) shows the module `sources` unfiltered: the KPI row is
+  captioned «по всем N источникам, фильтры ниже на них не влияют»; the filters
+  work in the browser and live in the address: `rows_q` (search over title,
+  site, section, description, schedule; `q` is read too), `rows=attention`
+  («Требуют внимания» = neither «Работает» nor «Отключён», the same number as
+  the KPI) or `status=<key>`, `site=<id or name>`, `sort=cost|storage|fresh`
+  (default: worst status first). Under the filters «Показано N из M» names the
+  rows and, while filtered, their cost and volume. Sources are grouped by site
+  (count, cost and volume of the group); a row shows the title, what is
+  collected, the schedule, last success, next run, the status badge (words
+  `status_label`, colour only `tone` of the module), 30-day cost (cost,
+  requests, traffic, failed) and stored volume. The title opens a drawer with
+  the site and page links, freshness («Устареет через…»), last run duration,
+  all numbers and the links «Расходы по источнику» (`tab=costs&source_id=…`) and
+  «Запуски». Every KPI and `warnings` of the module is shown as it comes, so
+  new KPI of the module appear without a change here. Raw ids and status keys
+  are never visible text. Browser scenario: `panel-next/tests/sources-browser.mjs`.
 - Statistics modules are placed by `panel-next/lib/stats-sections.ts`: group,
   order and short tab names. A group page shows Valyro `Tabs` with only the
-  modules of that group (groups with one module have no tabs). The registry
-  and providers are the monitoring pages, without tabs. A registry module the
+  modules of that group (groups with one module have no tabs). The modules
+  `overview`, `providers` and the future `sources` belong to «Источники данных»
+  and are in no statistics group and not in «Прочее». A registry module the
   map does not know lands in the «Прочее» group (menu item and tabs appear on
   their own), so it is never lost; `tests/stats-sections.test.ts` covers this.
-  `/?action=analytics` without `stats` opens «Мета»; old
+  `/?action=analytics` without `stats` opens the overview; old
   `/?action=analytics&stats=<key>` links keep working. The page heading stays
   the registry title of the module.
 - Meta view (`panel-next/components/stats/MetaView.tsx`, registered in
@@ -242,6 +304,58 @@ These three PHP adapters are reachable only through the private
   (a future plan is never overdue, under five minutes late is «сейчас», five
   minutes or more is always «просрочен на …»). The page behaviour above is
   covered by `panel-next/tests/ux-browser.mjs` on fixtures.
+
+## Module `sources` (inventory of data sources)
+
+`analytics.php?module=sources` (`lib/source_inventory.php`, read-only) returns
+one row per source from four Data API answers: `/v1/sources` (ttl 60, the row
+skeleton), `/ops/provider-usage?days=30` (ttl 300, `by_source` requests,
+failures, traffic and cost), `/ops/storage-usage` (ttl 600, stored bytes) and
+`/ops/summary?since_hours=72` (ttl 300, `vulnerabilities[].last_duration_ms`).
+A failure of any request except `/v1/sources` leaves its fields `null` and adds
+a Russian text to `warnings` (HTTP 200); a `/v1/sources` failure is a 502.
+Fields added by the API labels slice (`site_name`, `site_url`, `group_ru`,
+`title_ru`, `description_ru`, `schedule_label`) fall back to the site and
+category names in Russian on an older API. Parameters: `q` (text over title,
+site, group, description, schedule and id), `status` (`all` or a status key),
+`site` (site id or name).
+
+Storage totals beyond `data/` (`lib/storage_summary.php`, S11 #198) are global,
+not filtered by the rows. KPI `media` («Картинки и арты») comes from
+`panel/var/media-usage.json`, written after each run of
+`platform/scripts/index-media-assets.php` (never the S3 mount); KPI
+`catalog_db` («База каталога») from `information_schema.TABLES` of the panel
+schema (read-only, cached 10 minutes in `panel/var/catalog-db-usage.json`).
+Both KPI carry `raw` (bytes or `null`) and `measured_at` (ISO 8601 or `null`);
+without data the value is «нет замера» and nothing is added to `warnings`.
+The module answer has a top-level `storage_breakdown: [{label, bytes,
+measured_at}]` — pictures by folder («Картинки: …»), then the database by
+section («База каталога: …»: история карт, локализации, Поля сражений,
+конструкт, прочее) — empty when nothing is measured.
+
+Row: `source_id` (links and filters only, never shown), `title`, `site`,
+`site_name`, `site_url`, `url`, `group`, `description`, `schedule`,
+`last_success_at`, `next_run_at`, `stale_after_hours`, `status`,
+`status_label`, `tone`, `requests_30d`, `failed_30d`, `traffic_bytes_30d`,
+`cost_usd_30d`, `storage_bytes`, `last_duration_ms` (`null` = no data; a source
+without provider calls has `0`). `summary` is computed from the returned rows:
+Источников, Работают, Требуют внимания, Отключены (Работают + Требуют внимания
++ Отключены = Источников), Запросов, Трафик, Расход ($) и Объём данных; the
+money and size KPI carry the raw number in `raw`. One function decides the
+status; conditions run in this order:
+
+| Condition | `status` | Label | `tone` |
+| --- | --- | --- | --- |
+| `enabled = false` | `disabled` | Отключён | neutral |
+| `freshness_state = upstream_pending` | `waiting` | Ждём публикацию у источника | info |
+| `freshness_state = missing` | `missing` | Нет данных | bad |
+| `freshness_state = stale` | `stale` | Устарело | warning |
+| fresh data, `diagnostics.reason` is not `none` | `degraded` | Данные свежие, последний сбор с ошибкой | warning |
+| `freshness_state = provisional` | `provisional` | Предварительные данные | info |
+| otherwise | `ok` | Работает | good |
+
+Tests: `php panel/tests/source_inventory_test.php` (saved answers, no network).
+Fixtures for the UI: `panel-next/tests/fixtures/analytics-data.mjs` (`sources`).
 
 ## Adding a statistics module
 

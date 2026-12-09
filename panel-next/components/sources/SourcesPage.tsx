@@ -1,0 +1,103 @@
+import { getSession, serverData, serverResult } from '@/lib/backend';
+import { sourceTab, sourceTabLabel } from '@/lib/navigation';
+import { readState, toSourceRows } from '@/lib/sources-view';
+import type { AnalyticsData, AnalyticsModule, Row } from '@/lib/types';
+import { AnalyticsModulePage } from '../AnalyticsModulePage';
+import { Parsers } from '../Parsers';
+import { SourcesList } from './SourcesList';
+import { SourcesRefresh } from './SourcesRefresh';
+import { SourcesTabs } from './SourcesTabs';
+import './sources-page.css';
+
+/**
+ * «Источники данных» — `/?action=sources&tab=list|costs|runs`. An async server component: it takes the
+ * query string of the address and loads its own data, like `StatsHome`; `app/page.tsx` only calls it.
+ * The heading is the name of the tab, the same words as the menu and the breadcrumb.
+ */
+export async function SourcesPage({ query }: { query: string }) {
+  const params = new URLSearchParams(query);
+  const tab = sourceTab(params.get('tab'));
+  return (
+    <section className="sources-page" data-tab={tab}>
+      <h1 className="sources-page__title">{sourceTabLabel(tab)}</h1>
+      <SourcesTabs tab={tab} />
+      {tab === 'list' ? (
+        <List params={params} />
+      ) : (
+        // The two older pages keep their own description and «Обновить»; their heading is the one above.
+        <div className="sources-page__embedded">
+          {tab === 'runs' ? <Runs params={params} /> : <Module params={params} />}
+        </div>
+      )}
+    </section>
+  );
+}
+
+async function List({ params }: { params: URLSearchParams }) {
+  // All sources, always: the filters work in the browser, so the totals never depend on them.
+  const result = await serverResult<AnalyticsData>('analytics', new URLSearchParams({ module: 'sources' }));
+  if (!result.data)
+    return (
+      <div className="sources-list">
+        <p role="alert" className="notice bad">
+          {result.message}
+        </p>
+        <SourcesRefresh />
+      </div>
+    );
+  const data = result.data;
+  const initial = readState(params);
+  // Keyed by the filters of the address, so a link to another filtered view (Ctrl+K) starts from it.
+  const key = [initial.q, initial.status, initial.site, initial.sort].join('|');
+  return (
+    <SourcesList
+      key={key}
+      data={{ ...data, summary: Array.isArray(data.summary) ? data.summary : [] }}
+      rows={toSourceRows(data.rows)}
+      initial={initial}
+      serverNow={Date.now()}
+    />
+  );
+}
+
+async function Runs({ params }: { params: URLSearchParams }) {
+  const session = await getSession();
+  const response = await serverData<{ data: Row }>('parsers', new URLSearchParams());
+  // Keyed by the filters so a link to another filtered view (e.g. from Ctrl+K) starts from that address.
+  return (
+    <Parsers
+      key={['q', 'status', 'section'].map(key => params.get(key) || '').join('|')}
+      initial={response.data}
+      csrf={session.parserCsrf}
+    />
+  );
+}
+
+async function Module({ params }: { params: URLSearchParams }) {
+  const registry = await serverData<{ modules: Record<string, AnalyticsModule> }>(
+    'panel',
+    new URLSearchParams({ action: 'analytics_registry' }),
+  );
+  // The old module `providers`; the backend is asked with its own filters only.
+  if (!registry.modules.providers)
+    return (
+      <p role="alert" className="notice bad">
+        Раздел недоступен в этой версии API.
+      </p>
+    );
+  const forBackend = new URLSearchParams(params);
+  forBackend.delete('tab');
+  return (
+    <AnalyticsModulePage
+      modules={registry.modules}
+      moduleKey="providers"
+      query={forBackend}
+      clientQuery={page => {
+        const next = new URLSearchParams(page);
+        next.set('action', 'sources');
+        next.set('tab', 'costs');
+        return next;
+      }}
+    />
+  );
+}

@@ -105,6 +105,24 @@ Authorization: Bearer khs_v1_<token-id>_<secret>
 Старые `/v1/bg/*` и `/v1/system/{sources,datasets,health}` остаются
 deprecated aliases и возвращают тот же JSON.
 
+### `GET /v1/sources`: русские подписи и расписание
+
+Каждая строка (и `/v1/system/sources`, `/api/v1/sources`) кроме прежних полей
+содержит подписи для панели. Словарь живёт в `app/source_labels_ru.py`; тест
+полноты не даёт добавить источник без русской подписи.
+
+| Поле | Тип | Смысл |
+| --- | --- | --- |
+| `site_name` | `string` | Название сайта-источника (`HSReplay`, `Firestone`, ...). |
+| `site_url` | `string` | `https://`-ссылка на сайт. |
+| `group_ru` | `string` | Группа («Поля сражений», «Арена», «Мета», ...). |
+| `title_ru` | `string` | Уникальное название среза: ранг, период, режим, MMR. |
+| `description_ru` | `string` | Что собираем, по-русски. |
+| `schedule_label` | `string` | Основное расписание из `build_schedule_inventory`; `Отключён` у отключённого источника, `Расписание не задано` без расписания. |
+| `recovery_schedule_label` | `string` | Расписание восстановления; поле отсутствует, когда его нет (ответ без `null`-полей). |
+
+Поля только добавлены, прежние не менялись. Те же поля есть в `/v1/datasets`.
+
 Все v1-ответы используют конверт:
 
 ```json
@@ -1799,7 +1817,7 @@ curl -L "https://api.kolodahearthstone.com/api/bg/compositions/screenshot/latest
 | `GET` | `/health/premium` | Проверка локального premium auth состояния. |
 | `GET` | `/health/premium?live=true` | Live-probe HSReplay/VS premium endpoints. |
 | `GET` | `/ops/summary` | Сводка событий refresh за период. |
-| `GET` | `/ops/provider-usage` | Учёт вызовов платных провайдеров парсинга по дням. |
+| `GET` | `/ops/provider-usage` | Учёт вызовов платных провайдеров парсинга по дням; `by_source` — полный расход по источникам реестра. |
 | `GET` | `/ops/events` | Журнал событий refresh с фильтрами. |
 | `GET` | `/ops/trace/{trace_id}` | Timeline одного source trace. |
 | `GET` | `/ops/run/{run_id}` | Timeline одного refresh run. |

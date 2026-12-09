@@ -1,15 +1,18 @@
-// Where each statistics module lives in the menu: five statistics groups, two monitoring pages, and
-// «Прочее» for whatever the backend registry adds later. Pure functions, no React, so tests run as-is.
+// Where each statistics module lives in the menu: five statistics groups, the source modules (they have
+// their own page «Источники данных») and «Прочее» for whatever the backend registry adds later. Pure functions, no React, so tests run as-is.
 
 export type StatsModuleEntry = { key: string; label?: string };
 export type StatsGroup = { key: string; label: string; modules: StatsModuleEntry[] };
 
 /** The module a link with an unknown `stats` value falls back to. */
 export const defaultStatsModule = 'meta';
-/** `/?action=analytics` without `stats` (or with this value) opens the «Сводка» page, not a module. */
+/** `/?action=analytics` without `stats` (or with this value) opens the overview, not a module. */
 export const statsHomeKey = 'summary';
-export const statsHomeHref = '/?action=analytics';
+/** The overview lives at `/`; `/?action=analytics` still opens it. */
+export const statsHomeHref = '/';
 export const statsHomeMenuId = 'stats:home';
+/** Menu id of the single item «Источники данных». */
+export const sourcesMenuId = 'sources';
 export const isStatsHome = (candidate: string | null | undefined): boolean =>
   !candidate || candidate === statsHomeKey;
 /** Key of the group collecting registry modules that this map does not know. */
@@ -47,17 +50,26 @@ export const statsGroups: StatsGroup[] = [
   { key: 'patches', label: 'Патчи', modules: [{ key: 'patches' }] },
 ];
 
-/** Operational pages: they sit in the «Мониторинг» menu group next to «Источники», without tabs. */
-export const monitoringModules: StatsModuleEntry[] = [
-  { key: 'overview', label: 'Реестр источников' },
-  { key: 'providers', label: 'Провайдеры' },
+/**
+ * Modules of the page «Источники данных» (tabs «Все источники», «Расходы»; `sources` is the registry key
+ * of the future source table): they are in no statistics group and never in «Прочее».
+ */
+export const sourceModules: StatsModuleEntry[] = [
+  { key: 'overview', label: 'Все источники' },
+  { key: 'providers', label: 'Расходы' },
+  { key: 'sources', label: 'Все источники' },
 ];
+/** Where a source module opens: the tab of `/?action=sources`. */
+const sourceModuleHref: Record<string, string> = {
+  overview: '/?action=sources',
+  sources: '/?action=sources',
+  providers: '/?action=sources&tab=costs',
+};
 
 const grouped = new Map(statsGroups.flatMap(group => group.modules.map(item => [item.key, group] as const)));
-const monitoring = new Map(monitoringModules.map(item => [item.key, item]));
+const sources = new Map(sourceModules.map(item => [item.key, item]));
 
-export type StatsPlace =
-  { section: 'statistics'; group: StatsGroup } | { section: 'monitoring'; label: string };
+export type StatsPlace = { section: 'statistics'; group: StatsGroup } | { section: 'sources'; label: string };
 
 /** The tabs of one group: registry modules that exist, with the short names of the map. */
 export function groupTabs(group: StatsGroup, registry: Record<string, { title: string }>) {
@@ -66,10 +78,10 @@ export function groupTabs(group: StatsGroup, registry: Record<string, { title: s
     .map(item => ({ key: item.key, label: item.label || registry[item.key].title }));
 }
 
-/** Registry modules that no group and no monitoring entry claims: they are never dropped, only gathered. */
+/** Registry modules that no group and no source module claims: they are never dropped, only gathered. */
 export function otherModules(registry: Record<string, { title: string }>): StatsModuleEntry[] {
   return Object.entries(registry)
-    .filter(([key]) => !grouped.has(key) && !monitoring.has(key))
+    .filter(([key]) => !grouped.has(key) && !sources.has(key))
     .map(([key, module]) => ({ key, label: module.title }));
 }
 
@@ -85,8 +97,8 @@ export function otherGroup(registry: Record<string, { title: string }>): StatsGr
 export function placeOf(moduleKey: string, registry?: Record<string, { title: string }>): StatsPlace {
   const known = grouped.get(moduleKey);
   if (known) return { section: 'statistics', group: known };
-  const page = monitoring.get(moduleKey);
-  if (page) return { section: 'monitoring', label: page.label || moduleKey };
+  const page = sources.get(moduleKey);
+  if (page) return { section: 'sources', label: page.label || moduleKey };
   const other = registry?.[moduleKey] ? otherGroup(registry) : null;
   if (other) return { section: 'statistics', group: other };
   return placeOf(defaultStatsModule);
@@ -103,16 +115,18 @@ export function resolveModule(candidate: string | null, registry: Record<string,
 }
 
 export const statsHref = (key: string) =>
-  key === statsHomeKey ? statsHomeHref : '/?action=analytics&stats=' + encodeURIComponent(key);
+  key === statsHomeKey
+    ? statsHomeHref
+    : (sourceModuleHref[key] ?? '/?action=analytics&stats=' + encodeURIComponent(key));
 
-/** Menu id of the group (or monitoring page) that a module highlights. */
+/** Menu id of the group (or of «Источники данных») that a module highlights. */
 export const menuIdOf = (moduleKey: string, registry?: Record<string, { title: string }>): string => {
   const place = placeOf(moduleKey, registry);
-  return place.section === 'statistics' ? 'stats:' + place.group.key : 'stats:' + moduleKey;
+  return place.section === 'statistics' ? 'stats:' + place.group.key : sourcesMenuId;
 };
 
-/** What the menu and the breadcrumb call the place of a module: «Статистика · Арена», «Мониторинг». */
+/** What the menu and the breadcrumb call the place of a module: «Статистика · Арена», «Источники данных». */
 export const groupLabelOf = (moduleKey: string, registry?: Record<string, { title: string }>): string => {
   const place = placeOf(moduleKey, registry);
-  return place.section === 'statistics' ? 'Статистика · ' + place.group.label : 'Мониторинг';
+  return place.section === 'statistics' ? 'Статистика · ' + place.group.label : 'Источники данных';
 };

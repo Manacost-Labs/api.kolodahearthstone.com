@@ -78,10 +78,12 @@ await call('Network.setCookie', {
   httpOnly: true,
 });
 const root = 'http://127.0.0.1:4180/';
+// The bare `/` is the overview; the card catalogue is `/?action=list`.
+const catalog = root + '?action=list';
 const checks = {};
 await viewport(1487, 1058);
 // Cards open 15 to a page (three full rows of five), the table 25 rows; the fixture has 24 cards.
-await navigate(root, 'document.querySelectorAll(".card-tile").length===15');
+await navigate(catalog, 'document.querySelectorAll(".card-tile").length===15');
 await screenshot('catalog-desktop.png');
 checks.catalog = await evaluate(
   '({cards:document.querySelectorAll(".card-tile").length,overflow:document.documentElement.scrollWidth>innerWidth,columns:getComputedStyle(document.querySelector(".card-grid")).gridTemplateColumns.split(" ").length})',
@@ -93,7 +95,6 @@ checks.details = await evaluate(
 );
 checks.cardUrl = await evaluate('new URLSearchParams(location.search).get("card")');
 assert.equal(checks.cardUrl, 'BG_FIXTURE_1');
-await click('.inspector-more summary');
 await click('#detail-tab-json');
 checks.api = await evaluate('[...document.querySelectorAll(".api-links a")].map(a=>a.getAttribute("href"))');
 assert.equal(
@@ -135,6 +136,8 @@ await call('Input.dispatchKeyEvent', {
   windowsVirtualKeyCode: 39,
 });
 await waitFor('new URLSearchParams(location.search).get("card")==="BG_FIXTURE_3"');
+// The address changes before the footer re-renders: wait for what the user reads, not for the URL alone.
+await waitFor('document.querySelector(".inspector-nav span")?.textContent==="3 из 15"');
 checks.flip = await evaluate(
   '({same:document.querySelector("dialog[open]").dataset.qa==="inspector",position:document.querySelector(".inspector-nav span").textContent,focus:document.activeElement.getAttribute("aria-label")})',
 );
@@ -164,7 +167,7 @@ await navigate(root + '?card=BG_FIXTURE_20', '!!document.querySelector("dialog[o
 checks.deepLink = await evaluate('document.querySelector("dialog h2").textContent.length>0');
 await pressEscape();
 await waitFor('!document.querySelector("dialog[open]") && !new URLSearchParams(location.search).has("card")');
-await navigate(root, 'document.querySelectorAll(".card-tile").length===15');
+await navigate(catalog, 'document.querySelectorAll(".card-tile").length===15');
 await call('Input.dispatchKeyEvent', {
   type: 'keyDown',
   key: '/',
@@ -230,20 +233,20 @@ await waitFor(
 checks.paletteOpensCard = true;
 await pressEscape();
 await waitFor('!document.querySelector("dialog[open]")');
-await navigate(root, 'document.querySelectorAll(".card-tile").length===15');
+await navigate(catalog, 'document.querySelectorAll(".card-tile").length===15');
 await click('.pagination [aria-label="Страница 2"]');
 await waitFor(
   'location.search.includes("page=2") && document.querySelector(".card-copy code").textContent==="BG_FIXTURE_16"',
 );
 checks.pagination = true;
-await navigate(root);
+await navigate(catalog);
 await click('.search input');
 await call('Input.insertText', { text: 'BG_FIXTURE_24' });
 await waitFor('document.querySelectorAll(".card-tile").length===1');
 checks.search = true;
 await navigate(root + '?q=NOT_FOUND');
 checks.empty = await evaluate('!!document.querySelector(".empty")&&!document.querySelector(".card-tile")');
-await navigate(root);
+await navigate(catalog);
 await click('.view-switch [role="radio"]:nth-child(3)');
 await waitFor('document.querySelectorAll("tbody tr").length===24');
 checks.list = await evaluate('document.querySelectorAll("tbody tr").length===24');
@@ -261,16 +264,16 @@ assert.equal(checks.rowSelected, true);
 await pressEscape();
 await waitFor('!new URLSearchParams(location.search).has("card")');
 await viewport(390, 844);
-await navigate(root);
+await navigate(catalog);
 checks.tableMobileOverflow = await evaluate('document.documentElement.scrollWidth>innerWidth');
 assert.equal(checks.tableMobileOverflow, false);
 await viewport(1487, 1058);
-await navigate(root);
+await navigate(catalog);
 checks.savedView = await evaluate('document.querySelectorAll("tbody tr").length===24');
 await click('.view-switch [role="radio"]:nth-child(2)');
 await waitFor('document.querySelectorAll(".card-tile").length===15');
 await viewport(390, 844);
-await navigate(root);
+await navigate(catalog);
 await screenshot('catalog-mobile.png');
 checks.mobile = await evaluate(
   '({overflow:document.documentElement.scrollWidth>innerWidth,columns:getComputedStyle(document.querySelector(".card-grid")).gridTemplateColumns.split(" ").length})',
@@ -397,8 +400,8 @@ checks.revoke = true;
 await navigate(root + '?action=edit&id=1', '!!document.querySelector(".editor-form")');
 await screenshot('editor-desktop.png');
 await click('.editor-form button[type=submit]');
-// Back in the catalogue; a saved hs_catalog_view cookie may add ?view=… to "/".
-await waitFor('location.pathname==="/" && !new URLSearchParams(location.search).has("action")');
+// Back in the catalogue (`/?action=list`); a saved hs_catalog_view cookie may add ?view=….
+await waitFor('location.pathname==="/" && new URLSearchParams(location.search).get("action")==="list"');
 checks.save = true;
 await navigate(root + '?action=wiki_terms');
 checks.terms = await evaluate('!!document.querySelector("input[name*=terms]")');

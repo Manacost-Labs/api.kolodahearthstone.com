@@ -10,6 +10,8 @@ export type ApiLocale = 'ruRU' | 'enUS' | 'plPL' | 'esES';
 export const cardLangs: readonly CardLang[] = ['ru', 'en', 'pl', 'es'];
 export const defaultCardLang: CardLang = 'ru';
 export const cardLangStorageKey = 'hs_card_lang';
+/** The cookie the server reads to open a catalogue link on the saved language (same name as the storage key). */
+export const cardLangCookieName = 'hs_card_lang';
 
 export const apiLocale: Record<CardLang, ApiLocale> = { ru: 'ruRU', en: 'enUS', pl: 'plPL', es: 'esES' };
 export const langOfLocale: Record<ApiLocale, CardLang> = { ruRU: 'ru', enUS: 'en', plPL: 'pl', esES: 'es' };
@@ -35,6 +37,29 @@ export function resolveLang(fromUrl: unknown, saved: unknown): CardLang {
 
 /** The value of `?lang=` for a language: Russian is the default and has no parameter. */
 export const langParam = (lang: CardLang): CardLang | null => (lang === defaultCardLang ? null : lang);
+
+/** `document.cookie` value for the saved language: Russian is the default, so it deletes the cookie. */
+export function cardLangCookie(lang: CardLang): string {
+  const attributes = 'Path=/; SameSite=Lax';
+  return lang === defaultCardLang
+    ? `${cardLangCookieName}=; ${attributes}; Max-Age=0`
+    : `${cardLangCookieName}=${lang}; ${attributes}; Max-Age=31536000`;
+}
+
+/** The saved language out of a `document.cookie` string; null when absent or unknown. */
+export function langFromCookieHeader(header: string): CardLang | null {
+  for (const part of header.split(';')) {
+    const [name, ...value] = part.trim().split('=');
+    if (name === cardLangCookieName) return parseLang(value.join('='));
+  }
+  return null;
+}
+
+/** A language worth a redirect: a saved non-Russian one. Russian is the address without `lang`. */
+export const redirectLang = (saved: unknown): CardLang | null => {
+  const lang = parseLang(saved);
+  return lang && lang !== defaultCardLang ? lang : null;
+};
 
 /** Puts `?lang=` into a panel href (or removes it for Russian); the rest of the query is kept. */
 export function withLangParam(href: string, lang: CardLang): string {

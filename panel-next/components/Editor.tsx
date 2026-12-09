@@ -18,7 +18,7 @@ export function Editor({ data }: { data: PageData }) {
     setError('');
     try {
       await mutate(form);
-      router.push('/');
+      router.push(catalogUrl);
       router.refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Не удалось сохранить карту.');

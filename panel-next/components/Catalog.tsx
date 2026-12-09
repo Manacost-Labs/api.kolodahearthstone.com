@@ -6,7 +6,7 @@ import { SlidersHorizontalIcon } from '@phosphor-icons/react/dist/ssr/SlidersHor
 import { PanelLink } from './WorkspaceNavigation';
 import { useCatalogQuery } from './useCatalogQuery';
 import { useCardLang, useRowLocales } from './useCardLocale';
-import { LocaleMark, LocaleSwitch } from './LocaleSwitch';
+import { LocaleMark, LocaleSwitch, NamePending } from './LocaleSwitch';
 import { catalogHref, catalogView, pageSizes } from '@/lib/catalog-state';
 import { countLabel, formatDay } from '@/lib/format';
 import { SquaresFourIcon } from '@phosphor-icons/react/dist/ssr/SquaresFour';
@@ -25,7 +25,14 @@ import { Select } from './varylo-ui/forms/Select';
 import { SegmentedControl } from './varylo-ui/navigation/SegmentedControl';
 import { Pagination } from './varylo-ui/navigation/Pagination';
 import { cardKey, matchesCard } from '@/lib/card-detail';
-import { fallbackNote, missingNote, shownLang, withLangParam, type RowLocale } from '@/lib/card-locale';
+import {
+  fallbackNote,
+  missingNote,
+  shownLang,
+  withLangParam,
+  withRender,
+  type RowLocale,
+} from '@/lib/card-locale';
 import { catalogColumns, type Cell } from '@/lib/catalog-columns';
 import { categories as navigationCategories } from '@/lib/navigation';
 import { normalizedCard, queryHref, entityApiBase, text } from '@/lib/model';
@@ -46,7 +53,15 @@ export function Catalog({
 }) {
   const { pending, params, search, changeSearch, go, mode, view } = useCatalogQuery(query);
   const { lang, setLang } = useCardLang();
-  const locales = useRowLocales(data.records, lang);
+  const resultView = catalogView(new URLSearchParams(query).get('view'));
+  // Russian is the panel's own data; only a card or table row without a picture asks `ruRU` for its render.
+  const locales = useRowLocales(
+    data.records,
+    lang,
+    resultView === 'tiles'
+      ? undefined
+      : row => normalizedCard(row, data.cardType, data.tribes).images.length === 0,
+  );
   const langRef = useRef(lang);
   langRef.current = lang;
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -86,7 +101,6 @@ export function Catalog({
   };
   const type = data.cardType;
   const filterType = params.get('card_type') || '';
-  const resultView = catalogView(new URLSearchParams(query).get('view'));
   const resetHref = withLangParam(
     queryHref('', {
       card_type: filterType,
@@ -120,13 +134,20 @@ export function Catalog({
   // The name in the chosen language while it loads (or when it cannot) is the panel's own name.
   const entries = new Map(cards.map(card => [card.row, locales.of(card.row)] as const));
   const entryOf = (row: Row): RowLocale => entries.get(row) ?? { state: 'panel' };
+  // Russian text is always the panel's: a `ruRU` answer fetched for a missing picture changes only the picture.
+  const textEntryOf = (row: Row): RowLocale => (lang === 'ru' ? { state: 'panel' } : entryOf(row));
   const nameOf = (card: (typeof cards)[number]) => {
-    const entry = entryOf(card.row);
+    const entry = textEntryOf(card.row);
     return entry.state === 'ok' ? entry.value.name : card.name;
   };
-  const langOf = (row: Row) => shownLang(lang, entryOf(row));
+  // While a translation loads the name is a shimmer: the panel's Russian name must not flash before it.
+  // A failed or missing translation is not pending: it shows the panel name with its mark.
+  const pendingOf = (card: (typeof cards)[number]) => textEntryOf(card.row).state === 'loading';
+  // The picture in the chosen language; until the translation is there (or without one) the panel's own.
+  const imagesOf = (card: (typeof cards)[number]) => withRender(card.images, entryOf(card.row));
+  const langOf = (row: Row) => shownLang(lang, textEntryOf(row));
   const noteOf = (row: Row) => {
-    const entry = entryOf(row);
+    const entry = textEntryOf(row);
     if (entry.state === 'ok' && entry.value.fallback) return fallbackNote(lang);
     return entry.state === 'missing' ? missingNote : '';
   };
@@ -355,8 +376,9 @@ export function Catalog({
           </EmptyState>
         ) : resultView === 'tiles' ? (
           <DeckTiles
-            cards={cards.slice(0, 15).map(card => ({ ...card, name: nameOf(card) }))}
+            cards={cards.slice(0, 15).map(card => ({ ...card, name: pendingOf(card) ? '' : nameOf(card) }))}
             cardType={type}
+            pendingOf={pendingOf}
             onSelect={setSelected}
             langOf={card => langOf(card.row)}
           />
@@ -371,7 +393,7 @@ export function Catalog({
                 onClick={() => setSelected(card.row)}
                 aria-label={
                   [
-                    nameOf(card),
+                    pendingOf(card) ? 'название загружается' : nameOf(card),
                     noteOf(card.row),
                     card.tier && `уровень ${card.tier}`,
                     card.attack !== '' && `атака ${card.attack}`,
@@ -382,7 +404,7 @@ export function Catalog({
                 }
               >
                 <span className="card-art">
-                  <Artwork urls={card.images} />
+                  <Artwork urls={imagesOf(card)} />
                   {card.tier && (
                     <span className="card-badge card-badge--tier" title="Уровень таверны">
                       <StarIcon size={13} weight="fill" aria-hidden="true" /> {card.tier}
@@ -396,8 +418,8 @@ export function Catalog({
                 </span>
                 <span className="card-copy">
                   <strong className="card-name" lang={langOf(card.row)}>
-                    {nameOf(card)}
-                    <LocaleMark lang={lang} entry={entryOf(card.row)} />
+                    {pendingOf(card) ? <NamePending /> : nameOf(card)}
+                    <LocaleMark lang={lang} entry={textEntryOf(card.row)} />
                   </strong>
                   <span className="card-meta">
                     <span>{card.tribe}</span>
@@ -464,14 +486,14 @@ export function Catalog({
                       <th scope="row" className="sticky-col">
                         <button type="button" className="row-title" onClick={() => setSelected(card.row)}>
                           <span className="row-thumb">
-                            <Artwork urls={card.images} />
+                            <Artwork urls={imagesOf(card)} />
                           </span>
                           <span className="row-name">
                             <strong lang={langOf(card.row)}>
-                              {shownName}
-                              <LocaleMark lang={lang} entry={entryOf(card.row)} />
+                              {pendingOf(card) ? <NamePending /> : shownName}
+                              <LocaleMark lang={lang} entry={textEntryOf(card.row)} />
                             </strong>
-                            {second.value && second.value !== shownName && (
+                            {!pendingOf(card) && second.value && second.value !== shownName && (
                               <small lang={second.lang}>{second.value}</small>
                             )}
                           </span>
