@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Админский `GET /ops/storage-usage`: сколько места на диске занимает каждый
+  источник (наборы, статусы, baseline-снимки, публикации, метаданные каталога)
+  и общие хранилища (SQLite-базы, бэкапы, кэши, логи) с итогом. Обход `data_dir()`
+  без симлинков, кэш 10 минут, один пересчёт на параллельные запросы.
 - `/v1/sources` (и `/v1/system/sources`, `/v1/datasets`): русские поля `site_name`,
   `site_url`, `group_ru`, `title_ru`, `description_ru`, `schedule_label`,
   `recovery_schedule_label` для каждого источника; словарь в
