@@ -65,5 +65,31 @@ iterator_to_array(collectMediaRows($root, ['golden/gone.png' => true], $remoteSt
 check(count($remoteCalls) === 1, 'remote stats must respect the per-run limit');
 check($limited === ['remote_stats' => 1, 'unresolved' => 1], 'links beyond the limit wait for a later run: ' . json_encode($limited));
 
+// Usage summary: group sums equal the sum of the group rows, offloaded links
+// never reach the mount for this step (it reads the index lines only).
+$remoteCalls = [];
+$summary = mediaUsageSummary("golden\t3\t31\nart\t2\t100\nweird\\tname\t1\t4\n\n", '2026-12-09T10:00:00Z');
+check($summary['total_bytes'] === 135, 'total is the sum of group bytes: ' . json_encode($summary));
+check(array_column($summary['groups'], 'asset_group') === ['art', 'golden', "weird\tname"], 'groups sort by bytes desc and unescape: ' . json_encode($summary['groups']));
+check(array_sum(array_column($summary['groups'], 'bytes')) === $summary['total_bytes'], 'group rows add up to the total');
+check($summary['groups'][1] === ['asset_group' => 'golden', 'files' => 3, 'bytes' => 31], 'group row shape');
+check($remoteCalls === [], 'summary never stats the S3 mount');
+check(mediaUsageSummary('', 'x')['groups'] === [], 'empty index gives an empty summary');
+
+$usagePath = $base . '/media-usage.json';
+file_put_contents($usagePath, 'old');
+writeMediaUsage($usagePath, $summary);
+$written = json_decode((string)file_get_contents($usagePath), true);
+check($written === $summary, 'summary file round-trips');
+check((fileperms($usagePath) & 0777) === 0644, 'summary is world-readable for php-fpm');
+check(glob($base . '/media-usage.json.*') === [], 'no temp file is left behind');
+$failed = false;
+try {
+    writeMediaUsage($base . '/missing-dir/media-usage.json', $summary);
+} catch (Throwable) {
+    $failed = true;
+}
+check($failed, 'a write failure is reported to the caller, which only logs it');
+
 exec('rm -rf ' . escapeshellarg($base));
 echo 'OK: media index skips the S3 mount' . PHP_EOL;

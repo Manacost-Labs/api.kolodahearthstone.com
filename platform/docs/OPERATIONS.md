@@ -160,6 +160,13 @@ and the exchange step of `api-uploads-offload`. Keep every holder short:
 - `index-media-assets.php` never enters `uploads/.s3-storage` and reuses the
   indexed size/mtime of offloaded links; only unseen links are stat()ed
   (at most 2000 per run).
+- After indexing, `index-media-assets.php` runs one `GROUP BY asset_group` over
+  `platform.media_assets` (5 s statement timeout) and atomically writes
+  `/srv/api-kolodahearthstone/panel-data/var/media-usage.json`
+  (`{measured_at, total_bytes, groups: [{asset_group, files, bytes}]}`, mode
+  0644 for php-fpm). A failure is logged to stderr and never fails the sync.
+  The panel reads this file for «Картинки и арты»; deleting it only turns the
+  KPI into «нет замера».
 - `api-uploads-offload` copies and verifies without the lock and waits up to
   600 s for it only to swap files for links. A busy lock ends the run with
   `deferred_exchange`; local files stay untouched.
