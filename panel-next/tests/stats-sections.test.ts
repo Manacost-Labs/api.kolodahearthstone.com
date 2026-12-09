@@ -30,10 +30,16 @@ test('five statistics groups in menu order, each module in exactly one place', (
   assert.equal(new Set(keys).size, keys.length);
 });
 
-test('every one of the 13 registry modules has a place and none falls into «Прочее»', () => {
-  assert.equal(Object.keys(registry).length, 13);
-  assert.equal(otherGroup(registry), null);
-  for (const key of Object.keys(registry)) {
+// `sources` (S4 #191) has no menu place until the monitoring tabs of S3 #190 / S10 #197 land: it waits in «Прочее».
+const awaitingPlace = ['sources'];
+
+test('every one of the 14 registry modules has a place; only the ones awaiting a menu entry are in «Прочее»', () => {
+  assert.equal(Object.keys(registry).length, 14);
+  assert.deepEqual(
+    otherGroup(registry)?.modules.map(item => item.key),
+    awaitingPlace,
+  );
+  for (const key of Object.keys(registry).filter(key => !awaitingPlace.includes(key))) {
     const place = placeOf(key, registry);
     const listed =
       place.section === 'statistics'
@@ -74,7 +80,8 @@ test('monitoring pages are not in any statistics group', () => {
 });
 
 test('a module the map does not know is gathered in «Прочее» instead of being lost', () => {
-  const extended = { ...registry, future_stats: { title: 'Новая статистика' } };
+  const known = Object.fromEntries(Object.entries(registry).filter(([key]) => !awaitingPlace.includes(key)));
+  const extended = { ...known, future_stats: { title: 'Новая статистика' } };
   const other = otherGroup(extended);
   assert.ok(other);
   assert.equal(other.label, 'Прочее');

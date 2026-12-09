@@ -21,8 +21,8 @@ const text = html =>
     .replace(/&quot;/g, '"')
     .replace(/&#x27;/g, "'");
 
-test('the registry snapshot lists all 13 modules', () => {
-  assert.equal(Object.keys(registry.modules).length, 13);
+test('the registry snapshot lists all 14 modules', () => {
+  assert.equal(Object.keys(registry.modules).length, 14);
 });
 
 for (const [key, definition] of Object.entries(registry.modules)) {
