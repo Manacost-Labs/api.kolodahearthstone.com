@@ -180,6 +180,9 @@ const constructedRows = [
     flavor_ru: 'Он отвечает за <i>ежегодный</i> кровавый бал_в Монастыре Алого ордена.',
     flavor_en: "He's in charge of the Annual Scarlet Monastery Blood Drive!",
     artist: 'Alex Horley Orlandelli',
+    // A picture of its own, like the 24 Battlegrounds cards: only BE_036 asks the catalogue for a render.
+    art_image: 'https://api.kolodahearthstone.com/uploads/art/BG26_146.jpg',
+    card_image: 'https://api.kolodahearthstone.com/uploads/cards/BG26_146.png',
     local_image_path: '/var/lib/panel/cards/CORE_EX1_012.png',
     source_hash: 'f3a9c2d1',
     referenced_tags_json: '["DEATHRATTLE"]',

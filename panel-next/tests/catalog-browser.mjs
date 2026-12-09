@@ -114,10 +114,10 @@ export default async function verify(page, root, output) {
   const originalY = await page.evaluate(() => window.scrollY);
   await page
     .getByRole('navigation', { name: 'Разделы панели' })
-    .getByRole('link', { name: 'Реестр источников' })
+    .getByRole('link', { name: 'Источники данных' })
     .click();
   await page.waitForFunction(
-    () => location.search.includes('action=analytics') && document.querySelector('.analytics-layout'),
+    () => location.search.includes('action=sources') && document.querySelector('#panel-main h1'),
   );
   ensure(
     await page.evaluate(() => window.uxHeader === document.querySelector('.ui-app-shell__header')),
@@ -138,13 +138,13 @@ export default async function verify(page, root, output) {
   await search.fill('UNSENT_SEARCH');
   await page
     .getByRole('navigation', { name: 'Разделы панели' })
-    .getByRole('link', { name: 'Реестр источников' })
+    .getByRole('link', { name: 'Источники данных' })
     .click();
   await page.waitForFunction(
-    () => location.search.includes('action=analytics') && document.querySelector('.analytics-layout'),
+    () => location.search.includes('action=sources') && document.querySelector('#panel-main h1'),
   );
   await page.waitForTimeout(750);
-  ensure(query(page.url()).get('action') === 'analytics', 'A search timer overrode section navigation');
+  ensure(query(page.url()).get('action') === 'sources', 'A search timer overrode section navigation');
   await page
     .getByRole('navigation', { name: 'Разделы панели' })
     .getByRole('link', { name: 'Поля сражений' })
@@ -174,7 +174,8 @@ export default async function verify(page, root, output) {
     await settled();
     ensure((await page.locator(selector).count()) > 0, 'View did not change: ' + name);
     const view = query(page.url()).get('view');
-    await page.goto(root + '/');
+    // The bare `/` is the overview since the navigation rework; the catalogue is `/?action=list`.
+    await page.goto(root + '/?action=list');
     await settled();
     ensure(query(page.url()).get('view') === view, 'Remembered view did not load: ' + view);
   }
