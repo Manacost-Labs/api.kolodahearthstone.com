@@ -32,6 +32,8 @@ HTTP-интеграционные тесты сами запускают standal
 
 Карточка карты (`components/CardInspector.tsx`, `lib/card-detail.ts`, стили — `components/inspector.css`): группы «Основное», «Параметры», «Текст», «Идентификаторы», «Ещё»; названия наборов, механик и школ — `lib/card-labels.ts`, типов, рас и редкости — `lib/format.ts`. Сырой код, которого нет в словаре, в бейдж не попадает, а выводится в «Идентификаторах». `tests/card-labels.test.ts` сверяет словари со снимком значений каталога `tests/fixtures/card-vocabulary.json` (при появлении нового набора или механики тест падает: добавьте русское название).
 
+Список «Все источники» (`components/sources/`, правила — `lib/sources-view.ts`, юнит-тесты `tests/sources-view.test.ts`) проверяет `tests/sources-browser.mjs`: `PANEL_TEST_ORIGIN=http://127.0.0.1:4180 PANEL_FIXTURE_ORIGIN=http://127.0.0.1:18768 node tests/sources-browser.mjs` (fixture-сервер с модулем `sources`, `playwright-cli`; снимки — в `/tmp/koloda-sources-browser` или `PANEL_QA_OUTPUT`, своя сессия — `PLAYWRIGHT_SESSION`). Сценарий на фикстурах проверяет строки, итоги, видимый текст без служебных слов, цвета статусов, фильтры в адресе, порядок, панель подробностей, заголовки вкладок, ошибку модуля и отсутствие горизонтальной прокрутки на 1440 и 390.
+
 Для ручной локальной проверки:
 
 ```sh

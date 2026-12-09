@@ -12,6 +12,8 @@ const OFFLOAD_MOUNT = '.s3-storage';
 // Offloaded files already in the index keep their recorded size and mtime.
 // Only links the index has never seen are stat()ed through the mount.
 const REMOTE_STAT_LIMIT = 2000;
+// Read by the panel (php-fpm) for the "Источники данных" totals.
+const MEDIA_USAGE_PATH = '/srv/api-kolodahearthstone/panel-data/var/media-usage.json';
 
 function copyEscape(string $value): string
 {
@@ -135,6 +137,82 @@ function indexedPaths(): array
     return $known;
 }
 
+/**
+ * Run one short statement and return stdout. Used for the usage summary, which
+ * must stay a single cheap query while the shared sync lock is held.
+ */
+function psqlQuery(string $sql): string
+{
+    $process = proc_open(
+        psqlCommand(),
+        [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+        $pipes,
+        null,
+        null,
+        ['bypass_shell' => true],
+    );
+    if (!is_resource($process)) {
+        throw new RuntimeException('Unable to start the media usage query.');
+    }
+    fwrite($pipes[0], "SET statement_timeout = '5s';\n" . $sql . "\n");
+    fclose($pipes[0]);
+    $stdout = stream_get_contents($pipes[1]);
+    $stderr = stream_get_contents($pipes[2]);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    if (proc_close($process) !== 0) {
+        throw new RuntimeException('Media usage query failed: ' . trim((string)$stderr));
+    }
+    return (string)$stdout;
+}
+
+/**
+ * Build the summary from "asset_group<TAB>files<TAB>bytes" lines of one
+ * GROUP BY over platform.media_assets; totals are sums of the group rows.
+ *
+ * @return array{measured_at:string,total_bytes:int,groups:list<array{asset_group:string,files:int,bytes:int}>}
+ */
+function mediaUsageSummary(string $groupLines, string $measuredAt): array
+{
+    $groups = [];
+    $total = 0;
+    foreach (explode("\n", trim($groupLines)) as $line) {
+        if ($line === '') {
+            continue;
+        }
+        $parts = explode("\t", $line);
+        if (count($parts) !== 3) {
+            continue;
+        }
+        $group = str_replace(['\\t', '\\n', '\\r', '\\\\'], ["\t", "\n", "\r", '\\'], $parts[0]);
+        $groups[] = ['asset_group' => $group, 'files' => (int)$parts[1], 'bytes' => (int)$parts[2]];
+        $total += (int)$parts[2];
+    }
+    usort($groups, static fn(array $a, array $b): int => [$b['bytes'], $a['asset_group']] <=> [$a['bytes'], $b['asset_group']]);
+    return ['measured_at' => $measuredAt, 'total_bytes' => $total, 'groups' => $groups];
+}
+
+/** Atomic write (tmp + rename in the same directory), readable by php-fpm. */
+function writeMediaUsage(string $path, array $summary): void
+{
+    $temporary = $path . '.' . bin2hex(random_bytes(4)) . '.tmp';
+    $json = json_encode($summary, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+    if (@file_put_contents($temporary, $json . "\n") === false) {
+        throw new RuntimeException('Unable to write the media usage summary.');
+    }
+    chmod($temporary, 0644);
+    if (!rename($temporary, $path)) {
+        @unlink($temporary);
+        throw new RuntimeException('Unable to publish the media usage summary.');
+    }
+}
+
+function publishMediaUsage(string $path = MEDIA_USAGE_PATH): void
+{
+    $lines = psqlQuery('COPY (SELECT asset_group, count(*), COALESCE(sum(size_bytes), 0)::bigint FROM platform.media_assets GROUP BY asset_group) TO STDOUT;');
+    writeMediaUsage($path, mediaUsageSummary($lines, gmdate('Y-m-d\TH:i:s\Z')));
+}
+
 function main(): int
 {
     $root = realpath(MEDIA_ROOT);
@@ -235,6 +313,12 @@ SQL
         $stats['remote_stats'],
         $stats['unresolved'],
     );
+    // A failed summary never fails the sync that already committed the index.
+    try {
+        publishMediaUsage();
+    } catch (Throwable $exception) {
+        fwrite(STDERR, 'Media usage summary skipped: ' . $exception->getMessage() . PHP_EOL);
+    }
     return 0;
 }
 
