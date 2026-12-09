@@ -21,7 +21,18 @@ const eventNames: Record<string, string> = {
   removed: 'Удалена из каталога',
   renamed: 'Изменён идентификатор',
 };
-export function CardHistory({ entity, cardId }: { entity: string; cardId: string }) {
+export function CardHistory({
+  entity,
+  cardId,
+  compare,
+  onCompareChange,
+}: {
+  entity: string;
+  cardId: string;
+  // Owned by the parent so that the open comparison survives a switch of the card variant.
+  compare: boolean;
+  onCompareChange: (open: boolean) => void;
+}) {
   const [legacy, setLegacy] = useState(false);
   const [data, setData] = useState<CardHistoryData | null>(null);
   const [request, setRequest] = useState({ page: 1 });
@@ -31,7 +42,6 @@ export function CardHistory({ entity, cardId }: { entity: string; cardId: string
   // Only the data changes are interesting by default; service-only versions are hidden.
   const [dataOnly, setDataOnly] = useState(true);
   // The reader's own choice; until then the newest real change (or the two newest versions) is shown.
-  const [compare, setCompare] = useState(false);
   const [chosen, setChosen] = useState<{ before: number; after: number } | null>(null);
   useEffect(() => {
     const page = request.page;
@@ -218,7 +228,7 @@ export function CardHistory({ entity, cardId }: { entity: string; cardId: string
           type="button"
           className="button secondary history-compare-toggle"
           aria-expanded={compare}
-          onClick={() => setCompare(value => !value)}
+          onClick={() => onCompareChange(!compare)}
         >
           {compare ? 'Скрыть сравнение' : 'Сравнить версии'}
         </button>
@@ -333,6 +343,7 @@ export function CardHistoryFamily({
   goldenId?: string;
 }) {
   const [variant, setVariant] = useState(cardId);
+  const [compare, setCompare] = useState(false);
   return (
     <>
       {goldenId && (
@@ -344,7 +355,13 @@ export function CardHistoryFamily({
           </select>
         </label>
       )}
-      <CardHistory key={variant} entity={entity} cardId={variant} />
+      <CardHistory
+        key={variant}
+        entity={entity}
+        cardId={variant}
+        compare={compare}
+        onCompareChange={setCompare}
+      />
     </>
   );
 }

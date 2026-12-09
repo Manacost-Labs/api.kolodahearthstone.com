@@ -138,6 +138,17 @@ export default async function verify(page, root, output, fixtures) {
     equal(await page.locator('.card-history [role=alert]').count(), 0, 'error cleared after retry');
     checks.retry = true;
 
+    // ---- the open comparison survives a switch of the card variant -----------------------------
+    await openHistory('BG_FIXTURE_1');
+    await page.getByRole('button', { name: 'Сравнить версии' }).click();
+    await page.locator('.history-comparison-controls').waitFor();
+    await page.getByLabel('Версия карты').selectOption('BG_FIXTURE_1_G');
+    await page.waitForFunction(() =>
+      document.querySelector('.history-timeline pre')?.textContent.includes('BG_FIXTURE_1'),
+    );
+    equal(await page.locator('.history-comparison-controls').count(), 1, 'comparison kept on variant switch');
+    checks.variantKeepsCompare = true;
+
     // ---- the source of the BG history is kept --------------------------------------------------
     await openHistory('BG_FIXTURE_1');
     await page.locator('.history-feed').waitFor();
