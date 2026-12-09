@@ -5,6 +5,25 @@
       "description": "Полный реестр источников: состояние, назначение и время последнего успешного обновления.",
       "params": []
     },
+    "sources": {
+      "title": "Источники данных",
+      "description": "Все источники: откуда берём данные, как часто, один понятный статус, расход за 30 дней и объём хранения.",
+      "params": {
+        "q": {
+          "type": "string",
+          "max": 120
+        },
+        "status": {
+          "type": "enum",
+          "values": ["all", "ok", "degraded", "provisional", "waiting", "stale", "missing", "disabled"],
+          "default": "all"
+        },
+        "site": {
+          "type": "string",
+          "max": 80
+        }
+      }
+    },
     "providers": {
       "title": "Провайдеры",
       "description": "Каждый вызов Decodo, Scrape.do, Firecrawl и Scrapfly: успешность, время ответа, трафик и расход по дням (UTC).",

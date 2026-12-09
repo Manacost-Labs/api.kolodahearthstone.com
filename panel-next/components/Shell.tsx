@@ -5,8 +5,7 @@ import { catalogHref } from '@/lib/catalog-state';
 import { useSearchParams } from 'next/navigation';
 import { CaretRightIcon } from '@phosphor-icons/react/dist/ssr/CaretRight';
 import { CaretUpDownIcon } from '@phosphor-icons/react/dist/ssr/CaretUpDown';
-import { CloudArrowDownIcon } from '@phosphor-icons/react/dist/ssr/CloudArrowDown';
-import { ListChecksIcon } from '@phosphor-icons/react/dist/ssr/ListChecks';
+import { GearIcon } from '@phosphor-icons/react/dist/ssr/Gear';
 import { ChartBarIcon } from '@phosphor-icons/react/dist/ssr/ChartBar';
 import { DatabaseIcon } from '@phosphor-icons/react/dist/ssr/Database';
 import { KeyIcon } from '@phosphor-icons/react/dist/ssr/Key';
@@ -33,14 +32,15 @@ import { CommandPalette } from './CommandPalette';
 import { useStatsRegistry } from './useStatsRegistry';
 import {
   isStatsHome,
-  monitoringModules,
   otherGroup,
   placeOf,
+  sourcesMenuId,
   statsGroups,
   statsHref,
   statsHomeHref,
   statsHomeMenuId,
 } from '@/lib/stats-sections';
+import { homeHref, panelAction, sourceTabLabel, sourcesHref } from '@/lib/navigation';
 
 type ShellProps = { user: User; logoutCsrf: string; categories: Record<string, string>; children: ReactNode };
 
@@ -53,8 +53,6 @@ const shellLabels = {
   openNavigation: 'Открыть меню',
 };
 const sectionNames: Record<string, string> = {
-  analytics: 'Статистика',
-  parsers: 'Источники',
   api_tokens: 'API-токены',
   wiki_terms: 'Переводы Wiki',
   edit: 'Редактор карты',
@@ -77,12 +75,16 @@ function ShellContent({ user, logoutCsrf, categories, children }: ShellProps) {
   const mode = useSyncExternalStore(subscribeThemePreference, readThemeMode, serverThemeMode);
   const apple = useSyncExternalStore(subscribeNever, isApple, () => false);
   const params = useSearchParams();
-  const action = params.get('action') || 'list';
+  // A bare `/` is the overview («Статистика · Обзор»); the catalogue has `action=list` or its own parameters.
+  const route = panelAction(params);
+  const action = route === 'home' ? 'analytics' : route;
   const type = params.get('card_type') || '';
   const registry = useStatsRegistry();
   // Same place the page itself resolves: no `stats` opens the summary, an unknown one the default module.
   const statsHome = action === 'analytics' && isStatsHome(params.get('stats'));
   const statsKey = params.get('stats') || 'meta';
+  // `sources` is the page «Источники данных»; the old `parsers` and source modules redirect there.
+  const sources = action === 'sources';
   const place = placeOf(statsKey, registry);
   const { pending, catalogUrl, navigate } = useWorkspaceNavigation();
   const collectionUrl = (key: string) => catalogHref(catalogUrl.split('?')[1] || '', { card_type: key });
@@ -91,10 +93,9 @@ function ShellContent({ user, logoutCsrf, categories, children }: ShellProps) {
   const categoryUrl = (key: string) => (key === catalogType ? catalogUrl : collectionUrl(key));
   const [quick, setQuick] = useState(false);
   const shortcuts: [string, string][] = [
-    [catalogUrl, 'Каталог'],
-    [statsHomeHref, 'Статистика'],
-    ['/?action=parsers', 'Источники'],
-    ...monitoringModules.map(({ key, label }): [string, string] => [statsHref(key), label || key]),
+    [homeHref, 'Обзор'],
+    [catalogUrl, 'Каталог карт'],
+    [sourcesHref, 'Источники данных'],
     ['/?action=api_tokens', 'API-токены'],
     ['/?action=wiki_terms', 'Переводы Wiki'],
     ...Object.entries(categories).map(([key, name]): [string, string] => [collectionUrl(key), name]),
@@ -130,22 +131,24 @@ function ShellContent({ user, logoutCsrf, categories, children }: ShellProps) {
   }, []);
   // Breadcrumbs name the same group as the sidebar, so both always agree on where the page lives.
   const group = ['list', 'edit', 'new'].includes(action)
-    ? 'Каталог'
+    ? 'Каталог карт'
     : action === 'analytics'
-      ? place.section === 'statistics'
+      ? place.section === 'statistics' || statsHome
         ? 'Статистика'
-        : 'Мониторинг'
-      : action === 'parsers'
-        ? 'Мониторинг'
-        : 'Управление';
+        : 'Источники данных'
+      : sources
+        ? 'Источники данных'
+        : 'Настройки';
   const pageName =
     action === 'analytics'
       ? statsHome
-        ? 'Сводка'
+        ? 'Обзор'
         : place.section === 'statistics'
           ? place.group.label
           : place.label
-      : '';
+      : sources
+        ? sourceTabLabel(params.get('tab'))
+        : '';
   const categoryName = categories[type] || 'Поля сражений';
   const active =
     action === 'list'
@@ -155,26 +158,37 @@ function ShellContent({ user, logoutCsrf, categories, children }: ShellProps) {
           ? statsHomeMenuId
           : place.section === 'statistics'
             ? 'stats:' + place.group.key
-            : 'stats:' + statsKey
-        : action;
+            : sourcesMenuId
+        : sources
+          ? sourcesMenuId
+          : action;
   const other = otherGroup(registry);
   const statsItems = [
-    { id: statsHomeMenuId, label: 'Сводка', href: statsHomeHref },
+    { id: statsHomeMenuId, label: 'Обзор', href: statsHomeHref },
     ...[...statsGroups, ...(other ? [other] : [])].map(item => ({
       id: 'stats:' + item.key,
       label: item.label,
       href: statsHref(item.modules[0].key),
     })),
   ];
+  // Four groups, no look-alike pairs: statistics, the card catalogue, one page of sources, settings.
   const sections: SidebarSection[] = [
     {
       items: [
         {
+          id: 'stats',
+          label: 'Статистика',
+          icon: <ChartBarIcon size={16} />,
+          // The overview is the home page, so the group is open there and on every statistics page.
+          defaultOpen: action === 'analytics' && (statsHome || place.section === 'statistics'),
+          items: statsItems,
+        },
+        {
           id: 'catalog',
-          label: 'Каталог',
+          label: 'Каталог карт',
           icon: <DatabaseIcon size={16} />,
-          // Fifteen categories would push every other section below the fold; they unfold on catalogue pages.
-          defaultOpen: group === 'Каталог',
+          // Fifteen categories would push every other group below the fold; they unfold on catalogue pages.
+          defaultOpen: group === 'Каталог карт',
           items: [['', 'Поля сражений'] as const, ...Object.entries(categories)].map(([key, name]) => ({
             id: 'cat:' + key,
             label: name,
@@ -182,40 +196,30 @@ function ShellContent({ user, logoutCsrf, categories, children }: ShellProps) {
           })),
         },
         {
-          id: 'stats',
-          label: 'Статистика',
-          icon: <ChartBarIcon size={16} />,
-          defaultOpen: action === 'analytics' && place.section === 'statistics',
-          items: statsItems,
-        },
-      ],
-    },
-    {
-      label: 'Мониторинг',
-      items: [
-        {
-          id: 'parsers',
-          label: 'Источники',
+          id: sourcesMenuId,
+          label: 'Источники данных',
           icon: <PlugsConnectedIcon size={16} />,
-          href: '/?action=parsers',
+          href: sourcesHref,
         },
-        ...monitoringModules.map(({ key, label }, index) => ({
-          id: 'stats:' + key,
-          label: label || key,
-          icon: index === 0 ? <ListChecksIcon size={16} /> : <CloudArrowDownIcon size={16} />,
-          href: statsHref(key),
-        })),
-      ],
-    },
-    {
-      label: 'Управление',
-      items: [
-        { id: 'api_tokens', label: 'API-токены', icon: <KeyIcon size={16} />, href: '/?action=api_tokens' },
         {
-          id: 'wiki_terms',
-          label: 'Переводы Wiki',
-          icon: <TranslateIcon size={16} />,
-          href: '/?action=wiki_terms',
+          id: 'settings',
+          label: 'Настройки',
+          icon: <GearIcon size={16} />,
+          defaultOpen: group === 'Настройки',
+          items: [
+            {
+              id: 'api_tokens',
+              label: 'API-токены',
+              icon: <KeyIcon size={16} />,
+              href: '/?action=api_tokens',
+            },
+            {
+              id: 'wiki_terms',
+              label: 'Переводы Wiki',
+              icon: <TranslateIcon size={16} />,
+              href: '/?action=wiki_terms',
+            },
+          ],
         },
       ],
     },
@@ -248,7 +252,7 @@ function ShellContent({ user, logoutCsrf, categories, children }: ShellProps) {
               value={active}
               collapsed={shell.sidebarCollapsed}
               header={
-                <PanelLink className="brand" prefetch={false} href={catalogUrl} restoreCatalog>
+                <PanelLink className="brand" prefetch={false} href={homeHref}>
                   <span className="brand-icon" aria-hidden="true">
                     <SquaresFourIcon size={16} weight="fill" />
                   </span>
@@ -287,7 +291,7 @@ function ShellContent({ user, logoutCsrf, categories, children }: ShellProps) {
               <strong aria-current="page">
                 {action === 'list'
                   ? categoryName
-                  : action === 'analytics'
+                  : action === 'analytics' || sources
                     ? pageName
                     : sectionNames[action] || 'Панель'}
               </strong>

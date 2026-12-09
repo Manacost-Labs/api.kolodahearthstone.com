@@ -13,7 +13,7 @@ import { TranslateIcon } from '@phosphor-icons/react/dist/ssr/Translate';
 import { cardHref, cardKey } from '@/lib/card-detail';
 import { catalogHref } from '@/lib/catalog-state';
 import { apiPath } from '@/lib/client';
-import { groupLabelOf, statsHref } from '@/lib/stats-sections';
+import { groupLabelOf, sourceModules, statsHref } from '@/lib/stats-sections';
 import { useStatsRegistry } from './useStatsRegistry';
 import { normalizedCard } from '@/lib/model';
 import type { Row } from '@/lib/types';
@@ -34,7 +34,7 @@ type Search = { status: 'idle' | 'loading' | 'done' | 'error'; items: Item[] };
 
 const sectionIcons = [
   ['action=analytics', ChartBarIcon],
-  ['action=parsers', PlugsConnectedIcon],
+  ['action=sources', PlugsConnectedIcon],
   ['action=api_tokens', KeyIcon],
   ['action=wiki_terms', TranslateIcon],
 ] as const;
@@ -54,19 +54,19 @@ const quickActions: Item[] = [
     key: 'action:fallback',
     label: 'Источники на резерве',
     hint: 'API отдаёт прошлый успешный набор',
-    href: '/?action=parsers&status=fallback',
+    href: '/?action=sources&tab=runs&status=fallback',
     icon: 'warning',
   },
   {
     key: 'action:unavailable',
     label: 'Источники без данных',
-    href: '/?action=parsers&status=unavailable',
+    href: '/?action=sources&tab=runs&status=unavailable',
     icon: 'warning',
   },
   {
     key: 'action:attention',
-    label: 'Статистика: требуют внимания',
-    href: '/?action=analytics&stats=overview&rows=attention',
+    label: 'Источники: требуют внимания',
+    href: '/?action=sources&rows=attention',
     icon: 'warning',
   },
 ];
@@ -152,12 +152,15 @@ export function CommandPalette({
       catalog: href === catalogUrl,
     })),
     // Statistics modules join once the visitor types, so the opening list stays short.
-    ...(needle ? Object.entries(registry) : []).map(([key, module]): Item => ({
-      key: 'stats:' + key,
-      label: module.title,
-      hint: groupLabelOf(key, registry),
-      href: statsHref(key),
-    })),
+    // The source modules are tabs of «Источники данных», which has its own entry above.
+    ...(needle ? Object.entries(registry) : [])
+      .filter(([key]) => !sourceModules.some(item => item.key === key))
+      .map(([key, module]): Item => ({
+        key: 'stats:' + key,
+        label: module.title,
+        hint: groupLabelOf(key, registry),
+        href: statsHref(key),
+      })),
   ].filter(item => normalize(item.label).includes(needle));
   // With a query, offer to run it in each list that has its own search; without one, shortcuts.
   const actionItems: Item[] =
@@ -171,16 +174,17 @@ export function CommandPalette({
             icon: 'search',
           },
           {
-            key: 'find:parsers',
-            label: `Найти «${trimmed}» в источниках`,
-            href: '/?action=parsers&q=' + encodeURIComponent(trimmed),
+            key: 'find:runs',
+            label: `Найти «${trimmed}» в запусках источников`,
+            hint: 'Источники данных',
+            href: '/?action=sources&tab=runs&q=' + encodeURIComponent(trimmed),
             icon: 'search',
           },
           {
-            key: 'find:stats',
-            label: `Найти «${trimmed}» в реестре источников`,
-            hint: 'Мониторинг',
-            href: '/?action=analytics&stats=overview&rows_q=' + encodeURIComponent(trimmed),
+            key: 'find:sources',
+            label: `Найти «${trimmed}» среди источников`,
+            hint: 'Источники данных',
+            href: '/?action=sources&rows_q=' + encodeURIComponent(trimmed),
             icon: 'search',
           },
         ]
