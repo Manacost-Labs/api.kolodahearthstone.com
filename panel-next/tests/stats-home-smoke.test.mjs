@@ -67,7 +67,7 @@ test('«Сбор данных»: the KPI of the module `sources`, the sources th
   assert.equal(rows.length, 5);
   assert.match(text, /И ещё 3 в списке источников/);
   assert.match(block, /href="\/\?action=sources&amp;rows_q=[^"&]+&amp;site=[^"&]+"/);
-  assert.match(block, /href="\/\?action=sources&amp;rows=attention"[^>]*>И ещё 3/);
+  assert.match(block, /href="\/\?action=sources&amp;rows=attention"[^>]*>И ещё/);
   assert.match(block, /<a[^>]*href="\/\?action=sources"[^>]*>Источники данных/);
 });
 

@@ -127,10 +127,33 @@ export default async function verify(page, root, fixture) {
   await sourcesBlock.getByRole('link', { name: /Источники данных/ }).click(); // 1 click
   await page.waitForFunction(() => location.search.includes('action=sources'));
   await open(1440);
-  await page.getByRole('region', { name: 'Сбор данных' }).locator('[data-source]').first().click();
-  await page.waitForFunction(
-    () => location.search.includes('action=sources') && location.search.includes('q='),
+  // A row leads to exactly that source on the page «Источники данных»: one row, with its title.
+  const firstRow = page.getByRole('region', { name: 'Сбор данных' }).locator('[data-source]').first();
+  const rowTitle = (await firstRow.locator('b').innerText()).trim();
+  await firstRow.click();
+  await page.waitForFunction(() => location.search.includes('rows_q='));
+  const list = page.getByRole('main');
+  await list.getByText(/Показано \d+ из 14 источников/).waitFor();
+  ensure(
+    (await list.getByText(/Показано 1 из 14 источников/).count()) === 1,
+    'The row link shows more or less than one source',
   );
+  ensure(
+    (await list.getByRole('button', { name: rowTitle, exact: true }).count()) === 1,
+    'No row «' + rowTitle + '»',
+  );
+  // «И ещё N» opens the filter «Требуют внимания»: all eight of them, not all fourteen.
+  await open(1440);
+  await page
+    .getByRole('region', { name: 'Сбор данных' })
+    .getByRole('link', { name: /И ещё 3/ })
+    .click();
+  await page.waitForFunction(() => location.search.includes('rows=attention'));
+  await page
+    .getByRole('main')
+    .getByText(/Показано 8 из 14 источников/)
+    .waitFor();
+  ensure((await page.getByRole('main').getByRole('listitem').count()) >= 8, 'The attention list has no rows');
   await open(1440);
   const catalogBlock = page.getByRole('region', { name: 'Каталог карт' });
   await catalogBlock.getByRole('link', { name: 'Скины героев', exact: true }).click(); // 1 click

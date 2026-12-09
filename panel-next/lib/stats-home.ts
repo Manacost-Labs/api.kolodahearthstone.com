@@ -284,7 +284,13 @@ const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
 
 /** The block from the answer of the module `sources` (or its failure). Never throws. */
 export function buildSources(result: HomeResult): SourcesBlock {
-  const base = { href: sourcesPageHref, attentionHref: sourcesPageHref + '&rows=attention', kpis: [], attention: [], attentionTotal: 0 };
+  const base = {
+    href: sourcesPageHref,
+    attentionHref: sourcesPageHref + '&rows=attention',
+    kpis: [],
+    attention: [],
+    attentionTotal: 0,
+  };
   if (!result.data) return { ...base, status: 'error', message: result.message };
   const summary = result.data.summary ?? [];
   const kpis = sourceKpis.map(({ key, label }) => {
