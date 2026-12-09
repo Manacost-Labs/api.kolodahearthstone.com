@@ -5,6 +5,7 @@ import { ColumnsIcon } from '@phosphor-icons/react/dist/ssr/Columns';
 import { CaretUpIcon } from '@phosphor-icons/react/dist/ssr/CaretUp';
 import { MagnifyingGlassIcon } from '@phosphor-icons/react/dist/ssr/MagnifyingGlass';
 import { countLabel, inferKind, rowMatches, rowNeedsAttention } from '@/lib/format';
+import { nonEmptyColumns } from '@/lib/stats-view';
 import type { Row } from '@/lib/types';
 import { EmptyState, Value } from './ui';
 import './DataTable.css';
@@ -19,13 +20,15 @@ const INTERACTIVE = 'a,button,summary,audio,video,input,select,textarea,label,[r
 
 export function DataTable({
   rows,
-  columns,
+  columns: allColumns,
   onDetail,
 }: {
   rows: Row[];
   columns: { key: string; label: string; type?: string }[];
   onDetail?: (row: Row) => void;
 }) {
+  // A column that is empty in every loaded row says nothing: it is not drawn (nor offered in «Колонки»).
+  const columns = useMemo(() => nonEmptyColumns(rows, allColumns), [rows, allColumns]);
   const [sort, setSort] = useState<{ key: string; desc: boolean } | null>(null);
   const [page, setPage] = useState(1);
   const [hidden, setHidden] = useState<string[]>([]);

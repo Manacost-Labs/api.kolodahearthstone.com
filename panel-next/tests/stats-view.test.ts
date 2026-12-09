@@ -4,12 +4,14 @@ import {
   isChanged,
   isList,
   isServerPaged,
+  nonEmptyColumns,
   optionHints,
   optionValues,
   pageCaption,
   statsKpis,
   visibleParams,
 } from '../lib/stats-view.ts';
+import { optionLabel } from '../lib/format.ts';
 import type { AnalyticsData, AnalyticsModule } from '../lib/types.ts';
 
 const meta: AnalyticsModule = {
@@ -235,4 +237,35 @@ test('a small bounded int without a default is a list; paging and defaulted ints
   assert.equal(isList('min_games', { type: 'int', default: 50, min: 50, max: 1000000 }, data({})), false);
   assert.equal(isList('level', { type: 'int', min: 1, max: 500 }, data({})), false);
   assert.equal(isList('level', { type: 'int' }, data({})), false);
+});
+
+test('a column empty in every loaded row is dropped, the first one and a column with one value stay', () => {
+  const columns = [{ key: 'name' }, { key: 'win_rate' }, { key: 'games' }, { key: 'score' }, { key: 'zero' }];
+  const rows = [
+    { name: '', win_rate: null, games: '', score: '14-4', zero: 0 },
+    { name: 'Воин', win_rate: undefined, games: '  ', score: null, zero: null },
+  ];
+  assert.deepEqual(
+    nonEmptyColumns(rows, columns).map(column => column.key),
+    ['name', 'score', 'zero'],
+  );
+  assert.equal(nonEmptyColumns([], columns).length, columns.length, 'an empty table keeps its header');
+});
+
+test('the deck source filter reads site names, and «Все» for no source', () => {
+  assert.equal(optionLabel('source_id', ''), 'Все');
+  assert.equal(optionLabel('source_id', 'hearthstone_decks'), 'Hearthstone-Decks');
+  assert.equal(optionLabel('source_id', 'vicious_syndicate_radars'), 'Vicious Syndicate');
+  const decks: AnalyticsModule = {
+    title: 'Колоды',
+    description: '',
+    params: { source_id: { type: 'enum', values: ['', 'hearthstone_decks', 'metastats_decks'] } },
+  };
+  assert.deepEqual(optionValues('source_id', decks.params.source_id, undefined, ''), [
+    '',
+    'hearthstone_decks',
+    'metastats_decks',
+  ]);
+  // The provider usage field of the same name stays free text.
+  assert.equal(isList('source_id', { type: 'token' }, undefined), false);
 });

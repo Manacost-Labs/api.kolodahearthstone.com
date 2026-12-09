@@ -233,6 +233,34 @@ $decks = analytics_normalize('decks', $registry['decks'], model_fetch(model_fixt
 model_same(['data_as_of', 'rows'], array_keys(model_kpi($decks)), 'decks KPI keys (decks have no shared sample)');
 model_no_filter_echo($decks, ['Standard', 'Wild', 50, 0], 'decks');
 
+// 6a. «Колоды» (#200): Russian class, format and site, a copy column for the code, no win rate or games columns.
+$deckKeys = array_column($decks['columns'], 'key');
+model_same(['archetype', 'class_label', 'format_label', 'score', 'win_rate', 'source_label', 'added_at', 'url', 'deck_code'], $deckKeys, 'decks columns');
+model_same('deck_code', array_column($decks['columns'], 'type', 'key')['deck_code'], 'the deck code is a copy column');
+model_assert(!in_array('games', $deckKeys, true), 'decks have no games column');
+$wildMage = array_values(array_filter($decks['rows'], static fn(array $row): bool => $row['class'] === 'Mage' && $row['format'] === 'Wild'))[0];
+model_same('Маг', $wildMage['class_label'], 'deck class in Russian');
+model_same('Вольный', $wildMage['format_label'], 'deck format in Russian');
+model_same('Hearthstone-Decks', $wildMage['source_label'], 'deck site by the id prefix without /v1/sources');
+model_seed('/v1/sources', [], ['data' => [['id' => 'hearthstone_decks', 'site' => 'hearthstone-decks', 'site_name' => 'Hearthstone-Decks.net']]]);
+$named = analytics_deck_rows([['source_id' => 'hearthstone_decks', 'class' => 'DeathKnight', 'format' => 'standard', 'archetype' => '', 'title' => 'Колода'], ['source_id' => 'metastats_decks', 'class' => 'Demon Hunter']]);
+model_same('Hearthstone-Decks.net', $named[0]['source_label'], 'site_name from /v1/sources wins');
+model_same(['Рыцарь смерти', 'Охотник на демонов'], array_column($named, 'class_label'), 'class slugs in Russian');
+model_same('Колода', $named[0]['archetype'], 'a deck without archetype shows its title');
+model_same('MetaStats', $named[1]['source_label'], 'a source missing in /v1/sources falls back to the site dictionary');
+model_same('Другой сайт', analytics_source_site_name('unknown_thing', []), 'unknown source');
+$deckSources = $registry['decks']['params']['source_id'];
+model_same('enum', $deckSources['type'], 'the deck source filter is a list');
+model_same(['', 'hearthstone_decks', 'metastats_decks', 'vicious_syndicate_radars'], $deckSources['values'], 'deck source values');
+
+// 6b. Section names carry no English except site brands.
+foreach ($registry as $key => $definition) {
+    foreach (['title', 'description'] as $field) {
+        $plain = preg_replace('/HSReplay|HSGuru|Firestone|Decodo|Scrape\.do|Firecrawl|Scrapfly|HS-Manacost|UTC/u', '', $definition[$field]);
+        model_assert(!preg_match('/[A-Za-z]/', (string)$plain), "$key $field has English: " . $definition[$field]);
+    }
+}
+
 $arena = analytics_normalize('arena', $registry['arena'], model_fetch(model_fixture('arena_classes')));
 model_same('Классов', model_kpi($arena)['rows']['label'], 'arena counts classes');
 model_no_filter_echo($arena, [20, 0], 'arena');

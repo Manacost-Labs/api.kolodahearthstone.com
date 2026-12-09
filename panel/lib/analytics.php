@@ -44,7 +44,7 @@ function analytics_module_registry(): array
             ],
         ],
         'meta' => [
-            'title' => 'Мета Standard / Wild',
+            'title' => 'Мета: Стандарт и Вольный',
             'description' => 'Архетипы HSGuru: винрейт, популярность, число игр и скорость подъёма.',
             'path' => '/v1/hsguru/meta',
             'ttl' => 120,
@@ -71,7 +71,7 @@ function analytics_module_registry(): array
         ],
         'hsguru_archetypes' => [
             'title' => 'Архетипы HSGuru',
-            'description' => 'Полный каталог актуальных архетипов Standard и Wild со статистикой и доступными сборками.',
+            'description' => 'Полный каталог актуальных архетипов Стандарта и Вольного формата со статистикой и доступными сборками.',
             'path' => '/v1/hsguru/archetypes',
             'ttl' => 120,
             'params' => [
@@ -86,21 +86,21 @@ function analytics_module_registry(): array
         ],
         'decks' => [
             'title' => 'Колоды',
-            'description' => 'Собранные колоды из всех доступных источников.',
+            'description' => 'Колоды с сайтов-источников: класс, формат, результат, ссылка и код для импорта в игру.',
             'path' => '/v1/constructed/decks',
             'ttl' => 120,
             'params' => [
                 'q' => ['type' => 'string', 'max' => 120],
                 'class_name' => ['type' => 'string', 'max' => 80],
                 'format_name' => ['type' => 'string', 'max' => 80],
-                'source_id' => ['type' => 'token', 'max' => 120],
+                'source_id' => ['type' => 'enum', 'values' => ['', 'hearthstone_decks', 'metastats_decks', 'vicious_syndicate_radars']],
                 'limit' => ['type' => 'int', 'default' => 50, 'min' => 1, 'max' => 100],
                 'offset' => ['type' => 'int', 'default' => 0, 'min' => 0, 'max' => 10000],
             ],
         ],
         'bg_heroes' => [
-            'title' => 'Герои по рейтингу',
-            'description' => 'Герои Battlegrounds по MMR-срезам: выбор, среднее место, первые места и размер выборки.',
+            'title' => 'Герои Полей сражений',
+            'description' => 'Герои Полей сражений по срезам рейтинга: выбор, среднее место, первые места и размер выборки.',
             'composite' => true,
             'ttl' => 120,
             'params' => [
@@ -112,7 +112,7 @@ function analytics_module_registry(): array
             ],
         ],
         'bg_minions' => [
-            'title' => 'Существа Battlegrounds',
+            'title' => 'Существа Полей сражений',
             'description' => 'Подробная статистика существ: популярность, влияние, винрейт боя, средняя позиция и показатели по раундам.',
             'composite' => true,
             'ttl' => 120,
@@ -145,7 +145,7 @@ function analytics_module_registry(): array
             ],
         ],
         'constructed_cards' => [
-            'title' => 'Карты Standard / Wild',
+            'title' => 'Карты: Стандарт и Вольный',
             'description' => 'Статистика карт по формату, рейтингу и периоду: винрейт, популярность, муллиган и игры.',
             'composite' => true,
             'ttl' => 120,
@@ -158,7 +158,7 @@ function analytics_module_registry(): array
             ],
         ],
         'patches' => [
-            'title' => 'Патчи Hearthstone',
+            'title' => 'Патчи игры',
             'description' => 'Сопоставление официальных патчей и публикаций HS-Manacost.',
             'path' => '/api/patches',
             'ttl' => 300,
@@ -169,7 +169,7 @@ function analytics_module_registry(): array
         ],
         'card' => [
             'title' => 'Статистика карты',
-            'description' => 'Все найденные показатели карты в рейтинге и Battlegrounds.',
+            'description' => 'Все найденные показатели карты в рейтинге и на Полях сражений.',
             'composite' => true,
             'ttl' => 120,
             'params' => [
@@ -1662,6 +1662,99 @@ function analytics_source_age_label(?string $timestamp): array
     return ['label' => $days . ' дн назад', 'seconds' => $seconds, 'tone' => $days >= 3 ? 'warning' : 'neutral'];
 }
 
+const ANALYTICS_SITE_NAMES = [
+    'hsguru' => 'HSGuru',
+    'hsreplay' => 'HSReplay',
+    'firestone' => 'Firestone',
+    'blizzard' => 'Blizzard',
+    'heartharena' => 'HearthArena',
+    'hearthstone-decks' => 'Hearthstone-Decks',
+    'metastats' => 'MetaStats',
+    'vicious-syndicate' => 'Vicious Syndicate',
+];
+
+const ANALYTICS_CLASS_NAMES_RU = [
+    'deathknight' => 'Рыцарь смерти',
+    'demonhunter' => 'Охотник на демонов',
+    'druid' => 'Друид',
+    'hunter' => 'Охотник',
+    'mage' => 'Маг',
+    'paladin' => 'Паладин',
+    'priest' => 'Жрец',
+    'rogue' => 'Разбойник',
+    'shaman' => 'Шаман',
+    'warlock' => 'Чернокнижник',
+    'warrior' => 'Воин',
+];
+
+/**
+ * Site name by source id from /v1/sources (`site_name`, S1 #188), cached for a minute by
+ * analytics_fetch_json. An unreachable or older API gives an empty map: the fallback by the id's
+ * site prefix is used instead.
+ *
+ * @return array<string, string>
+ */
+function analytics_source_site_names(): array
+{
+    $names = [];
+    try {
+        $payload = analytics_fetch_json('/v1/sources', [], 60)['payload'];
+    } catch (Throwable $exception) {
+        return $names;
+    }
+    foreach (is_array($payload['data'] ?? null) ? $payload['data'] : [] as $source) {
+        $id = is_array($source) ? ($source['id'] ?? null) : null;
+        $name = is_array($source) ? ($source['site_name'] ?? null) : null;
+        if (is_string($id) && is_string($name) && trim($name) !== '') {
+            $names[$id] = trim($name);
+        }
+    }
+
+    return $names;
+}
+
+/** The site a source id belongs to ("hsreplay_card_trends" -> HSReplay); "Другой сайт" for an unknown one. */
+/** @param array<string, string> $names analytics_source_site_names(), read once per answer */
+function analytics_source_site_name(string $sourceId, array $names): string
+{
+    $known = $names[$sourceId] ?? '';
+    if ($known !== '') {
+        return $known;
+    }
+    $normalized = str_replace('_', '-', strtolower($sourceId));
+    $best = '';
+    foreach (ANALYTICS_SITE_NAMES as $site => $name) {
+        if (($normalized === $site || str_starts_with($normalized, $site . '-')) && strlen($site) > strlen($best)) {
+            $best = $site;
+        }
+    }
+
+    return $best !== '' ? ANALYTICS_SITE_NAMES[$best] : 'Другой сайт';
+}
+
+/** Deck rows as the table shows them: Russian class, format and site name; the raw fields stay for the class icon. */
+function analytics_deck_rows(array $rows): array
+{
+    $formats = ['standard' => 'Стандарт', 'wild' => 'Вольный'];
+    $names = analytics_source_site_names();
+    foreach ($rows as &$row) {
+        if (!is_array($row)) {
+            continue;
+        }
+        $slug = analytics_class_slug($row);
+        $row['class_label'] = $slug !== '' ? ANALYTICS_CLASS_NAMES_RU[$slug] : '';
+        $format = strtolower(trim((string)($row['format'] ?? '')));
+        $row['format_label'] = $formats[$format] ?? '';
+        $row['source_label'] = analytics_source_site_name((string)($row['source_id'] ?? ''), $names);
+        if (trim((string)($row['archetype'] ?? '')) === '') {
+            $row['archetype'] = (string)($row['title'] ?? '');
+        }
+    }
+    unset($row);
+
+    return $rows;
+}
+
 function analytics_normalize(string $module, array $definition, array $fetch): array
 {
     $payload = $fetch['payload'];
@@ -1816,14 +1909,15 @@ function analytics_normalize(string $module, array $definition, array $fetch): a
         $total = analytics_number(analytics_meta($payload)['count'] ?? null);
         return analytics_result_shell($module, $definition, $fetch, analytics_statistics_summary($fetch, $rows, 'Колод', null, $total === null ? null : (int)$total), [
             analytics_column('archetype', 'Колода'),
-            analytics_column('class', 'Класс'),
-            analytics_column('source_id', 'Источник', 'code'),
+            analytics_column('class_label', 'Класс'),
+            analytics_column('format_label', 'Формат'),
+            analytics_column('score', 'Результат'),
             analytics_column('win_rate', 'Винрейт', 'percent'),
-            analytics_column('games', 'Игры', 'number'),
-            analytics_column('updated_at', 'Обновлено', 'date'),
+            analytics_column('source_label', 'Источник'),
+            analytics_column('added_at', 'Добавлена', 'date'),
             analytics_column('url', 'Ссылка', 'link'),
-            analytics_column('deck_code', 'Код колоды', 'code'),
-        ], $rows);
+            analytics_column('deck_code', 'Код', 'deck_code'),
+        ], analytics_deck_rows($rows));
     }
 
     if ($module === 'bg_heroes') {
@@ -2401,6 +2495,11 @@ function analytics_card_statistics(array $definition, array $query): array
             $sources[$row['source']] = true;
         }
     }
+    $siteNames = analytics_source_site_names();
+    foreach ($rows as &$row) {
+        $row['source'] = $row['source'] === '' ? '' : analytics_source_site_name((string)$row['source'], $siteNames);
+    }
+    unset($row);
     $asOf = null;
     foreach ($rows as $row) {
         $recorded = analytics_iso_datetime($row['recorded_at'] ?? null);
@@ -2423,7 +2522,7 @@ function analytics_card_statistics(array $definition, array $query): array
         ])),
         'columns' => [
             analytics_column('dataset', 'Набор'),
-            analytics_column('source', 'Источник', 'code'),
+            analytics_column('source', 'Источник'),
             analytics_column('context', 'Контекст'),
             analytics_column('recorded_at', 'Срез', 'date'),
             analytics_column('popularity', 'Популярность / выбор', 'percent'),

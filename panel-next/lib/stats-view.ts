@@ -154,3 +154,18 @@ export function pageCaption(page: number, shown: number, total: number) {
   const from = (page - 1) * statsPageSize + 1;
   return `${formatNumber(from)}–${formatNumber(from + shown - 1)} из ${formatNumber(total)}`;
 }
+
+const isBlankCell = (value: unknown) =>
+  value === null || value === undefined || (typeof value === 'string' && value.trim() === '');
+
+/**
+ * The columns that have a value in at least one row. The first column always stays (it names the row),
+ * and with no rows nothing is hidden: an empty table keeps its header.
+ */
+export function nonEmptyColumns<C extends { key: string }>(
+  rows: Record<string, unknown>[],
+  columns: C[],
+): C[] {
+  if (!rows.length) return columns;
+  return columns.filter((column, index) => index === 0 || rows.some(row => !isBlankCell(row[column.key])));
+}

@@ -29,6 +29,14 @@ export default async function verify(page, root) {
     await page.locator('.stats-body[data-busy="false"], .empty').first().waitFor();
   };
   const settled = () => page.waitForFunction(() => !document.querySelector('.stats-body[data-busy="true"]'));
+  // The cell texts of the column with this header, whatever its position (empty columns are not drawn).
+  const columnCells = async header =>
+    page.locator('.analytics-main table').evaluate((table, name) => {
+      const index = [...table.querySelectorAll('thead th')].findIndex(th => th.textContent.trim() === name);
+      return index < 0
+        ? null
+        : [...table.querySelectorAll('tbody tr')].map(row => row.children[index].textContent.trim());
+    }, header);
   const visible = () => page.locator('#panel-main').innerText();
   const percentShape = /^\d{1,3}( \d{3})*,\d{1,2} %$/u;
   const forbidden = [
@@ -49,6 +57,12 @@ export default async function verify(page, root) {
     await open(key + (key === 'card' ? '&card_name=Тестовая карта' : ''));
     const text = await visible();
     for (const word of forbidden) ensure(!word.test(text), `${key}: «${word}» in visible text`);
+    // The section name has no English except site brands (#200).
+    const title = (await page.getByRole('heading', { level: 1 }).innerText()).replace(
+      /HSReplay|HSGuru|Firestone/g,
+      '',
+    );
+    ensure(!/[A-Za-z]/.test(title), `${key}: English in the title «${title}»`);
     if (key === 'overview') await page.locator('.reliability').waitFor();
     const fields = await page.locator('input[name="limit"], input[name="offset"]').count();
     ensure(fields === 0, key + ': limit/offset fields are shown');
@@ -217,13 +231,12 @@ export default async function verify(page, root) {
     ensure(new Set(perRow).size === 1, `BG minions at ${width}: uneven rows ${perRow}`);
   }
   // Slow pictures (the cold S3 mount): the table thumbnails show a monogram, never an empty square (#109).
-  const pixel = Buffer.from(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==',
-    'base64',
-  );
+  // A string body: `Buffer` does not exist in the playwright-cli run-code sandbox.
+  const pixel =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="#888"/></svg>';
   const slow = async route => {
-    await new Promise(resolve => setTimeout(resolve, 2500));
-    await route.fulfill({ status: 200, contentType: 'image/png', body: pixel }).catch(() => {});
+    await page.waitForTimeout(2500);
+    await route.fulfill({ status: 200, contentType: 'image/svg+xml', body: pixel }).catch(() => {});
   };
   await page.route('https://api.kolodahearthstone.com/uploads/**', slow);
   // goto waits for the load event, which waits for the slow pictures: do not wait for it.
@@ -436,11 +449,100 @@ export default async function verify(page, root) {
   await page.getByRole('combobox', { name: 'Класс', exact: true }).click();
   await page.getByRole('option', { name: 'Все', exact: true }).click();
   await page.waitForFunction(() => !location.search.includes('class_name='));
+  const sourceList = page.getByRole('combobox', { name: 'Источник', exact: true });
   ensure(
-    (await page.getByRole('textbox', { name: 'Источник', exact: true }).count()) === 1,
-    'Source is not a field',
+    (await sourceList.innerText()).trim() === 'Все',
+    'Source list starts at ' + (await sourceList.innerText()),
+  );
+  await sourceList.click();
+  const sourceLabels = (await page.getByRole('option').allInnerTexts()).map(text =>
+    text.split('\n')[0].trim(),
+  );
+  ensure(
+    sourceLabels.join('|') === 'Все|Hearthstone-Decks|MetaStats|Vicious Syndicate',
+    'Source list: ' + sourceLabels,
+  );
+  await page.getByRole('option', { name: 'MetaStats', exact: true }).click();
+  await page.waitForFunction(() => location.search.includes('source_id=metastats_decks'));
+  await settled();
+  const metastats = await columnCells('Источник');
+  ensure(
+    metastats?.length > 0 && metastats.every(text => text === 'MetaStats'),
+    'A source filter shows other sites: ' + metastats?.slice(0, 3),
   );
   checks.deckFilterLists = true;
+
+  // 6e. «Колоды»: no column of dashes, Russian classes and sources, «Открыть» in one line, a button for the code (#200).
+  const deckCode = 'AAECAQcC69YHstgHDuPmBqr8Bqv8BqWFB+iHB9KXB7etB+yyB7XAB5XCB5vCB5zCB6ngB/vgBwAA';
+  for (const width of [1440, 390]) {
+    await open('decks', width);
+    const headers = await page.locator('.analytics-main thead th').allInnerTexts();
+    const dashed = await page.locator('.analytics-main tbody').evaluate(body => {
+      const rows = [...body.querySelectorAll('tr')];
+      const cols = rows[0].children.length;
+      return Array.from({ length: cols }, (_, i) =>
+        rows.every(row => ['', '—'].includes(row.children[i].textContent.trim())),
+      );
+    });
+    ensure(dashed.length === headers.length, 'Deck headers and cells differ');
+    ensure(!dashed.some(Boolean), `Deck columns of dashes: ${headers.filter((_, i) => dashed[i])}`);
+    ensure(!headers.includes('Игры'), 'An empty games column: ' + headers);
+    const classes = await columnCells('Класс');
+    const sites = new Set(await columnCells('Источник'));
+    ensure(
+      classes.includes('Рыцарь смерти') && classes.includes('Охотник на демонов'),
+      'Deck classes: ' + classes,
+    );
+    ensure(!classes.some(text => /[A-Za-z]/.test(text)), 'English class in decks: ' + classes);
+    ensure(
+      [...sites].join() === 'Hearthstone-Decks,MetaStats,Vicious Syndicate',
+      'Deck sources: ' + [...sites],
+    );
+    const deckText = await page.locator('.analytics-main tbody').innerText();
+    ensure(
+      !/hearthstone_decks|metastats_decks|vicious_syndicate_radars/.test(deckText),
+      'A raw source id in decks',
+    );
+    ensure(!deckText.includes('AAECAQcC'), 'A raw deck code is shown');
+    ensure(/Стандарт|Вольный/.test(deckText), 'Deck format is missing');
+    // «Открыть» is one line (one text rect), not letters on several lines.
+    const wrapped = await page.locator('.analytics-main td a.value-link').evaluateAll(
+      links =>
+        links.filter(link => {
+          const range = document.createRange();
+          range.selectNodeContents(link.querySelector('span'));
+          return range.getClientRects().length !== 1;
+        }).length,
+    );
+    ensure(wrapped === 0, `${wrapped} «Открыть» links wrap at ${width}`);
+  }
+  // The copy button puts the exact code on the clipboard and announces it.
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: root });
+  const copy = page.locator('.analytics-main tbody tr').first().locator('.copy-button--text');
+  ensure((await copy.innerText()).trim() === 'Скопировать', 'Copy button text: ' + (await copy.innerText()));
+  await copy.click();
+  await page.waitForFunction(
+    () => document.querySelector('.analytics-main tbody [role="status"]')?.textContent === 'Скопировано',
+  );
+  ensure(
+    (await page.evaluate(() => navigator.clipboard.readText())) === deckCode,
+    'The clipboard holds another code',
+  );
+  ensure(
+    (await copy.locator('span').first().innerText()).trim() === 'Скопировано',
+    'The button does not say «Скопировано»',
+  );
+  checks.deckTable = true;
+
+  // 6f. «Статистика карты»: the source is a site name, never an id.
+  await open('card&card_name=Тестовая карта');
+  const cardSources = await columnCells('Источник');
+  ensure(cardSources.join() === 'HSReplay,Firestone', 'Card sources: ' + cardSources);
+  ensure(
+    !/[a-z]+_[a-z_]+/.test(await page.locator('.analytics-main tbody').innerText()),
+    'A raw id in the card table',
+  );
+  checks.cardSourceNames = true;
 
   // 7. Search by Enter; one field, no «Применить».
   ensure(!(await page.getByRole('button', { name: 'Применить' }).count()), '«Применить» is back');

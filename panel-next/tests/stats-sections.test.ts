@@ -61,7 +61,7 @@ test('the tabs of a group carry the short names and only the modules of that gro
     ['Классы', 'Карты'],
   );
   // A module without a short name keeps its registry title.
-  assert.deepEqual(groupTabs(statsGroups[4], registry), [{ key: 'patches', label: 'Патчи Hearthstone' }]);
+  assert.deepEqual(groupTabs(statsGroups[4], registry), [{ key: 'patches', label: 'Патчи игры' }]);
   for (const group of statsGroups) for (const tab of groupTabs(group, registry)) assert.ok(registry[tab.key]);
 });
 

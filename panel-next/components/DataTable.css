@@ -70,3 +70,24 @@ table.data-table td .value-link {
 .data-table td:has(> .row-open) {
   min-width: 150px;
 }
+/* «Открыть» is one short word with an icon: it never breaks into letters, even in a narrow cell. */
+table.data-table td a.value-link:has(> span) {
+  overflow-wrap: normal;
+  white-space: nowrap;
+}
+/* The deck code is a labelled button, not a 26 px icon square. */
+.copy-button.copy-button--text {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: auto;
+  height: 28px;
+  padding: 0 var(--space-2);
+  border-color: var(--line);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+/* A date may break between day and time instead of widening the table past the screen. */
+table.data-table td time[title] {
+  white-space: normal;
+}

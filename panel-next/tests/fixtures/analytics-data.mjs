@@ -54,6 +54,8 @@ const sum = (rows, key) => rows.reduce((acc, row) => acc + (Number(row[key]) || 
 const count = (label, value) => ({ key: 'rows', label, value, type: 'number' });
 const games = value => ({ key: 'games', label: 'Игр в выборке', value, type: 'number' });
 const column = (key, label, type = 'text') => ({ key, label, type });
+// The first deck's code, as the browser test expects it on the clipboard.
+export const deckCode = 'AAECAQcC69YHstgHDuPmBqr8Bqv8BqWFB+iHB9KXB7etB+yyB7XAB5XCB5vCB5zCB6ngB/vgBwAA';
 
 // Module `sources` (panel/lib/source_inventory.php): one row per source, one status, KPI summed from the rows.
 // 14 rows cover every status; `null` is what PHP sends when an API answer (storage, summary) is missing.
@@ -529,24 +531,65 @@ const modules = {
       ],
     };
   },
-  decks: () => ({
-    columns: [
-      column('name', 'Колода'),
-      column('class_name', 'Класс'),
-      column('win_rate', 'Винрейт', 'percent'),
-      column('games', 'Игры', 'number'),
-      column('source_id', 'Источник', 'code'),
-    ],
-    rows: make(812, 14, (i, r) => ({
-      name: `${archetype(i)} #${i + 1}`,
-      class_name: classes[(i * 3) % classes.length],
-      win_rate: i % 3 ? round(49 + r() * 4) : null,
-      games: Math.round(900 - i),
-      source_id: 'hsguru_decks',
-    })),
-    total: 812,
-    summary: [date, { key: 'rows', label: 'Колод', value: 812, type: 'number' }],
-  }),
+  // Real row shape of /v1/constructed/decks (panel/lib/analytics.php, analytics_deck_rows): the libraries carry no games,
+  // metastats has a win rate but no format, so the empty columns are the panel's to hide.
+  decks: search => {
+    const sources = [
+      ['hearthstone_decks', 'Hearthstone-Decks'],
+      ['metastats_decks', 'MetaStats'],
+      ['vicious_syndicate_radars', 'Vicious Syndicate'],
+    ];
+    const formats = ['Стандарт', 'Вольный'];
+    const classRu = [
+      'Рыцарь смерти',
+      'Охотник на демонов',
+      'Друид',
+      'Охотник',
+      'Маг',
+      'Паладин',
+      'Жрец',
+      'Разбойник',
+      'Шаман',
+      'Чернокнижник',
+      'Воин',
+    ];
+    const all = make(812, 14, (i, r) => {
+      const [source, label] = sources[i % sources.length];
+      const metastats = source === 'metastats_decks';
+      return {
+        id: 7000 + i,
+        source_id: source,
+        archetype: `${words[i % words.length]} ${classes[(i * 3) % classes.length]}`,
+        class: classes[(i * 3) % classes.length].replace(' ', ''),
+        class_label: classRu[(i * 3) % classes.length],
+        format_label: metastats ? '' : formats[i % 2],
+        score: metastats ? `${90 + (i % 40)} games` : `${8 + (i % 7)}-${3 + (i % 4)}`,
+        win_rate: metastats ? round(49 + r() * 4) : null,
+        source_label: label,
+        added_at: `2026-1${i % 2}-0${1 + (i % 9)}T16:03:19+00:00`,
+        url: `https://example.com/deck/${i + 1}`,
+        deck_code: i === 0 ? deckCode : `AAECAQcC${String(i).padStart(4, '0')}FIXTURE+/=`,
+      };
+    });
+    const wanted = search.get('source_id');
+    const rows = wanted ? all.filter(row => row.source_id === wanted) : all;
+    return {
+      columns: [
+        column('archetype', 'Колода'),
+        column('class_label', 'Класс'),
+        column('format_label', 'Формат'),
+        column('score', 'Результат'),
+        column('win_rate', 'Винрейт', 'percent'),
+        column('source_label', 'Источник'),
+        column('added_at', 'Добавлена', 'date'),
+        column('url', 'Ссылка', 'link'),
+        column('deck_code', 'Код', 'deck_code'),
+      ],
+      rows,
+      total: rows.length,
+      summary: [date, { key: 'rows', label: 'Колод', value: rows.length, type: 'number' }],
+    };
+  },
   bg_heroes: () => {
     const rows = make(116, 15, (i, r) => ({
       name: `Герой ${i + 1}`,
@@ -679,6 +722,7 @@ const modules = {
   }),
   card: () => {
     const rows = ['Стандарт', 'Вольный'].map((format, i) => ({
+      source: i ? 'Firestone' : 'HSReplay',
       format,
       winrate: round(53.4 - i * 1.7, 1),
       popularity: i ? '4.20%' : '11.50%',
@@ -686,6 +730,7 @@ const modules = {
     }));
     return {
       columns: [
+        column('source', 'Источник'),
         column('format', 'Формат'),
         column('winrate', 'Винрейт', 'percent'),
         column('popularity', 'Популярность', 'percent'),

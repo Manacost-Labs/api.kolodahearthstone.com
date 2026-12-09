@@ -18,6 +18,7 @@ import {
 } from '@/lib/format';
 import { decode, mediaUrl } from '@/lib/model';
 import { ArchetypeName } from './ArchetypeName';
+import { CopyButton } from './CopyButton';
 import { Thumb } from './Thumb';
 
 const valueKinds: readonly string[] = [
@@ -167,6 +168,8 @@ export function Value({
   // Archetype names (meta, HSGuru, decks): class icon and the Russian name with the English one below (#107).
   if (name === 'archetype' && typeof decoded === 'string')
     return <ArchetypeName name={decoded} classValue={row?.class_name ?? row?.class} />;
+  // A deck code is a long base64 string: a button copies it, the text itself is never shown.
+  if (kind === 'deck_code') return <CopyButton text value={String(decoded)} label="код колоды" />;
   const resolved = isValueKind(kind) ? kind : inferKind(name, decoded);
   switch (resolved) {
     case 'status':
@@ -191,7 +194,7 @@ export function Value({
       if (url)
         return (
           <a className="value-link" href={url} target="_blank" rel="noopener noreferrer">
-            Открыть <ArrowSquareOutIcon size={14} aria-hidden="true" />
+            <span>Открыть</span> <ArrowSquareOutIcon size={14} aria-hidden="true" />
           </a>
         );
       break;

@@ -446,6 +446,12 @@ const optionLabels: Record<string, Record<string, string>> = {
     ranked_twist: 'Рейтинговый Твист',
   },
   mode: { solo: 'Соло', duos: 'Дуо' },
+  // Deck libraries of the «Колоды» filter: the site, not the source id.
+  source_id: {
+    hearthstone_decks: 'Hearthstone-Decks',
+    metastats_decks: 'MetaStats',
+    vicious_syndicate_radars: 'Vicious Syndicate',
+  },
   rank: {
     all: 'Все ранги',
     bronze_plat: 'Бронза – Платина',
@@ -520,6 +526,8 @@ export function knownOptionValues(param: string): string[] {
         .map(key => key.toUpperCase()),
     ];
   if (param === 'format_name') return ['', 'standard', 'wild'];
+  // Labels of the deck-source list are not a list for the (free-text) provider source field.
+  if (param === 'source_id') return [];
   const values = Object.keys(optionLabels[param] ?? {});
   return param === 'period' ? values.filter(value => value.startsWith('past_')) : values;
 }
@@ -532,8 +540,7 @@ export function normalizeShares(text: string): string {
 /** The Russian wording of a filter value: "past_day" → «24 часа», "patch_37.0.2" → «Патч 37.0.2». */
 export function optionLabel(param: string, value: string): string {
   const raw = String(value);
-  if (raw === '' && (param === 'class_name' || param === 'format_name' || param === 'tavern_tier'))
-    return 'Все';
+  if (raw === '' && ['class_name', 'format_name', 'tavern_tier', 'source_id'].includes(param)) return 'Все';
   if (param === 'class_name') return classLabel(raw);
   const known = optionLabels[param]?.[raw] ?? optionLabels[param]?.[raw.toLowerCase()];
   if (known) return known;
