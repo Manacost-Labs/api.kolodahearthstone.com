@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { matchesCard } from '@/lib/card-detail';
 import { catalogView, defaultPageSize } from '@/lib/catalog-state';
+import { cardLangCookieName, redirectLang } from '@/lib/card-locale';
 import { Catalog } from '@/components/Catalog';
 import { AnalyticsModulePage } from '@/components/AnalyticsModulePage';
 import { SourcesPage } from '@/components/sources/SourcesPage';
@@ -31,12 +32,25 @@ export default async function Page({
   const route = panelAction(query);
   // `/` without `action` and without catalogue parameters is the overview; a catalogue link is a list.
   const action = route === 'home' ? 'analytics' : route;
-  if (action === 'list' && !query.has('view')) {
-    const saved = (await cookies()).get('hs_catalog_view')?.value;
-    if (saved && ['grid', 'list', 'tiles'].includes(saved)) {
+  if (action === 'list') {
+    // One redirect for both saved preferences, so a catalogue link opens on the final address at once:
+    // the view and the card language (no Russian names drawn before the translation).
+    const jar = await cookies();
+    let moved = false;
+    const savedView = jar.get('hs_catalog_view')?.value;
+    if (!query.has('view') && savedView && ['grid', 'list', 'tiles'].includes(savedView)) {
+      query.set('view', catalogView(savedView));
+      if (savedView === 'tiles') query.set('per_page', '15');
+      moved = true;
+    }
+    // An address with `lang` (even an unknown one, which the page drops itself) is never overridden.
+    const savedLang = query.has('lang') ? null : redirectLang(jar.get(cardLangCookieName)?.value);
+    if (savedLang) {
+      query.set('lang', savedLang);
+      moved = true;
+    }
+    if (moved) {
       await getSession();
-      query.set('view', catalogView(saved));
-      if (saved === 'tiles') query.set('per_page', '15');
       redirect((process.env.NEXT_PUBLIC_PANEL_BASE_PATH || '') + '/?' + query.toString());
     }
   }

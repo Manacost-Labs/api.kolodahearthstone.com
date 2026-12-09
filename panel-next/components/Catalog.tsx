@@ -6,7 +6,7 @@ import { SlidersHorizontalIcon } from '@phosphor-icons/react/dist/ssr/SlidersHor
 import { PanelLink } from './WorkspaceNavigation';
 import { useCatalogQuery } from './useCatalogQuery';
 import { useCardLang, useRowLocales } from './useCardLocale';
-import { LocaleMark, LocaleSwitch } from './LocaleSwitch';
+import { LocaleMark, LocaleSwitch, NamePending } from './LocaleSwitch';
 import { catalogHref, catalogView, pageSizes } from '@/lib/catalog-state';
 import { countLabel, formatDay } from '@/lib/format';
 import { SquaresFourIcon } from '@phosphor-icons/react/dist/ssr/SquaresFour';
@@ -140,6 +140,9 @@ export function Catalog({
     const entry = textEntryOf(card.row);
     return entry.state === 'ok' ? entry.value.name : card.name;
   };
+  // While a translation loads the name is a shimmer: the panel's Russian name must not flash before it.
+  // A failed or missing translation is not pending: it shows the panel name with its mark.
+  const pendingOf = (card: (typeof cards)[number]) => textEntryOf(card.row).state === 'loading';
   // The picture in the chosen language; until the translation is there (or without one) the panel's own.
   const imagesOf = (card: (typeof cards)[number]) => withRender(card.images, entryOf(card.row));
   const langOf = (row: Row) => shownLang(lang, textEntryOf(row));
@@ -373,8 +376,9 @@ export function Catalog({
           </EmptyState>
         ) : resultView === 'tiles' ? (
           <DeckTiles
-            cards={cards.slice(0, 15).map(card => ({ ...card, name: nameOf(card) }))}
+            cards={cards.slice(0, 15).map(card => ({ ...card, name: pendingOf(card) ? '' : nameOf(card) }))}
             cardType={type}
+            pendingOf={pendingOf}
             onSelect={setSelected}
             langOf={card => langOf(card.row)}
           />
@@ -389,7 +393,7 @@ export function Catalog({
                 onClick={() => setSelected(card.row)}
                 aria-label={
                   [
-                    nameOf(card),
+                    pendingOf(card) ? 'название загружается' : nameOf(card),
                     noteOf(card.row),
                     card.tier && `уровень ${card.tier}`,
                     card.attack !== '' && `атака ${card.attack}`,
@@ -414,7 +418,7 @@ export function Catalog({
                 </span>
                 <span className="card-copy">
                   <strong className="card-name" lang={langOf(card.row)}>
-                    {nameOf(card)}
+                    {pendingOf(card) ? <NamePending /> : nameOf(card)}
                     <LocaleMark lang={lang} entry={textEntryOf(card.row)} />
                   </strong>
                   <span className="card-meta">
@@ -486,10 +490,10 @@ export function Catalog({
                           </span>
                           <span className="row-name">
                             <strong lang={langOf(card.row)}>
-                              {shownName}
+                              {pendingOf(card) ? <NamePending /> : shownName}
                               <LocaleMark lang={lang} entry={textEntryOf(card.row)} />
                             </strong>
-                            {second.value && second.value !== shownName && (
+                            {!pendingOf(card) && second.value && second.value !== shownName && (
                               <small lang={second.lang}>{second.value}</small>
                             )}
                           </span>

@@ -16,8 +16,10 @@ import { apiPath } from '@/lib/client';
 import { groupLabelOf, sourceModules, statsHref } from '@/lib/stats-sections';
 import { useStatsRegistry } from './useStatsRegistry';
 import { normalizedCard } from '@/lib/model';
+import { withLangParam, type CardLang } from '@/lib/card-locale';
 import type { Row } from '@/lib/types';
 import { Artwork } from './Artwork';
+import { useLinkLang, useRowLocales } from './useCardLocale';
 import { Modal } from './Modal';
 import { PanelLink } from './WorkspaceNavigation';
 
@@ -30,7 +32,7 @@ type Item = {
   catalog?: boolean;
   icon?: 'search' | 'plus' | 'warning';
 };
-type Search = { status: 'idle' | 'loading' | 'done' | 'error'; items: Item[] };
+type Search = { status: 'idle' | 'loading' | 'done' | 'error'; items: Item[]; rows: Row[] };
 
 const sectionIcons = [
   ['action=analytics', ChartBarIcon],
@@ -75,15 +77,15 @@ const normalize = (value: string) => value.toLowerCase().replace(/ё/g, 'е').tr
 const MIN_QUERY = 2;
 
 /** Searches the current category through the PHP bridge; stale requests are aborted. */
-function useCardSearch(query: string, cardType: string): Search {
-  const [search, setSearch] = useState<Search>({ status: 'idle', items: [] });
+function useCardSearch(query: string, cardType: string, lang: CardLang): Search {
+  const [search, setSearch] = useState<Search>({ status: 'idle', items: [], rows: [] });
   useEffect(() => {
     const q = query.trim();
     if (q.length < MIN_QUERY) {
-      setSearch({ status: 'idle', items: [] });
+      setSearch({ status: 'idle', items: [], rows: [] });
       return;
     }
-    setSearch(previous => ({ status: 'loading', items: previous.items }));
+    setSearch(previous => ({ status: 'loading', items: previous.items, rows: previous.rows }));
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       try {
@@ -96,27 +98,29 @@ function useCardSearch(query: string, cardType: string): Search {
         const payload = await response.json();
         if (!response.ok || !payload.ok) throw new Error('search failed');
         const tribes = (payload.tribes ?? {}) as Record<string, string>;
-        const items = ((payload.records ?? []) as Row[]).map(row => {
+        const rows = (payload.records ?? []) as Row[];
+        const items = rows.map(row => {
           const card = normalizedCard(row, cardType, tribes);
           const key = cardKey(row);
           return {
             key: 'card:' + key,
             label: card.name,
             hint: [card.tribe, card.id].filter(Boolean).join(' · '),
-            href: cardHref(cardType, key),
+            // The card opens on the language the list shows.
+            href: withLangParam(cardHref(cardType, key), lang),
             images: card.images,
           };
         });
-        setSearch({ status: 'done', items });
+        setSearch({ status: 'done', items, rows });
       } catch {
-        if (!controller.signal.aborted) setSearch({ status: 'error', items: [] });
+        if (!controller.signal.aborted) setSearch({ status: 'error', items: [], rows: [] });
       }
     }, 180);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, cardType]);
+  }, [query, cardType, lang]);
   return search;
 }
 
@@ -140,7 +144,18 @@ export function CommandPalette({
   const [active, setActive] = useState(0);
   const list = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const cards = useCardSearch(query, cardType);
+  const lang = useLinkLang();
+  const found = useCardSearch(query, cardType, lang);
+  // Names in the chosen language once their translation is loaded (the same cache as the catalogue);
+  // until then, and for a card without a translation, the panel's name.
+  const locales = useRowLocales(found.rows, lang);
+  const cards = {
+    ...found,
+    items: found.items.map((item, index): Item => {
+      const entry = found.rows[index] ? locales.of(found.rows[index]) : null;
+      return entry?.state === 'ok' ? { ...item, label: entry.value.name } : item;
+    }),
+  };
   const registry = useStatsRegistry();
   const needle = normalize(query);
   const trimmed = query.trim();
@@ -170,7 +185,7 @@ export function CommandPalette({
             key: 'find:catalog',
             label: `Найти «${trimmed}» в каталоге`,
             hint: categoryName,
-            href: catalogHref(catalogUrl.split('?')[1] || '', { q: trimmed }),
+            href: withLangParam(catalogHref(catalogUrl.split('?')[1] || '', { q: trimmed }), lang),
             icon: 'search',
           },
           {

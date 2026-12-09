@@ -1,5 +1,6 @@
 'use client';
 import type { CSSProperties } from 'react';
+import { NamePending } from './LocaleSwitch';
 import { deckTile, tileNameScale, type normalizedCard } from '@/lib/model';
 import type { Row } from '@/lib/types';
 
@@ -8,12 +9,15 @@ export function DeckTiles({
   cardType,
   onSelect,
   langOf,
+  pendingOf,
 }: {
   cards: ReturnType<typeof normalizedCard>[];
   cardType: string;
   onSelect: (row: Row) => void;
   /** The language of a translated name; without it, Cyrillic means Russian and the rest English. */
   langOf?: (card: ReturnType<typeof normalizedCard>) => string | undefined;
+  /** A card whose translated name is still loading: a shimmer instead of the name. */
+  pendingOf?: (card: ReturnType<typeof normalizedCard>) => boolean;
 }) {
   return (
     <div className="deck-grid-viewport">
@@ -31,6 +35,7 @@ export function DeckTiles({
               : tile.legendary
                 ? 'легендарная'
                 : '';
+          const pending = pendingOf?.(card) ?? false;
           return (
             <button
               type="button"
@@ -46,8 +51,12 @@ export function DeckTiles({
               }
               onClick={() => onSelect(card.row)}
               // Long names shrink first and are cut only below 72%; the tooltip shows them whole.
-              title={card.name}
-              aria-label={[card.name, costLabel, priceLabel].filter(Boolean).join(', ') + '. Открыть детали'}
+              title={pending ? undefined : card.name}
+              aria-label={
+                [pending ? 'название загружается' : card.name, costLabel, priceLabel]
+                  .filter(Boolean)
+                  .join(', ') + '. Открыть детали'
+              }
             >
               {tile.image && (
                 <img
@@ -71,9 +80,9 @@ export function DeckTiles({
               </span>
               <span
                 className="deck-tile__name"
-                title={tile.battlegrounds ? `${card.name} · ${card.tribe}` : card.name}
+                title={pending ? undefined : tile.battlegrounds ? `${card.name} · ${card.tribe}` : card.name}
               >
-                {card.name}
+                {pending ? <NamePending /> : card.name}
               </span>
               <span
                 className={`deck-tile__quantity${tile.battlegrounds ? ' deck-tile__quantity--gold' : ''}`}

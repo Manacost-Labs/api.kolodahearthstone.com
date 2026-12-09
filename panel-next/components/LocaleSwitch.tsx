@@ -56,3 +56,8 @@ export function LocaleMark({ lang, entry }: { lang: CardLang; entry: RowLocale }
     </em>
   );
 }
+
+/** A name that is still being translated: a shimmer in its place, never the Russian name. */
+export function NamePending() {
+  return <span className="name-pending" role="img" aria-label="Название загружается" />;
+}
