@@ -60,3 +60,35 @@
     display: none;
   }
 }
+
+/* The name while its translation loads: a bar of the usual name height, no Russian text before the translation. */
+.name-pending {
+  display: inline-block;
+  width: min(12ch, 70%);
+  min-width: 6ch;
+  height: 1em;
+  border-radius: var(--radius-xs);
+  vertical-align: middle;
+  background: linear-gradient(
+      100deg,
+      var(--soft) 30%,
+      color-mix(in srgb, var(--surface) 65%, var(--soft)) 50%,
+      var(--soft) 70%
+    )
+    0 0 / 220% 100%;
+  animation: name-pending-shimmer 1.4s linear infinite;
+}
+.deck-tile__name .name-pending {
+  width: 70%;
+  background-color: rgb(255 255 255 / 0.25);
+}
+@keyframes name-pending-shimmer {
+  to {
+    background-position: -220% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .name-pending {
+    animation: none;
+  }
+}

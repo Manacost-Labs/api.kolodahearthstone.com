@@ -2,6 +2,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from 'react';
 import { PanelLink, WorkspaceNavigation, useWorkspaceNavigation } from './WorkspaceNavigation';
 import { catalogHref } from '@/lib/catalog-state';
+import { withLangParam } from '@/lib/card-locale';
+import { useLinkLang } from './useCardLocale';
 import { useSearchParams } from 'next/navigation';
 import { CaretRightIcon } from '@phosphor-icons/react/dist/ssr/CaretRight';
 import { CaretUpDownIcon } from '@phosphor-icons/react/dist/ssr/CaretUpDown';
@@ -86,8 +88,13 @@ function ShellContent({ user, logoutCsrf, categories, children }: ShellProps) {
   // `sources` is the page «Источники данных»; the old `parsers` and source modules redirect there.
   const sources = action === 'sources';
   const place = placeOf(statsKey, registry);
-  const { pending, catalogUrl, navigate } = useWorkspaceNavigation();
-  const collectionUrl = (key: string) => catalogHref(catalogUrl.split('?')[1] || '', { card_type: key });
+  const { pending, catalogUrl: lastCatalogUrl, navigate } = useWorkspaceNavigation();
+  // Catalogue links keep the card language (the address first, else the saved choice), also from a page
+  // that has no `lang` of its own, such as the statistics.
+  const lang = useLinkLang();
+  const catalogUrl = withLangParam(lastCatalogUrl, lang);
+  const collectionUrl = (key: string) =>
+    withLangParam(catalogHref(catalogUrl.split('?')[1] || '', { card_type: key }), lang);
   const catalogType = new URLSearchParams(catalogUrl.split('?')[1] || '').get('card_type') || '';
   // The category being browsed links back to its exact page, filters and scroll position.
   const categoryUrl = (key: string) => (key === catalogType ? catalogUrl : collectionUrl(key));

@@ -1,10 +1,12 @@
 'use client';
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { useSearchParams } from 'next/navigation';
 import {
   LocaleLoader,
+  cardLangCookie,
   cardLangStorageKey,
   isAbort,
+  langFromCookieHeader,
   langParam,
   lookupKey,
   parseLang,
@@ -19,7 +21,15 @@ import type { Row } from '@/lib/types';
 let loader: LocaleLoader | null = null;
 const sharedLoader = () => (loader ??= new LocaleLoader({ fetch: (url, init) => fetch(url, init) }));
 
+// The server reads the cookie (a catalogue link without `lang` redirects to the saved language before any
+// name is drawn); localStorage is the fallback for a browser that dropped the cookie.
 function savedLang(): CardLang | null {
+  try {
+    const fromCookie = langFromCookieHeader(document.cookie);
+    if (fromCookie) return fromCookie;
+  } catch {
+    // cookies can be blocked too
+  }
   try {
     return parseLang(window.localStorage.getItem(cardLangStorageKey));
   } catch {
@@ -29,7 +39,15 @@ function savedLang(): CardLang | null {
 
 function saveLang(lang: CardLang) {
   try {
-    window.localStorage.setItem(cardLangStorageKey, lang);
+    // biome-ignore lint/suspicious/noDocumentCookie: a plain preference cookie; the server reads it to redirect a catalogue link
+    document.cookie = cardLangCookie(lang);
+  } catch {
+    // The choice still lives in the URL for this tab.
+  }
+  try {
+    // Russian is the default: nothing to remember, and nothing to bring back on a link without `lang`.
+    if (lang === 'ru') window.localStorage.removeItem(cardLangStorageKey);
+    else window.localStorage.setItem(cardLangStorageKey, lang);
   } catch {
     // The choice still lives in the URL for this tab.
   }
@@ -70,13 +88,36 @@ export function useCardLang(): { lang: CardLang; setLang: (lang: CardLang) => vo
     droppedAt = null;
     // A link without `lang` (menu, old bookmark) opens on the last chosen language.
     const saved = savedLang();
-    if (saved && saved !== 'ru') writeUrl(saved);
+    if (saved && saved !== 'ru') {
+      saveLang(saved); // the cookie follows a choice that only localStorage remembered
+      writeUrl(saved);
+    }
   }, [raw, fromUrl]);
   const setLang = useCallback((next: CardLang) => {
     saveLang(next);
     writeUrl(langParam(next));
   }, []);
   return { lang: fromUrl ?? 'ru', setLang };
+}
+
+const subscribeStorage = (notify: () => void) => {
+  window.addEventListener('storage', notify);
+  return () => window.removeEventListener('storage', notify);
+};
+
+/**
+ * The language that menu and Ctrl+K links carry: `?lang=` of the address, else the saved choice. Read
+ * only: unlike `useCardLang` it never rewrites the address, so statistics pages stay without `lang`.
+ */
+export function useLinkLang(): CardLang {
+  const raw = useSearchParams().get('lang');
+  const saved = useSyncExternalStore(
+    subscribeStorage,
+    (): CardLang => savedLang() ?? 'ru',
+    (): CardLang => 'ru',
+  );
+  if (raw !== null) return parseLang(raw) ?? 'ru'; // an unknown language in the address means Russian
+  return saved;
 }
 
 export type RowLocales = {

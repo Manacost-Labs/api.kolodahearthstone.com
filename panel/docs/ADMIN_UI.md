@@ -118,6 +118,18 @@ These three PHP adapters are reachable only through the private
   `localized.render_url`, when valid, leads the images of the normal version.
   Plural forms `|4(…)` follow the language of the text: pl and ru differ
   (21 is the first form in ru, the third in pl); en and es have two forms.
+- Card language everywhere (E25 S14): the choice is also the cookie
+  `hs_card_lang` (`Path=/`, one year; Russian deletes it and the storage key),
+  next to `localStorage`. A catalogue address without `lang` (`app/page.tsx`) is
+  redirected by the server to the address with the saved language, together with
+  the saved view, so the address never changes after load. An address with
+  `lang` (even an unknown one) is never redirected; an unknown value is Russian
+  and is dropped. While a translation loads, a name is a shimmer
+  (`NamePending`), never the Russian name; a failed or missing translation keeps
+  the panel name with its mark (and “Повторить”). Menu and Ctrl+K catalogue links
+  carry the language of the address, else the saved one (`useLinkLang`, read-only:
+  statistics pages keep no `lang`); Ctrl+K shows the name in that language when
+  its translation is loaded and opens the card with the same `lang`.
 - Every statistics row has “Подробнее”. The keyboard-accessible drawer exposes
   every scalar and nested source field, including all HSGuru decks and all BG
   combat rounds; raw JSON remains available for integration/debugging.
