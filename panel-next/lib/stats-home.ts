@@ -265,13 +265,15 @@ export type AttentionSource = {
   site: string;
   statusLabel: string;
   tone: string;
-  /** The page «Источники данных» narrowed to this source. */
+  /** The page «Источники данных» narrowed to this source: its Russian title (the page searches by title) and its site. */
   href: string;
 };
 export type SourcesBlock = {
   status: 'ok' | 'error';
   message: string;
   href: string;
+  /** The page «Источники данных» with the filter «Требуют внимания» (`rows=attention`). */
+  attentionHref: string;
   kpis: SourcesKpi[];
   attention: AttentionSource[];
   /** All sources that need attention, also those past the limit. */
@@ -282,7 +284,7 @@ const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
 
 /** The block from the answer of the module `sources` (or its failure). Never throws. */
 export function buildSources(result: HomeResult): SourcesBlock {
-  const base = { href: sourcesPageHref, kpis: [], attention: [], attentionTotal: 0 };
+  const base = { href: sourcesPageHref, attentionHref: sourcesPageHref + '&rows=attention', kpis: [], attention: [], attentionTotal: 0 };
   if (!result.data) return { ...base, status: 'error', message: result.message };
   const summary = result.data.summary ?? [];
   const kpis = sourceKpis.map(({ key, label }) => {
@@ -301,13 +303,18 @@ export function buildSources(result: HomeResult): SourcesBlock {
     .sort((a, b) => rank(a.status) - rank(b.status) || a.index - b.index);
   const attention = flagged.slice(0, ATTENTION_LIMIT).map(({ row, status }) => {
     const id = text(row.source_id);
+    const title = text(row.title) || id || 'Источник без названия';
+    const site = text(row.site) || text(row.site_name);
+    // The page searches titles (`rows_q`, not ids) and narrows by site, so title + site is exactly one source.
+    const params = new URLSearchParams({ rows_q: text(row.title) || id });
+    if (site) params.set('site', site);
     return {
       id,
-      title: text(row.title) || id || 'Источник без названия',
+      title,
       site: text(row.site_name),
       statusLabel: text(row.status_label) || status,
       tone: text(row.tone) || 'warning',
-      href: sourcesPageHref + (id ? '&q=' + encodeURIComponent(id) : ''),
+      href: sourcesPageHref + (params.get('rows_q') ? '&' + params.toString() : ''),
     };
   });
   return { ...base, status: 'ok', message: '', kpis, attention, attentionTotal: flagged.length };

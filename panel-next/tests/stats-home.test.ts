@@ -308,7 +308,11 @@ test('sources: «требуют внимания» are all rows except working a
   assert.equal(block.attentionTotal, 7);
   assert.equal(block.attention[0].statusLabel, 'Статус missing');
   assert.equal(block.attention[0].site, 'Сайт f');
-  assert.equal(block.attention[0].href, '/?action=sources&q=f');
+  assert.equal(
+    block.attention[0].href,
+    '/?action=sources&rows_q=%D0%98%D1%81%D1%82%D0%BE%D1%87%D0%BD%D0%B8%D0%BA+f&site=%D0%A1%D0%B0%D0%B9%D1%82+f',
+  );
+  assert.equal(block.attentionHref, '/?action=sources&rows=attention');
 });
 
 test('sources: a row without title or id still reads, the id is escaped in the link', () => {
@@ -317,7 +321,10 @@ test('sources: a row without title or id still reads, the id is escaped in the l
     message: '',
   });
   assert.equal(block.attention[0].title, 'x y&z');
-  assert.equal(block.attention[0].href, '/?action=sources&q=x%20y%26z');
+  assert.equal(
+    block.attention[0].href,
+    '/?action=sources&rows_q=x+y%26z&site=%D0%A1%D0%B0%D0%B9%D1%82+x+y%26z',
+  );
   assert.equal(block.attention[1].title, 'Источник без названия');
   assert.equal(block.attention[1].href, '/?action=sources');
 });

@@ -127,7 +127,7 @@ function Sources({ block }: { block: SourcesBlock }) {
                 ))}
               </ul>
               {more > 0 ? (
-                <Link href={block.href} className="stats-home__more">
+                <Link href={block.attentionHref} className="stats-home__more">
                   И ещё {more} в списке источников <span aria-hidden="true">→</span>
                 </Link>
               ) : null}
