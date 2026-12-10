@@ -76,7 +76,12 @@ function catalog_sort_columns(string $group): array
                 'mana_cost' => $number('c.mana_cost'),
                 'attack' => $number('c.attack'),
                 'health' => $number('c.health'),
-                'rarity' => $number('c.rarity_id'),
+                'rarity' => $number(
+                    // The cell shows c.rarity (rarity_id is empty on part of the cards): rank the slug, Free first.
+                    "CASE WHEN NULLIF(c.rarity, '') IS NULL THEN NULL WHEN UPPER(c.rarity) = 'FREE' THEN 1"
+                    . " WHEN UPPER(c.rarity) = 'COMMON' THEN 2 WHEN UPPER(c.rarity) = 'RARE' THEN 3"
+                    . " WHEN UPPER(c.rarity) = 'EPIC' THEN 4 WHEN UPPER(c.rarity) = 'LEGENDARY' THEN 5 ELSE 6 END"
+                ),
                 'card_set' => $text('c.card_set'),
                 'updated' => ['COALESCE(c.updated_at, c.changed_at)', 'num'],
             ];
@@ -142,7 +147,8 @@ function catalog_sort_spec(string $group, $sort, $dir): ?array
 
 /**
  * `ORDER BY` body (no keyword): the requested column with empty values last, then the section's own order,
- * so equal values keep a stable position from page to page.
+ * so equal values keep a stable position from page to page (the caller's default ends in the primary key,
+ * which makes the whole order unique and the pages free of repeats and gaps).
  *
  * @param array{empty: string, value: string, dir: string}|null $spec
  */

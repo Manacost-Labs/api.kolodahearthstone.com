@@ -521,7 +521,14 @@ export function Catalog({
                 trigger={
                   <button type="button" className="button secondary columns-trigger">
                     <ColumnsIcon size={16} aria-hidden="true" /> Колонки
-                    {hiddenKeys.length > 0 && <span className="columns-count">−{hiddenKeys.length}</span>}
+                    {hiddenKeys.length > 0 && (
+                      <>
+                        <span className="columns-count" aria-hidden="true">
+                          −{hiddenKeys.length}
+                        </span>
+                        <span className="sr-only">скрыто колонок: {hiddenKeys.length}</span>
+                      </>
+                    )}
                   </button>
                 }
               />

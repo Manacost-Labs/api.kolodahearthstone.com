@@ -629,6 +629,10 @@ export default async function verify(page, root, output) {
   ensure(afterHide[0] === 'Карта', 'The first column went missing');
   ensure(/−1/.test(await columnsButton.innerText()), 'The trigger does not count the hidden columns');
   ensure(
+    (await columnsButton.getByText('скрыто колонок: 1').count()) === 1,
+    'The hidden-columns count has no accessible text',
+  );
+  ensure(
     (await page.locator('.catalog-table tbody tr').first().locator('td').count()) === afterHide.length - 1,
     'Cells and headers disagree after hiding',
   );

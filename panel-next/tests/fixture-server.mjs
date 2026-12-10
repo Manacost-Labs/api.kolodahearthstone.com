@@ -741,7 +741,11 @@ export const server = http.createServer(async (req, res) => {
     tavern_tier: row => row.tavern_tier,
     attack: row => row.attack,
     health: row => row.health,
-    rarity: row => row.rarity,
+    // As catalog_sort.php: the shown slug ranks Free, Common, Rare, Epic, Legendary, then unknown; empty is last.
+    rarity: row =>
+      row.rarity
+        ? ['FREE', 'COMMON', 'RARE', 'EPIC', 'LEGENDARY'].indexOf(String(row.rarity).toUpperCase()) + 1 || 6
+        : null,
     card_set: row => row.card_set,
   };
   const sortField = Object.hasOwn(sortFields, input.get('sort') || '') ? sortFields[input.get('sort')] : null;

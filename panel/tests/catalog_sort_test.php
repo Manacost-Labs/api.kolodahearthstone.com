@@ -54,6 +54,12 @@ catalog_sort_assert(
     catalog_order_by($spec, 'p.x ASC', 'page.sort_empty', 'page.sort_value') === 'page.sort_empty ASC, page.sort_value DESC, p.x ASC',
     'The outer query of the constructed list orders by the carried columns'
 );
+// «Редкость» ranks the shown slug (rarity), not rarity_id, which is empty on part of the cards; Free before Common.
+$rarity = catalog_sort_spec('constructed', 'rarity', 'asc');
+catalog_sort_assert(!str_contains($rarity['value'], 'rarity_id'), 'Rarity must not sort by rarity_id');
+$positions = array_map(static fn(string $slug): int|false => strpos($rarity['value'], "'$slug'"), ['FREE', 'COMMON', 'RARE', 'EPIC', 'LEGENDARY']);
+catalog_sort_assert($positions === array_values(array_filter($positions, 'is_int')) && $positions === (static function (array $p): array { sort($p); return $p; })($positions), 'Rarity slugs must rank Free, Common, Rare, Epic, Legendary');
+catalog_sort_assert(str_contains($rarity['value'], 'UPPER(c.rarity)') && $rarity['empty'] === '(' . $rarity['value'] . ' IS NULL)', 'Rarity is matched case-insensitively and empty last');
 // A number column is never compared with an empty string (0 = '' is true in MariaDB).
 $spec = catalog_sort_spec('battleground', 'tavern_tier', 'asc');
 catalog_sort_assert($spec['empty'] === '(tavern_tier IS NULL)', 'A number column is empty only when NULL');
@@ -65,5 +71,11 @@ $source = (string)file_get_contents(__DIR__ . '/../lib/panel_data.php');
 catalog_sort_assert(substr_count($source, 'catalog_order_by(') === 9, 'All eight lists (nine queries) must order through catalog_order_by');
 catalog_sort_assert(preg_match_all('/\$_(GET|POST|REQUEST)\[\'(sort|dir)\'\]/', $source) === 2, 'sort and dir must be read once each');
 catalog_sort_assert(!preg_match("/ORDER BY[^;]*\\\$_(GET|POST|REQUEST)/", $source), 'A request value is interpolated into an ORDER BY');
+
+// Every list ends in a unique key (the primary key), so pages never repeat or skip a row.
+foreach (['id ASC', 'card_id ASC', 'variant_id ASC'] as $unique) {
+    catalog_sort_assert(str_contains($source, $unique), "No $unique tiebreak in the list queries");
+}
+catalog_sort_assert(substr_count($source, 'card_id ASC') >= 7, 'Each list needs card_id (or variant_id, id) as its last key');
 
 echo "OK: catalog list sorting whitelist, empty last, no injection\n";

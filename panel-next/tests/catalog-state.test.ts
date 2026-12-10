@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { catalogHref, catalogView } from '../lib/catalog-state.ts';
+import { backendQuery, catalogHref, catalogView } from '../lib/catalog-state.ts';
 
 test('changing collections keeps the search and view but clears unavailable filters', () => {
   const next = new URLSearchParams(
@@ -129,4 +129,11 @@ test('a filter chip keeps the order under the panel’s own names', async () => 
   assert.equal(next.get('rows_dir'), 'asc');
   assert.equal(next.get('media'), 'golden');
   assert.equal(new URLSearchParams(chipQuery('/?sort=name', null)).size, 0);
+});
+test('a raw sort or dir in the address never reaches the PHP list on its own', () => {
+  const sent = backendQuery(new URLSearchParams('card_type=constructed&sort=attack&dir=desc'));
+  assert.equal(sent.has('sort') || sent.has('dir'), false);
+  const both = backendQuery(new URLSearchParams('sort=attack&dir=desc&rows_sort=name'));
+  assert.equal(both.get('sort'), 'name');
+  assert.equal(both.get('dir'), 'asc');
 });

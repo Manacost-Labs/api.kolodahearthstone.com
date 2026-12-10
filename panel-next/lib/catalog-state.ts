@@ -64,6 +64,9 @@ export function nextSort(current: CatalogSort | null, key: string): Record<strin
 /** The address as the PHP list reads it: the table's order travels as `sort` and `dir`. */
 export function backendQuery(query: URLSearchParams): URLSearchParams {
   const next = new URLSearchParams(query);
+  // A raw `sort`/`dir` typed into the address would reorder the table without `aria-sort` knowing: only rows_* count.
+  next.delete('sort');
+  next.delete('dir');
   next.delete('rows_sort');
   next.delete('rows_dir');
   const sort = query.get('rows_sort');
