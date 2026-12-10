@@ -29,7 +29,8 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-4);
 }
-.stats-home__card {
+.stats-home__card,
+.stats-home__skeleton-card {
   display: grid;
   grid-template-rows: auto 1fr auto;
   gap: var(--space-3);
@@ -388,6 +389,7 @@
 }
 @media (max-width: 640px) {
   .stats-home__card,
+  .stats-home__skeleton-card,
   .stats-home__panel {
     padding: var(--space-3);
   }
@@ -416,5 +418,37 @@
   }
   .stats-home__row[data-icon] {
     grid-template-columns: 18px 32px minmax(0, 1fr) 52px 52px;
+  }
+}
+
+/* Placeholders of the blocks (StatsHomeSkeleton.tsx): sized like a typical finished block, so the page does not move
+   when the data arrives. Measured on the fixture at 1440 and 390 px (see tests/stats-home-stream-browser.mjs). */
+.stats-home__skeleton-card {
+  min-height: 312px;
+}
+.stats-home__skeleton-card .stats-home__cols {
+  min-height: 17px;
+}
+.stats-home__skeleton-slice {
+  flex-basis: 100%;
+}
+.stats-home__skeleton-kpi {
+  min-height: 78px;
+}
+.stats-home__skeleton-issue {
+  min-height: 74px;
+}
+/* The line «И ещё N в списке источников»: a 44px tap target with the line in the middle. */
+.stats-home__skeleton-more {
+  margin: 12px 0;
+}
+@media (max-width: 900px) {
+  .stats-home__skeleton-card {
+    min-height: 321px;
+  }
+}
+@media (max-width: 640px) {
+  .stats-home__skeleton-issue {
+    min-height: 111px;
   }
 }

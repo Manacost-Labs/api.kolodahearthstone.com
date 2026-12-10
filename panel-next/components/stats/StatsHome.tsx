@@ -1,3 +1,4 @@
+import { Suspense } from 'react';
 import Link from 'next/link';
 import { serverResult } from '@/lib/backend';
 import { analyticsRequest } from '@/lib/analytics-query';
@@ -20,44 +21,67 @@ import { ClassIcon } from '../ClassIcon';
 import { Time } from '../ui';
 import { HomeCardSearch } from './HomeCardSearch';
 import { StatsHomeRefresh } from './StatsHomeRefresh';
+import { ModeCardSkeleton, SourcesHead, SourcesSkeleton } from './StatsHomeSkeleton';
 import './stats-home.css';
 
 const failure = 'Не удалось загрузить статистику.';
+/** The registry of modules: a ready object or the request the page has already started (the Overview does not wait for it). */
+type Modules = Record<string, AnalyticsModule>;
+type Registry = Promise<Modules>;
+/** How long a mode card waits for «Сбор данных» (its freshness norm) after its own data is ready. */
+export const normGrace = 500;
+
+/** Next's redirect/notFound signals are exceptions too; swallowing the login redirect would hide the login. */
+function signal(error: unknown): boolean {
+  const digest = (error as { digest?: unknown } | null)?.digest;
+  return typeof digest === 'string' && digest.startsWith('NEXT_');
+}
 
 /** One module on its own: a failure (even a thrown one) stays on its card; a login redirect still goes through. */
 async function load(
   definition: Pick<HomeCardDefinition, 'module' | 'params'>,
-  modules: Record<string, AnalyticsModule>,
+  registry: Registry,
 ): Promise<HomeResult> {
-  const module = modules[definition.module];
-  if (!module) return { data: null, message: 'Раздел недоступен в этой версии API.' };
-  const { backend } = analyticsRequest(new URLSearchParams(definition.params), definition.module, module);
   try {
+    const modules = await registry;
+    const module = modules[definition.module];
+    if (!module) return { data: null, message: 'Раздел недоступен в этой версии API.' };
+    const { backend } = analyticsRequest(new URLSearchParams(definition.params), definition.module, module);
     const result = await serverResult<AnalyticsData>('analytics', backend);
     return { data: result.data, message: result.message || failure };
   } catch (error) {
-    // Next's redirect/notFound signals are exceptions too; swallowing the login redirect would hide the login.
-    const digest = (error as { digest?: unknown } | null)?.digest;
-    if (typeof digest === 'string' && digest.startsWith('NEXT_')) throw error;
+    if (signal(error)) throw error;
     return { data: null, message: failure };
   }
 }
 
-export async function StatsHome({ modules }: { modules: Record<string, AnalyticsModule> }) {
-  // The four modes and the sources are separate requests: a failure stays in its own card or block.
-  const [results, sourcesResult] = await Promise.all([
-    Promise.all(homeCards.map(definition => load(definition, modules))),
-    load(sourcesDefinition, modules),
-  ]);
-  const now = Date.now();
-  // The norm of a tile's data is the one of its source (`meta.source_id` → a row of the module `sources`).
-  const cards = homeCards.map((definition, index) =>
-    buildCard(definition, results[index], now, {
-      slice: cardSlice(definition, modules[definition.module]),
-      staleAfterHours: sourceNorm(results[index].data, sourcesResult.data?.rows),
-    }),
-  );
-  const sources = buildSources(sourcesResult, now);
+/** `null` when the registry did not answer: the card still shows its failure. */
+const modulesOf = (registry: Registry): Promise<Modules | null> => registry.catch(() => null);
+
+/** The norm of a tile comes from «Сбор данных», but a slow source list must not hold the four tiles. */
+async function normSource(sources: Promise<HomeResult>): Promise<HomeResult | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const grace = new Promise<null>(resolve => {
+    timer = setTimeout(() => resolve(null), normGrace);
+  });
+  try {
+    return await Promise.race([sources, grace]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The Overview renders block by block (React Suspense): the heading, the catalogue and the placeholders go out at
+ * once, every mode card and «Сбор данных» arrive when their own module answers, and a slow module holds nobody.
+ * `modules` is the registry or the request for it.
+ */
+export function StatsHome({ modules }: { modules: Modules | Registry }) {
+  const registry: Registry = Promise.resolve(modules);
+  registry.catch(() => {}); // each block reports it on its own; this only keeps it from being "unhandled"
+  // One request for the sources, shared by the block «Сбор данных» and the norms of the four tiles.
+  const sources = load(sourcesDefinition, registry);
+  sources.catch(() => {});
   return (
     <section className="stats-home">
       <header className="page-head">
@@ -73,17 +97,45 @@ export async function StatsHome({ modules }: { modules: Record<string, Analytics
           Срез, дата данных и три лидера. Нажмите на карточку, чтобы открыть режим.
         </p>
         <div className="stats-home__grid">
-          {cards.map(card => (
-            <Card key={card.key} card={card} />
+          {homeCards.map(definition => (
+            <Suspense key={definition.key} fallback={<ModeCardSkeleton definition={definition} />}>
+              <ModeCard definition={definition} registry={registry} sources={sources} />
+            </Suspense>
           ))}
         </div>
       </section>
       <div className="stats-home__panels">
-        <Sources block={sources} />
+        <Suspense fallback={<SourcesSkeleton />}>
+          <SourcesPanel sources={sources} />
+        </Suspense>
         <CatalogBlock />
       </div>
     </section>
   );
+}
+
+/** One mode card: its own request; the card is a link into the mode. */
+async function ModeCard({
+  definition,
+  registry,
+  sources,
+}: {
+  definition: HomeCardDefinition;
+  registry: Registry;
+  sources: Promise<HomeResult>;
+}) {
+  const result = await load(definition, registry);
+  const [modules, norm] = await Promise.all([modulesOf(registry), normSource(sources)]);
+  // The norm of a tile's data is the one of its source (`meta.source_id` → a row of the module `sources`).
+  const card = buildCard(definition, result, Date.now(), {
+    slice: cardSlice(definition, modules?.[definition.module]),
+    staleAfterHours: sourceNorm(result.data, norm?.data?.rows),
+  });
+  return <Card card={card} />;
+}
+
+async function SourcesPanel({ sources }: { sources: Promise<HomeResult> }) {
+  return <Sources block={buildSources(await sources, Date.now())} />;
 }
 
 function Sources({ block }: { block: SourcesBlock }) {
@@ -95,20 +147,7 @@ function Sources({ block }: { block: SourcesBlock }) {
       data-block="sources"
       data-status={block.status}
     >
-      <header className="stats-home__panel-head">
-        <div>
-          <h2 id="stats-home-sources">Сбор данных</h2>
-          <p className="stats-home__lead">Откуда берём данные и всё ли обновляется.</p>
-        </div>
-        <nav className="stats-home__links-row" aria-label="Сбор данных">
-          <Link href={block.href} className="stats-home__more">
-            Все источники <span aria-hidden="true">→</span>
-          </Link>
-          <Link href={block.runsHref} className="stats-home__more">
-            Запуски <span aria-hidden="true">→</span>
-          </Link>
-        </nav>
-      </header>
+      <SourcesHead />
       {block.status === 'error' ? (
         <p className="stats-home__state stats-home__state--bad" role="status">
           Не удалось загрузить: {block.message}
