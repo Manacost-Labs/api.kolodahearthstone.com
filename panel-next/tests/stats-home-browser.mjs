@@ -14,7 +14,14 @@ export default async function verify(page, root, fixture) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(root + '/?action=analytics');
     await page.getByRole('heading', { level: 1, name: 'Обзор' }).waitFor();
+    // The blocks stream in one by one: wait until every placeholder has been replaced by its finished block.
     await page.locator('.stats-home__card').first().waitFor();
+    await page.waitForFunction(
+      () =>
+        document.querySelectorAll('.stats-home__card').length === 4 &&
+        !!document.querySelector('[data-block="sources"] h2') &&
+        !document.querySelector('[data-skeleton]'),
+    );
   };
   const fail = modules => page.request.get(fixture + '/test/fail?modules=' + modules.join(','));
 

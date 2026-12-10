@@ -262,6 +262,17 @@ const requests = [];
 // Test hooks: `/test/fail?modules=a,b` makes those analytics modules answer 502 (empty list clears it);
 // every analytics request is logged as { view: 'analytics', module, query } in `/test/requests`.
 let failingModules = new Set();
+// Delay of single analytics modules: `PANEL_FIXTURE_MODULE_DELAY_MS=arena:3000,sources:800` at start, or
+// `/test/delay?modules=arena:3000` at run time (empty list clears it). It makes a cold Overview reproducible.
+const parseDelays = spec =>
+  new Map(
+    String(spec || '')
+      .split(',')
+      .map(item => item.split(':'))
+      .filter(([name, ms]) => name.trim() && Number(ms) > 0)
+      .map(([name, ms]) => [name.trim(), Number(ms)]),
+  );
+let moduleDelays = parseDelays(process.env.PANEL_FIXTURE_MODULE_DELAY_MS);
 const snapshot = {
   revision: 4,
   sections: [
@@ -336,6 +347,10 @@ export const server = http.createServer(async (req, res) => {
     failingModules = new Set((url.searchParams.get('modules') || '').split(',').filter(Boolean));
     return send({ ok: true, modules: [...failingModules] });
   }
+  if (url.pathname === '/test/delay') {
+    moduleDelays = parseDelays(url.searchParams.get('modules'));
+    return send({ ok: true, modules: Object.fromEntries(moduleDelays) });
+  }
   if (
     !String(req.headers.cookie || '')
       .split(';')
@@ -368,6 +383,8 @@ export const server = http.createServer(async (req, res) => {
       module: url.searchParams.get('module'),
       query: url.searchParams.toString(),
     });
+  if (url.pathname === '/analytics.php' && moduleDelays.has(url.searchParams.get('module') || ''))
+    await new Promise(resolve => setTimeout(resolve, moduleDelays.get(url.searchParams.get('module'))));
   if (url.pathname === '/analytics.php' && failingModules.has(url.searchParams.get('module')))
     return send({ ok: false, message: 'Не удалось загрузить статистику.' }, 502);
   if (url.pathname === '/analytics.php' && req.method !== 'GET')
