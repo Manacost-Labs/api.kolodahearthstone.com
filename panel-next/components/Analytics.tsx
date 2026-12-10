@@ -111,11 +111,7 @@ export function Analytics({
         </button>
       </header>
       <div className="analytics-layout">
-        <StatsModuleTabs
-          modules={modules}
-          module={module}
-          onSelect={key => start(() => router.push('/?action=analytics&stats=' + key))}
-        />
+        <StatsModuleTabs modules={modules} module={module} />
         <div className="analytics-main" data-module={module}>
           <StatsFilters
             definition={definition}

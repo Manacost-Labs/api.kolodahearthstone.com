@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import fc from 'fast-check';
 import {
+  carryFilters,
   groupLabelOf,
   groupTabs,
   isStatsHome,
@@ -16,6 +18,7 @@ import {
   statsHomeKey,
   statsHomeMenuId,
   statsHref,
+  tabLink,
 } from '../lib/stats-sections.ts';
 
 const registry: Record<string, { title: string }> = JSON.parse(
@@ -121,4 +124,181 @@ test('the summary has its own address and menu id; no module collides with it', 
   assert.equal(statsHomeKey in registry, false);
   const ids = statsGroups.map(group => 'stats:' + group.key);
   assert.equal(ids.includes(statsHomeMenuId), false);
+});
+
+// --- Filters carried between tabs (E26 S6b) ---
+type Rules = Parameters<typeof carryFilters>[1] & object;
+const rules: Record<string, Rules> = JSON.parse(
+  readFileSync(new URL('./fixtures/analytics-registry.json', import.meta.url), 'utf8'),
+).modules;
+const q = (text: string) => new URLSearchParams(text);
+
+test('Мета → Архетипы HSGuru: формат и порог игр идут дальше, ранг и период нет', () => {
+  const link = tabLink(
+    'hsguru_archetypes',
+    q('action=analytics&stats=meta&format=wild&rank=diamond_4to1&min_games=500'),
+    rules,
+    'meta',
+  );
+  assert.equal(link.href, '/?action=analytics&stats=hsguru_archetypes&format=wild&min_games=500');
+  assert.deepEqual(link.dropped, ['rank']);
+});
+
+test('литеральные пары «из → в»', () => {
+  const carry = (from: string, to: string, query: string) => carryFilters(q(query), rules[from], rules[to]);
+  // Same names.
+  assert.deepEqual(carry('meta', 'constructed_cards', 'format=wild').params, { format: 'wild' });
+  // Another name and spelling of the rank.
+  assert.deepEqual(carry('meta', 'constructed_cards', 'rank=diamond_4to1').params, {
+    card_rank: 'diamond_4_1',
+  });
+  assert.deepEqual(carry('meta', 'archetypes', 'rank=diamond_4to1&format=wild').params, {
+    rank_range: 'DIAMOND_FOUR_THROUGH_DIAMOND_ONE',
+    game_type: 'RANKED_WILD',
+  });
+  // …and back.
+  assert.deepEqual(carry('archetypes', 'meta', 'rank_range=DIAMOND&game_type=RANKED_WILD').params, {
+    rank: 'diamond',
+    format: 'wild',
+  });
+  // A value the target does not list is dropped, and named.
+  assert.deepEqual(carry('meta', 'constructed_cards', 'rank=top_100'), { params: {}, dropped: ['rank'] });
+  assert.deepEqual(carry('constructed_cards', 'meta', 'card_rank=platinum'), {
+    params: {},
+    dropped: ['card_rank'],
+  });
+  // An integer outside the target's enum (hsguru takes any number, meta only the listed ones).
+  assert.deepEqual(carry('hsguru_archetypes', 'meta', 'min_games=60'), {
+    params: {},
+    dropped: ['min_games'],
+  });
+  assert.deepEqual(carry('meta', 'hsguru_archetypes', 'min_games=2500').params, { min_games: '2500' });
+  // The numeric limits: meta lists 25 as an option, HSGuru takes 50 and more (min of its registry rule); 50 passes.
+  assert.deepEqual(carry('meta', 'hsguru_archetypes', 'min_games=25'), {
+    params: {},
+    dropped: ['min_games'],
+  });
+  assert.deepEqual(carry('meta', 'hsguru_archetypes', 'min_games=50').params, { min_games: '50' });
+  assert.deepEqual(carry('meta', 'hsguru_archetypes', 'min_games=5000').params, { min_games: '5000' });
+  // A value the source itself does not take (typed by hand) is not a choice: not carried, no note.
+  assert.deepEqual(carry('meta', 'hsguru_archetypes', 'min_games=60'), { params: {}, dropped: [] });
+  assert.deepEqual(carry('meta', 'constructed_cards', 'format=bogus'), { params: {}, dropped: [] });
+  // No such filter on the target.
+  assert.deepEqual(carry('meta', 'bg_heroes', 'format=wild&min_games=500'), {
+    params: {},
+    dropped: ['format', 'min_games'],
+  });
+  assert.deepEqual(carry('meta', 'arena', 'format=wild').params, {});
+});
+
+test('ничего не выбрано, значения по умолчанию и чужие параметры не попадают ни в адрес, ни в заметку', () => {
+  assert.deepEqual(carryFilters(q('action=analytics&stats=meta'), rules.meta, rules.bg_heroes), {
+    params: {},
+    dropped: [],
+  });
+  // A default the user never changed is not worth a note, though it still goes where it is understood.
+  assert.deepEqual(carryFilters(q('format=standard'), rules.meta, rules.bg_heroes), {
+    params: {},
+    dropped: [],
+  });
+  assert.deepEqual(carryFilters(q('format=standard'), rules.meta, rules.hsguru_archetypes).params, {
+    format: 'standard',
+  });
+  // `stats_q`, `page`, `sort` and what the source does not define never travel.
+  assert.deepEqual(
+    carryFilters(
+      q('format=wild&page=3&sort=name&stats_q=abc&junk=1&card_rank=legend'),
+      rules.meta,
+      rules.hsguru_archetypes,
+    ),
+    { params: { format: 'wild' }, dropped: [] },
+  );
+});
+
+test('БГ без format: переход не тащит лишних параметров, ссылка остаётся прежней', () => {
+  const link = tabLink('bg_heroes', q('format=wild&rank=legend&min_games=500'), rules, 'meta');
+  assert.equal(link.href, '/?action=analytics&stats=bg_heroes');
+  assert.deepEqual(link.dropped, ['format', 'min_games']);
+});
+
+test('страницы источников и Обзор открываются по своим адресам', () => {
+  assert.equal(tabLink('providers', q('format=wild'), rules, 'meta').href, '/?action=sources&tab=costs');
+  assert.equal(tabLink('summary', q('format=wild'), rules, 'meta').href, '/');
+});
+
+test('свойство: в результат не попадает параметр, которого нет в реестре цели, и значение, которое цель не принимает', () => {
+  const keys = Object.keys(rules).filter(key => key !== 'overview');
+  const names = [
+    'format',
+    'game_type',
+    'rank',
+    'card_rank',
+    'rank_range',
+    'period',
+    'min_games',
+    'sort',
+    'q',
+    'page',
+  ];
+  // Values come from the registry itself: every option listed for that name in any module, numbers around the limits, noise.
+  const byName = (name: string) => [
+    ...new Set(
+      Object.values(rules).flatMap(module => {
+        const rule = module.params[name];
+        return rule
+          ? [
+              ...(rule.values ?? []),
+              ...(rule.type === 'int' ? ['0', '9', '25', '49', '50', '51', '1000000', '1000001'] : []),
+            ]
+          : [];
+      }),
+    ),
+  ];
+  const pair = fc.constantFrom(...names).chain(name =>
+    fc.tuple(
+      fc.constant(name),
+      fc.oneof(
+        {
+          weight: 4,
+          arbitrary: byName(name).length ? fc.constantFrom(...byName(name)) : fc.string({ maxLength: 6 }),
+        },
+        { weight: 1, arbitrary: fc.string({ maxLength: 12 }) },
+      ),
+    ),
+  );
+  let carried = 0;
+  fc.assert(
+    fc.property(
+      fc.constantFrom(...keys.filter(key => names.some(name => rules[key].params[name]))),
+      fc.constantFrom(...keys),
+      fc.array(pair, { maxLength: 8 }),
+      (from, to, pairs) => {
+        const { params, dropped } = carryFilters(new URLSearchParams(pairs), rules[from], rules[to]);
+        for (const [name, carriedValue] of Object.entries(params)) {
+          carried += 1;
+          const rule = rules[to].params[name];
+          assert.ok(rule, `${name} is not a parameter of ${to}`);
+          if (rule.type === 'enum')
+            assert.ok(rule.values?.includes(carriedValue), `${carriedValue} is not allowed for ${name}`);
+          if (rule.type === 'int') {
+            assert.match(carriedValue, /^\d+$/);
+            assert.ok(
+              Number(carriedValue) >= (rule.min ?? 0) && Number(carriedValue) <= (rule.max ?? Infinity),
+            );
+          }
+          assert.notEqual(carriedValue.trim(), '');
+        }
+        // A carried filter is never also reported as left out, and only source parameters are named.
+        for (const name of dropped)
+          assert.ok(rules[from].params[name], `${name} is not a parameter of ${from}`);
+        assert.deepEqual(
+          Object.keys(params).filter(name => dropped.includes(name)),
+          [],
+        );
+      },
+    ),
+    { numRuns: 2000 },
+  );
+  // The registry-drawn values must really reach the carried branch, not only the dropped one.
+  assert.ok(carried > 50, 'only ' + carried + ' carried values were generated');
 });
