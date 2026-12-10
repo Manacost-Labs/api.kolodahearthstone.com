@@ -2,8 +2,8 @@
 // fixture server (see README), plus `tests/sources-fixture-proxy.mjs` in front of it for the fixture mode:
 //   PANEL_TEST_ORIGIN=http://127.0.0.1:4180 PANEL_QA_OUTPUT=/tmp/e25 node tests/e25-acceptance-browser.mjs
 // `PANEL_FIXTURE_ANALYTICS=live` (set for BOTH the fixture server and this script) takes real data through the PHP CLI
-// (GET only, 127.0.0.1:18081); the card catalogue and the card history stay fixtures. `E25_STRICT=1` turns the
-// «awaiting #223» findings into failures.
+// (GET only, 127.0.0.1:18081); the card catalogue and the card history stay fixtures. Every finding fails the run;
+// `E25_AWAITING="word=#issue,…"` lists words that an open issue covers (reported as `pending`, not failing).
 // The playwright-cli `run-code` sandbox has no URL, URLSearchParams, Buffer or setTimeout: this function uses only
 // `page` methods, plain string parsing and JSON, and no outer variables (it is serialised into the sandbox).
 export default async function verify(page, root, output, options) {
@@ -125,13 +125,13 @@ export default async function verify(page, root, output, options) {
     // The rules of the visible text (metric 4). Every exception is listed here with its reason:
     //  - the text of `code` elements and the values of `href`: ids and addresses meant to be copied or followed;
     //  - the values of table cells are not tested for English sentences: the names of Battlegrounds heroes and minions come
-    //    from the source in English (#223 leaves them out); the descriptions of sources and pages are tested everywhere else;
+    //    from the source in English (left out of the class-label work); the descriptions of sources and pages are tested everywhere else;
     //  - the regexp of the brief matches lower-case `word_word` only, so card ids (`BG_FIXTURE_1`, `BE_036`) are out of it.
     const rawId = /\b[a-z]+_[a-z0-9_]+\b/;
     const rawWords = /fetch_error|past_day|RANKED_|<\/?[a-z][^>]*>|\[[ xX]\]|NaN|\bundefined\b|\[object /;
     // A deck code, a hash or a token written out in a cell (metric 6): a long unbroken run of base64 characters.
     const longCode = /[A-Za-z0-9+/=]{28,}/;
-    // Raw upper-case enumerations of the source: classes, rarities, card types, formats. #223 is about them.
+    // Raw upper-case enumerations of the source: classes, rarities, card types, formats.
     const rawEnum =
       /\b(NEUTRAL|DRUID|HUNTER|MAGE|PALADIN|PRIEST|ROGUE|SHAMAN|WARLOCK|WARRIOR|DEMONHUNTER|DEATHKNIGHT|DEATH_KNIGHT|DEMON_HUNTER|COMMON|RARE|EPIC|LEGENDARY|FREE|MINION|SPELL|WEAPON|HERO_POWER|LOCATION|STANDARD|WILD|TWIST)\b/;
     // An English description: a sentence of Latin words with an article, a preposition or a conjunction and no Cyrillic.
@@ -142,9 +142,9 @@ export default async function verify(page, root, output, options) {
       // A description is a sentence; a name from the source (`Timewarped Amalgam of the Deep`) is not.
       (/[.!?]$/.test(text) || text.split(' ').length >= 8);
 
-    // Findings that an open issue already covers are reported as awaiting it, not as failures (E25_STRICT=1 fails them).
-    // Titles an open issue covers (the issue that awaits their fix); raw upper-case enumerations are #223.
-    const knownTitles = { card_id: '#225', 'Card ID': '#225', Warnings: '#226', dbfId: '#226' };
+    // Every finding fails the run. Only an explicit `E25_AWAITING="word=#issue,…"` lists the words that an open issue
+    // already covers: they are reported as `pending` and do not fail. Nothing is listed by default.
+    const awaitingFor = options.awaiting || {};
     const awaitingBy = {};
     const wait = (issue, item) => {
       if (!awaitingBy[issue]) awaitingBy[issue] = [];
@@ -154,13 +154,13 @@ export default async function verify(page, root, output, options) {
     const violations = [];
     const brands =
       /^(HSGuru|HSReplay|HearthArena|Firestone|Blizzard|Hearthstone|HSJSON|Scrape\.do|Wiki|API|ID|DBF|RU|EN|PL|ES|[A-Z]{2,3})$/;
-    const looksAt = async (label, awaiting) => {
+    const looksAt = async label => {
       for (const { text, cell, head } of await seen()) {
         // A title (column header, summary, legend) is a word of the owner's language: «card_id» is the key
         // of the field and «Warnings» its English fallback, not names. Brands and codes of languages are the exceptions.
         if (head && !/[А-Яа-яЁё]/.test(text) && /[A-Za-z]/.test(text) && !brands.test(text)) {
           const item = label + ': «' + text + '» — заголовок без русского';
-          if (knownTitles[text]) wait(knownTitles[text], item);
+          if (awaitingFor[text]) wait(awaitingFor[text], item);
           else violations.push(item);
           continue;
         }
@@ -173,7 +173,7 @@ export default async function verify(page, root, output, options) {
         const raw = rawEnum.exec(text);
         if (raw) {
           const item = label + ': «' + raw[0] + '» в «' + text.slice(0, 80) + '»';
-          if (awaiting) wait('#223', item);
+          if (awaitingFor[raw[0]]) wait(awaitingFor[raw[0]], item);
           else violations.push(item);
         }
       }
@@ -210,7 +210,7 @@ export default async function verify(page, root, output, options) {
       for (const width of widths) {
         await goto(path, width);
         if (extra.before) await extra.before(width);
-        await looksAt(name + ' @' + width, extra.awaiting);
+        await looksAt(name + ' @' + width);
         const size = await measure();
         if (size.page > 0) sideways.push(name + ' @' + width + ': страница шире окна на ' + size.page);
         // Only the tables of the statistics must fit at 1440 (metric of #216); the rest is reported.
@@ -299,7 +299,6 @@ export default async function verify(page, root, output, options) {
         '/?action=analytics&stats=' + key,
         'Статистика: ' + key.split('&')[0],
         'stats-' + key.split('&')[0],
-        { awaiting: '#223' },
       );
     for (const key of ['overview', 'providers', 'sources']) {
       await goto('/?action=analytics&stats=' + key, 1440);
@@ -485,11 +484,6 @@ export default async function verify(page, root, output, options) {
       ...sideways.map(item => 'Прокрутка: ' + item),
       ...innerAtDesktop.map(item => 'Прокрутка таблицы на 1440: ' + item),
       ...pageErrors.map(item => 'Ошибка страницы: ' + item),
-      ...(options.strict
-        ? Object.entries(awaitingBy).flatMap(([issue, list]) =>
-            list.map(item => 'Ожидает ' + issue + ': ' + item),
-          )
-        : []),
     ];
     if (failures.length)
       throw Error(
@@ -517,7 +511,13 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
   await mkdir(output, { recursive: true });
   const options = {
     live: process.env.PANEL_FIXTURE_ANALYTICS === 'live',
-    strict: process.env.E25_STRICT === '1',
+    // `word=#issue,…`: findings that an open issue covers (empty by default: every finding fails).
+    awaiting: Object.fromEntries(
+      (process.env.E25_AWAITING || '')
+        .split(',')
+        .filter(Boolean)
+        .map(pair => pair.split('=')),
+    ),
     history: JSON.parse(
       await readFile(new URL('./fixtures/card-history-eight.json', import.meta.url), 'utf8'),
     ),
