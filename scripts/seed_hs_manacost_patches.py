@@ -491,13 +491,22 @@ def title_matches_patch(title: str, wiki_version: str) -> str | None:
     return None
 
 
+# Yoast-style ``post-sitemap.xml`` and the current ``sitemap-pt-post-N.xml``
+# index of hs-manacost.ru. Pages, vacancies and taxonomies are not patch posts.
+_POST_SITEMAP_PATH_RE = re.compile(r"/(?:post-sitemap\d*|sitemap-pt-post(?:-\d+)?)\.xml$")
+
+
+def _is_post_sitemap_url(url: str) -> bool:
+    return bool(_POST_SITEMAP_PATH_RE.search(urllib.parse.urlsplit(url).path))
+
+
 def hs_manacost_post_urls() -> list[str]:
     root = ET.fromstring(fetch_text(HS_MANACOST_SITEMAP_URL))
     ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
     sitemap_candidates = [
         loc.text.strip()
         for loc in root.findall(".//sm:loc", ns)
-        if loc.text and "post-sitemap" in loc.text
+        if loc.text and _is_post_sitemap_url(loc.text.strip())
     ]
     invalid_sitemaps = [
         sitemap_url

@@ -44,6 +44,17 @@ PATCH_IMAGE_OVERRIDES: dict[str, dict[str, str]] = {
         "stale_url": "https://d15f34w2p8l1cc.cloudfront.net/hearthstone/c1d2c0af640c1c3cb4a580021cbc662ecf8510e469a04c265eeca2831a5c70b0.png",
         "image_url": "https://art.hearthstonejson.com/v1/render/latest/ruRU/512x/JAIL_733.png",
     },
+    # Patch 37.2.2 (2026-12-10): Blizzard still serves the pre-patch renders
+    # (9 mana; 2/2 Elementals) while HearthstoneJSON ruRU already shows the
+    # new values. TIME_713 is not listed: no post-patch ruRU render exists yet.
+    "BE_009": {
+        "stale_url": "https://d15f34w2p8l1cc.cloudfront.net/hearthstone/4ea5961fe327c5431b256a3d746c390f73a97b79f4959c39c51b915616dadbe0.png",
+        "image_url": "https://art.hearthstonejson.com/v1/render/latest/ruRU/512x/BE_009.png",
+    },
+    "BE_349": {
+        "stale_url": "https://d15f34w2p8l1cc.cloudfront.net/hearthstone/420dacbde961920a72f19a4e37080fdd2ae4a326cda67b1bca2118d058c754c1.png",
+        "image_url": "https://art.hearthstonejson.com/v1/render/latest/ruRU/512x/BE_349.png",
+    },
 }
 # These event rewards are playable in Standard and Wild from August 4 through
 # August 25, but Hearthstone's Game Data API did not expose them at patch 36.2
