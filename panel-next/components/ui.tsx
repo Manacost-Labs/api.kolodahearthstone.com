@@ -6,7 +6,7 @@ import { EmptyState as VaryloEmptyState } from './varylo-ui/data-display/EmptySt
 import {
   fieldLabel,
   formatDateTime,
-  formatRelative,
+  formatAge,
   formatSchedule,
   formatValue,
   cellKind,
@@ -18,6 +18,7 @@ import {
 } from '@/lib/format';
 import { decode, mediaUrl } from '@/lib/model';
 import { ArchetypeName } from './ArchetypeName';
+import { LocalTime } from './LocalTime';
 import { ClassName } from './ClassName';
 import { CopyButton } from './CopyButton';
 import { Thumb } from './Thumb';
@@ -49,27 +50,14 @@ export function StatusBadge({ value, label, tone }: { value?: unknown; label?: s
   );
 }
 
-// Exact UTC time in the tooltip; relative wording ("5 минут назад") when asked.
-// The relative text depends on the clock, so server and client may differ by a minute.
-// «01 окт. 2026 г., 16:03 UTC» breaks only between the day and the time: two lines at most in a narrow cell.
-function splitDateTime(text: string): ReactNode {
-  const at = text.lastIndexOf(', ');
-  if (at < 0) return text;
-  return (
-    <>
-      <span className="time-part">{text.slice(0, at + 1)}</span>{' '}
-      <span className="time-part">{text.slice(at + 2)}</span>
-    </>
-  );
-}
-
-export function Time({ value, relative = false }: { value: unknown; relative?: boolean }) {
+// R1 (E26): the age reads first and the viewer's local clock follows; UTC lives only in the tooltip.
+// The server cannot know the viewer's zone, so the absolute part is added by LocalTime after mount.
+export function Time({ value }: { value: unknown; relative?: boolean }) {
   const date = parseDate(value);
   if (!date) return <span className="value-empty">—</span>;
-  const exact = formatDateTime(date);
   return (
-    <time dateTime={date.toISOString()} title={exact} suppressHydrationWarning>
-      {relative ? formatRelative(date) : splitDateTime(exact)}
+    <time dateTime={date.toISOString()} title={formatDateTime(date)} suppressHydrationWarning>
+      <LocalTime iso={date.toISOString()} fallback={formatAge(date)} />
     </time>
   );
 }
@@ -86,7 +74,7 @@ export function ScheduleTime({ value }: { value: unknown }) {
       className={overdue ? 'schedule-overdue' : undefined}
       suppressHydrationWarning
     >
-      {label}
+      <LocalTime iso={date.toISOString()} fallback={label} schedule />
     </time>
   );
 }

@@ -8,7 +8,9 @@ import {
   classLabel,
   countLabel,
   fieldLabel,
+  formatAge,
   formatDateTime,
+  formatLocalDateTime,
   formatNumber,
   formatPercent,
   formatRelative,
@@ -368,4 +370,30 @@ test('column headers and extra blocks are Russian (#225, #226)', () => {
   assert.equal(columnLabel('weird_key', 'weird_key'), 'weird_key');
   assert.equal(extraLabel('warnings'), 'Предупреждения');
   assert.equal(extraLabel('some_new_key'), 'Дополнительные данные');
+});
+
+test('age reads as «2 ч назад» and keeps the clock only when a zone is known', () => {
+  assert.equal(formatAge('2026-10-08T11:59:30Z', now), 'только что');
+  assert.equal(formatAge('2026-10-08T11:55:00Z', now), '5 мин назад');
+  assert.equal(formatAge('2026-10-08T10:00:00Z', now), '2 ч назад');
+  assert.equal(formatAge('2026-10-07T10:00:00Z', now, 'Europe/Moscow'), 'вчера, 13:00');
+  assert.equal(formatAge('2026-10-07T10:00:00Z', now), 'вчера');
+  assert.equal(formatAge('2026-10-04T12:00:00Z', now), '4 дн. назад');
+  assert.equal(formatAge('2026-08-08T12:00:00Z', now), '2 мес. назад');
+  assert.equal(formatAge('2026-10-08T15:00:00Z', now), 'через 3 ч');
+  assert.equal(formatAge('broken', now), '—');
+});
+
+test('local time follows the given zone, without «мск» or UTC, and shows the year only when it is not current', () => {
+  const moment = '2026-12-09T11:00:00Z';
+  const december = Date.parse('2026-12-10T08:00:00Z');
+  assert.equal(formatLocalDateTime(moment, 'Asia/Vladivostok', december), '09 дек., 21:00');
+  assert.equal(formatLocalDateTime(moment, 'Europe/Moscow', december), '09 дек., 14:00');
+  assert.equal(formatLocalDateTime(moment, 'UTC', december), '09 дек., 11:00');
+  assert.match(
+    formatLocalDateTime(moment, 'Europe/Moscow', Date.parse('2027-01-05T00:00:00Z')),
+    /^09 дек\.? 2026 г?\.?,? ?14:00$/u,
+  );
+  assert.doesNotMatch(formatLocalDateTime(moment, 'Europe/Moscow', december), /мск|UTC/iu);
+  assert.equal(formatLocalDateTime('broken', 'UTC'), '—');
 });

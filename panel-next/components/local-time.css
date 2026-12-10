@@ -1,0 +1,24 @@
+/* Age first, the viewer's local clock second (E26 R1). Wide places keep one line with a dot; table cells stack. */
+.local-time-abs {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.local-time-abs::before {
+  content: '· ';
+}
+table.data-table td .local-time-abs {
+  display: block;
+}
+table.data-table td .local-time-abs::before {
+  content: none;
+}
+/* On a phone the cells are narrow cards: the clock goes under the age and may wrap instead of spilling over its neighbour. */
+@media (max-width: 640px) {
+  .local-time-abs {
+    display: block;
+    white-space: normal;
+  }
+  .local-time-abs::before {
+    content: none;
+  }
+}

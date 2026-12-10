@@ -551,19 +551,18 @@ export default async function verify(page, root) {
         }).length,
     );
     ensure(wrapped === 0, `${wrapped} «Открыть» links wrap at ${width}`);
-    // A date breaks only between the day and the time: two lines, never «день / время / UTC».
-    const lines = await page.locator('.analytics-main td time').evaluateAll(times =>
-      Math.max(
-        ...times.map(time => {
-          const tops = new Set(
-            [...time.querySelectorAll('.time-part')].map(part =>
-              Math.round(part.getBoundingClientRect().top),
+    // A date reads as the age and, below it, the local clock: two lines at most (E26 S0).
+    const lines = await page
+      .locator('.analytics-main td time')
+      .evaluateAll(times =>
+        Math.max(
+          ...times.map(time =>
+            Math.round(
+              time.getBoundingClientRect().height / parseFloat(getComputedStyle(time).lineHeight || '16'),
             ),
-          );
-          return time.querySelectorAll('.time-part').length === 2 ? tops.size : 99;
-        }),
-      ),
-    );
+          ),
+        ),
+      );
     ensure(lines <= 2, `A date takes ${lines} lines at ${width}`);
   }
   // The copy button puts the exact code on the clipboard and announces it.
