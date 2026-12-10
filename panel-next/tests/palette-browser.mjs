@@ -172,6 +172,18 @@ export default async function verify(page, root, output) {
     );
     checks.arrowChoiceKept = true;
 
+    // 9b. Enter, then the arrows while the cards load: the arrows cancel the deferred Enter.
+    await open('/?action=sources&tab=runs');
+    const still = page.url();
+    await field().fill('МАТРИАРХ');
+    await field().press('Enter');
+    await field().press('ArrowDown');
+    await field().press('ArrowDown');
+    await page.waitForTimeout(2300);
+    ensure(page.url() === still, 'A row opened by itself after Enter and the arrows: ' + page.url());
+    ensure((await dialog().count()) === 1, 'The palette closed after Enter and the arrows');
+    checks.arrowsCancelEnter = true;
+
     // 10. An error of an older text does not end the wait for the new one.
     behaviour.mode = 'fail-first';
     await open('/?action=sources&tab=runs');

@@ -277,6 +277,8 @@ export function CommandPalette({
       event.preventDefault();
       if (last < 0) return;
       moved.current = true;
+      // A choice made after Enter replaces the deferred Enter: nothing opens by itself.
+      enterWhenReady.current = false;
       const step = event.key === 'ArrowDown' ? 1 : -1;
       setActive((current + step + items.length) % items.length);
     } else if (event.key === 'Enter') {
