@@ -204,6 +204,54 @@ def test_hs_manacost_sitemap_rejects_external_post_sitemap_before_fetch() -> Non
     fetch.assert_called_once_with(patch_seed.HS_MANACOST_SITEMAP_URL)
 
 
+def test_hs_manacost_sitemap_reads_wordpress_post_type_sitemaps_only() -> None:
+    # 2026-12-10: hs-manacost.ru serves sitemap-pt-post-N.xml instead of
+    # post-sitemap.xml; the seeder found no posts and failed every run.
+    root_xml = """<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <sitemap><loc>https://hs-manacost.ru/sitemap-pt-post-1.xml</loc></sitemap>
+      <sitemap><loc>https://hs-manacost.ru/sitemap-pt-post-9.xml</loc></sitemap>
+      <sitemap><loc>https://hs-manacost.ru/sitemap-pt-page-1.xml</loc></sitemap>
+      <sitemap><loc>https://hs-manacost.ru/sitemap-pt-hs_vacancy-1.xml</loc></sitemap>
+      <sitemap><loc>https://hs-manacost.ru/sitemap-tax-category.xml</loc></sitemap>
+    </sitemapindex>"""
+    posts = {
+        "https://hs-manacost.ru/sitemap-pt-post-1.xml": "https://hs-manacost.ru/obnovlenie-35-4/",
+        "https://hs-manacost.ru/sitemap-pt-post-9.xml": "https://hs-manacost.ru/obnovlenie-37-2-2/",
+    }
+
+    def fake_fetch(url: str) -> str:
+        if url == patch_seed.HS_MANACOST_SITEMAP_URL:
+            return root_xml
+        return (
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            f"<url><loc>{posts[url]}</loc></url></urlset>"
+        )
+
+    with patch.object(patch_seed, "fetch_text", side_effect=fake_fetch) as fetch:
+        urls = patch_seed.hs_manacost_post_urls()
+
+    assert urls == list(posts.values())
+    assert [call.args[0] for call in fetch.call_args_list] == [
+        patch_seed.HS_MANACOST_SITEMAP_URL,
+        *posts,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://hs-manacost.ru/post-sitemap.xml", True),
+        ("https://hs-manacost.ru/post-sitemap2.xml", True),
+        ("https://hs-manacost.ru/sitemap-pt-post-12.xml", True),
+        ("https://hs-manacost.ru/sitemap-pt-page-1.xml", False),
+        ("https://hs-manacost.ru/page-sitemap.xml", False),
+        ("https://hs-manacost.ru/sitemap-pt-post-1.xml.bak", False),
+    ],
+)
+def test_post_sitemap_url_filter(url: str, expected: bool) -> None:
+    assert patch_seed._is_post_sitemap_url(url) is expected
+
+
 def test_main_continues_after_one_patch_detail_fails(capsys: pytest.CaptureFixture[str]) -> None:
     catalog = [{"version": "36.2"}, {"version": "36.1"}]
     good_patch = {

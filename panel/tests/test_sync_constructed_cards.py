@@ -504,3 +504,20 @@ class FailedRunLogTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PatchImageOverrideTest(unittest.TestCase):
+    def test_replaces_only_the_exact_stale_blizzard_render(self):
+        stale = sync.PATCH_IMAGE_OVERRIDES["BE_009"]["stale_url"]
+        image, override = sync.patch_image("BE_009", stale)
+        self.assertEqual(image, "https://art.hearthstonejson.com/v1/render/latest/ruRU/512x/BE_009.png")
+        self.assertIs(override, sync.PATCH_IMAGE_OVERRIDES["BE_009"])
+
+    def test_expires_once_blizzard_publishes_a_new_render(self):
+        fresh = "https://d15f34w2p8l1cc.cloudfront.net/hearthstone/" + "0" * 64 + ".png"
+        self.assertEqual(sync.patch_image("BE_009", fresh), (fresh, None))
+        self.assertEqual(sync.patch_image("BE_349", fresh), (fresh, None))
+
+    def test_cards_without_override_keep_their_render(self):
+        url = sync.PATCH_IMAGE_OVERRIDES["BE_009"]["stale_url"]
+        self.assertEqual(sync.patch_image("TIME_713", url), (url, None))
