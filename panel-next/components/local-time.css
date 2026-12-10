@@ -1,0 +1,49 @@
+/* Age first, the viewer's local clock second (E26 R1). Wide places keep one line with a dot; table cells stack. */
+.local-time-abs {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.local-time-abs::before {
+  content: '· ';
+}
+.local-time-abs .local-time-day {
+  display: none;
+}
+table.data-table td .local-time-abs {
+  display: block;
+}
+table.data-table td .local-time-abs::before {
+  content: none;
+}
+/* On a phone a table cell is a few dozen pixels wide: line 1 is the age, line 2 only the date («19 нояб.»), both
+   on one line each. The full local time stays for screen readers (clipped, not hidden) and in the tooltip.
+   Selectors are as specific as the table rules above, so these win. */
+@media (max-width: 640px) {
+  .local-time-abs {
+    display: block;
+    white-space: normal;
+  }
+  .local-time-abs::before {
+    content: none;
+  }
+  table.data-table td .local-time-abs,
+  td .local-time-abs {
+    display: block;
+    white-space: nowrap;
+  }
+  td time:not(.schedule-overdue) .local-time-age {
+    white-space: nowrap;
+  }
+  td .local-time-abs .local-time-full {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  td .local-time-abs .local-time-day {
+    display: block;
+    white-space: nowrap;
+  }
+}

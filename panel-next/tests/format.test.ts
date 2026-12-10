@@ -8,7 +8,10 @@ import {
   classLabel,
   countLabel,
   fieldLabel,
+  formatAge,
+  formatAgeParts,
   formatDateTime,
+  formatLocalDateTime,
   formatNumber,
   formatPercent,
   formatRelative,
@@ -368,4 +371,104 @@ test('column headers and extra blocks are Russian (#225, #226)', () => {
   assert.equal(columnLabel('weird_key', 'weird_key'), 'weird_key');
   assert.equal(extraLabel('warnings'), 'Предупреждения');
   assert.equal(extraLabel('some_new_key'), 'Дополнительные данные');
+});
+
+test('age reads as «2 ч назад» and keeps the clock only when a zone is known', () => {
+  assert.equal(formatAge('2026-10-08T11:59:30Z', now), 'только что');
+  assert.equal(formatAge('2026-10-08T11:55:00Z', now), '5 мин назад');
+  assert.equal(formatAge('2026-10-08T10:00:00Z', now), '2 ч назад');
+  assert.equal(formatAge('2026-10-07T10:00:00Z', now, 'Europe/Moscow'), 'вчера, 13:00');
+  assert.equal(formatAge('2026-10-07T10:00:00Z', now), '1 дн. назад');
+  assert.equal(formatAge('2026-10-04T12:00:00Z', now), '4 дн. назад');
+  assert.equal(formatAge('2026-08-08T12:00:00Z', now), '2 мес. назад');
+  assert.equal(formatAge('2026-10-08T15:00:00Z', now), 'через 3 ч');
+  assert.equal(formatAge('broken', now), '—');
+});
+
+test('local time follows the given zone, without «мск» or UTC, and shows the year only when it is not current', () => {
+  const moment = '2026-12-09T11:00:00Z';
+  const december = Date.parse('2026-12-10T08:00:00Z');
+  assert.equal(formatLocalDateTime(moment, 'Asia/Vladivostok', december), '09 дек., 21:00');
+  assert.equal(formatLocalDateTime(moment, 'Europe/Moscow', december), '09 дек., 14:00');
+  assert.equal(formatLocalDateTime(moment, 'UTC', december), '09 дек., 11:00');
+  assert.match(
+    formatLocalDateTime(moment, 'Europe/Moscow', Date.parse('2027-01-05T00:00:00Z')),
+    /^09 дек\.? 2026 г?\.?,? ?14:00$/u,
+  );
+  assert.doesNotMatch(formatLocalDateTime(moment, 'Europe/Moscow', december), /мск|UTC/iu);
+  assert.equal(formatLocalDateTime('broken', 'UTC'), '—');
+});
+
+test('«вчера» and «завтра» follow the calendar day of the zone, not a 24–48 h window', () => {
+  const moscow = 'Europe/Moscow';
+  const afternoon = Date.parse('2026-12-10T11:00:00Z'); // 10 Dec 14:00 MSK
+  assert.equal(formatAge('2026-12-09T05:00:00Z', afternoon, moscow), 'вчера, 08:00');
+  assert.equal(formatAge('2026-12-08T17:00:00Z', afternoon, moscow), '2 дн. назад'); // 8 Dec 20:00, 42 h
+  // 10 Dec 01:00 MSK against 8 Dec 23:00 MSK: 26 h, but two calendar days
+  const night = Date.parse('2026-12-09T22:00:00Z');
+  assert.equal(formatAge('2026-12-08T20:00:00Z', night, moscow), '2 дн. назад');
+  assert.equal(formatAge('2026-12-09T20:00:00Z', night, moscow), '2 ч назад');
+  assert.equal(formatAge('2026-12-08T21:00:00Z', night, moscow), 'вчера, 00:00'); // 9 Dec 00:00 MSK, 25 h
+  // the same instants in Vladivostok (+10) fall on other days
+  assert.equal(formatAge('2026-12-08T20:00:00Z', night, 'Asia/Vladivostok'), 'вчера, 06:00'); // 9 Dec 06:00 vs now 10 Dec 08:00
+  assert.equal(formatAge('2026-12-09T05:00:00Z', night, 'Asia/Vladivostok'), '17 ч назад');
+  // future: tomorrow only by the calendar
+  assert.equal(formatAge('2026-12-11T12:00:00Z', afternoon, moscow), 'завтра, 15:00');
+  assert.equal(formatAge('2026-12-12T20:00:00Z', afternoon, moscow), 'через 2 дн.'); // 12 Dec 23:00 MSK, two calendar days ahead
+  // without a zone nothing calendar is claimed
+  assert.equal(formatAge('2026-12-09T05:00:00Z', afternoon), '1 дн. назад');
+});
+
+test('age units are rounded down: no «60 мин», «24 ч» or «12 мес.» at the edges', () => {
+  const at = (seconds: number) => new Date(now - seconds * 1000).toISOString();
+  assert.equal(formatAge(at(59 * 60 + 30), now), '59 мин назад');
+  assert.equal(formatAge(at(3600), now), '1 ч назад');
+  assert.equal(formatAge(at(23 * 3600 + 30 * 60), now), '23 ч назад');
+  assert.equal(formatAge(at(86400), now), '1 дн. назад');
+  assert.equal(formatAge(at(29 * 86400 + 3600), now), '29 дн. назад');
+  assert.equal(formatAge(at(30 * 86400), now), '1 мес. назад');
+  assert.equal(formatAge(at(359 * 86400), now), '11 мес. назад');
+  assert.equal(formatAge(at(364 * 86400), now), '1 г. назад');
+  assert.equal(formatAge(at(365 * 86400), now), '1 г. назад');
+});
+
+test('a date-time without a zone is UTC whatever the zone of the machine', () => {
+  const naive = '2026-11-03T21:30:16';
+  const later = Date.parse('2026-11-20T00:00:00Z');
+  const saved = process.env.TZ;
+  try {
+    for (const machine of ['Asia/Vladivostok', 'Europe/Moscow', 'America/New_York']) {
+      process.env.TZ = machine; // Node re-reads the zone on the fly: a local-time parse would shift the result
+      assert.equal(parseDate(naive)?.toISOString(), '2026-11-03T21:30:16.000Z', machine);
+      assert.equal(parseDate('2026-11-03T21:30:16.250')?.toISOString(), '2026-11-03T21:30:16.250Z', machine);
+      assert.equal(parseDate('2026-11-03 21:30:16')?.toISOString(), '2026-11-03T21:30:16.000Z', machine);
+      assert.equal(
+        parseDate('2026-11-03T21:30:16+03:00')?.toISOString(),
+        '2026-11-03T18:30:16.000Z',
+        machine,
+      );
+    }
+  } finally {
+    if (saved === undefined) delete process.env.TZ;
+    else process.env.TZ = saved;
+  }
+  assert.equal(formatLocalDateTime(naive, 'Asia/Vladivostok', later), '04 нояб., 07:30');
+  assert.equal(formatLocalDateTime(naive, 'Europe/Moscow', later), '04 нояб., 00:30');
+  assert.equal(formatLocalDateTime(naive, 'Europe/Moscow', later, false), '04 нояб.');
+});
+
+test('the age says whether it already carries the clock', () => {
+  const afternoon = Date.parse('2026-12-10T11:00:00Z');
+  assert.deepEqual(formatAgeParts('2026-12-09T05:00:00Z', afternoon, 'Europe/Moscow'), {
+    text: 'вчера, 08:00',
+    hasClock: true,
+  });
+  assert.deepEqual(formatAgeParts('2026-12-10T09:00:00Z', afternoon, 'Europe/Moscow'), {
+    text: '2 ч назад',
+    hasClock: false,
+  });
+  assert.deepEqual(formatAgeParts('2026-12-09T05:00:00Z', afternoon), {
+    text: '1 дн. назад',
+    hasClock: false,
+  });
 });

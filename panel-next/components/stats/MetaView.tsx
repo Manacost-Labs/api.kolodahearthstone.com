@@ -64,7 +64,7 @@ export function MetaView({ module, data }: ModuleViewProps) {
           <h3>Топ-{model.top.length} по доле</h3>
           {asOf ? (
             <span className="meta-view__asof">
-              Данные на <Time value={asOf} />
+              Данные: <Time value={asOf} />
             </span>
           ) : null}
         </header>

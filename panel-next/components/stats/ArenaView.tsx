@@ -52,7 +52,7 @@ export function ArenaView({ data }: ModuleViewProps) {
           Столбец вверх — больше 50 %, вниз — меньше
           {asOf ? (
             <>
-              {' · '}Данные на <Time value={asOf} />
+              {' · '}Данные: <Time value={asOf} />
             </>
           ) : null}
         </span>

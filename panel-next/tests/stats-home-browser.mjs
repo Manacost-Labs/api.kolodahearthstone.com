@@ -23,7 +23,12 @@ export default async function verify(page, root, fixture) {
   ensure((await page.locator('.stats-home__card').count()) === 4, 'Four cards');
   for (const key of ['standard', 'wild', 'bg', 'arena']) {
     const text = await card(key).innerText();
-    ensure(/Данные на \d{1,2} \S+ 2026/u.test(text), key + ': no data date: ' + text);
+    ensure(
+      /Данные: (только что|вчера|\d+ (мин|ч|дн\.|мес\.|г\.) назад)/u.test(text),
+      key + ': no data date: ' + text,
+    );
+    const title = (await card(key).locator('time').first().getAttribute('title')) || '';
+    ensure(/^19 нояб\.? 2026 г\., 11:00 UTC$/u.test(title), key + ': fixture date in the tooltip: ' + title);
     ensure((await card(key).locator('.stats-home__row').count()) === 3, key + ': not three rows');
     ensure(!/NaN|undefined/.test(text), key + ': broken number');
   }
