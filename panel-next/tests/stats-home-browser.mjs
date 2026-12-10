@@ -1,4 +1,6 @@
-// «Обзор» (#110, #199): four mode cards, «Сбор данных», «Каталог карт»; one click into a mode, the catalogue and the sources; a failing module stays in its own card or block.
+// «Обзор» (#110, #199, #234): four mode cards, «Сбор данных», «Каталог карт»; one click into a mode, the catalogue and the sources; a failing module stays in its own card or block.
+// The fixture variant (PANEL_FIXTURE_SOURCES=usage-off | hsreplay-17, see fixtures/analytics-data.mjs) is read from the page:
+// with accounting the KPI are numbers, without it «нет данных»; 17 stale HSReplay sources are one group line.
 // Runs like stats-browser.mjs: PANEL_TEST_ORIGIN=http://127.0.0.1:4180 PANEL_FIXTURE_ORIGIN=http://127.0.0.1:18768 node tests/stats-home-browser.mjs
 export default async function verify(page, root, fixture) {
   const checks = {};
@@ -25,6 +27,27 @@ export default async function verify(page, root, fixture) {
     ensure((await card(key).locator('.stats-home__row').count()) === 3, key + ': not three rows');
     ensure(!/NaN|undefined/.test(text), key + ': broken number');
   }
+  // Every tile says which slice it shows and names its two columns (#234).
+  for (const [key, slice, first, second] of [
+    ['standard', 'Легенда · 24 часа · от 100 игр', 'Доля', 'Винрейт'],
+    ['wild', 'Легенда · 24 часа · от 100 игр', 'Доля', 'Винрейт'],
+    ['bg', 'Соло · Лучшие 50 %', 'Выбор', 'Ср. место'],
+    ['arena', 'классы по частоте выбора', 'Выбор', 'Винрейт'],
+  ]) {
+    const text = await card(key).innerText();
+    ensure(text.includes(slice), key + ': no slice «' + slice + '»: ' + text);
+    const cols = await card(key).locator('.stats-home__cols span').allInnerTexts();
+    ensure(cols.join('|') === first + '|' + second, key + ': column headers ' + cols);
+    ensure(!/Доля · винрейт|Выбор · среднее место/.test(text), key + ': the old legend is back');
+  }
+  checks.sliceAndColumns = true;
+  // The tile link's accessible name keeps the leaders: an aria-label on the list used to replace them (#245 review).
+  for (const key of ['standard', 'wild', 'bg', 'arena']) {
+    const leader = (await card(key).locator('.stats-home__name b').first().innerText()).trim();
+    const named = card(key).and(page.getByRole('link', { name: leader }));
+    ensure((await named.count()) === 1, key + ': leader «' + leader + '» is missing from the tile link name');
+  }
+  checks.tileLinkName = true;
   const boxes = await page
     .locator('.stats-home__card')
     .evaluateAll(items =>
@@ -115,16 +138,77 @@ export default async function verify(page, root, fixture) {
   await open(1440);
   const sourcesBlock = page.getByRole('region', { name: 'Сбор данных' });
   const sourcesText = await sourcesBlock.innerText();
+  const noUsage = /Расход за 30 дней\s+нет данных/.test(sourcesText);
+  const grouped = (await sourcesBlock.locator('[data-group]').count()) > 0;
+  const attention = grouped ? 23 : 8;
+  const total = grouped ? 29 : 14;
   for (const expected of [
     /Работают\s+4/,
-    /Требуют внимания\s+8/,
-    /Расход за 30 дней\s+\$\d+\.\d\d/,
-    /Объём данных\s+873,3 МБ/,
+    new RegExp('Требуют внимания\\s+' + attention),
+    noUsage
+      ? /Расход за 30 дней\s+нет данных\s+учёт расходов не подключён/u
+      : /Расход за 30 дней\s+\$\d+\.\d\d/,
+    noUsage ? /Объём данных\s+нет данных\s+объём ещё не измерен/u : /Объём данных\s+873,3 МБ/,
   ])
     ensure(expected.test(sourcesText), 'Sources KPI ' + expected + ': ' + sourcesText);
-  ensure((await sourcesBlock.locator('[data-source]').count()) === 5, 'Five sources that need attention');
-  ensure(/И ещё 3 в списке источников/.test(sourcesText), 'The rest is behind a link');
-  await sourcesBlock.getByRole('link', { name: /Источники данных/ }).click(); // 1 click
+  if (noUsage) {
+    // R2: an unknown figure is never a zero.
+    ensure(
+      !/\$0\.00|0 запросов|0 Б/.test(await page.locator('#panel-main').innerText()),
+      'A zero for an unknown figure',
+    );
+    await sourcesBlock.getByRole('link', { name: 'Расходы', exact: true }).waitFor();
+    await sourcesBlock.getByRole('link', { name: 'Источники', exact: true }).waitFor();
+    checks.unknownIsNotZero = true;
+  } else checks.knownFigures = true;
+  // Every line says why and how long ago, in words; nothing like «— · —».
+  const lines = await sourcesBlock
+    .locator('.stats-home__issue')
+    .evaluateAll(items => items.map(item => item.innerText));
+  ensure(lines.length >= 1 && lines.length <= 5, 'Lines that need attention: ' + lines.length);
+  for (const line of lines) {
+    ensure(
+      /данных ещё нет|не обновлялось|ошибкой|ждём|предварительные|самый давний|обновлялось|устарели/.test(
+        line,
+      ),
+      'A line without a reason: ' + line,
+    );
+    ensure(!/— · —|NaN|undefined/.test(line), 'A broken line: ' + line);
+  }
+  ensure(!/— · —/.test(sourcesText), 'A dash pair in the block');
+  if (grouped) {
+    const group = sourcesBlock.locator('[data-group]').first();
+    ensure(
+      /HSReplay — 17 источников/.test(await group.innerText()),
+      'Group line: ' + (await group.innerText()),
+    );
+    ensure(
+      /самый давний \d+ дн\. назад/.test(await group.innerText()),
+      'Group age: ' + (await group.innerText()),
+    );
+    ensure((await sourcesBlock.locator('[data-source]').count()) < 5, 'The group did not collapse the rows');
+    await group.click();
+    await page.waitForFunction(
+      () => location.search.includes('site=hsreplay') && location.search.includes('rows=attention'),
+    );
+    await page
+      .getByRole('main')
+      .getByText(/Показано 17 из 29 источников/)
+      .waitFor();
+    checks.groupLine = true;
+    await open(1440);
+  } else {
+    ensure((await sourcesBlock.locator('[data-source]').count()) === 5, 'Five sources that need attention');
+    ensure(/И ещё 3 в списке источников/.test(sourcesText), 'The rest is behind a link');
+  }
+  // «Запуски» is one click away.
+  await sourcesBlock.getByRole('link', { name: 'Запуски', exact: true }).click();
+  await page.waitForFunction(
+    () => location.search.includes('action=sources') && location.search.includes('tab=runs'),
+  );
+  checks.runsLink = true;
+  await open(1440);
+  await sourcesBlock.getByRole('link', { name: 'Все источники', exact: true }).click(); // 1 click
   await page.waitForFunction(() => location.search.includes('action=sources'));
   await open(1440);
   // A row leads to exactly that source on the page «Источники данных» (`source=<id>`): one row, its details open.
@@ -133,9 +217,9 @@ export default async function verify(page, root, fixture) {
   await firstRow.click();
   await page.waitForFunction(() => location.search.includes('source='));
   const list = page.getByRole('main');
-  await list.getByText(/Показано \d+ из 14 источников/).waitFor();
+  await list.getByText(new RegExp('Показано \\d+ из ' + total + ' источников')).waitFor();
   ensure(
-    (await list.getByText(/Показано 1 из 14 источников/).count()) === 1,
+    (await list.getByText(new RegExp('Показано 1 из ' + total + ' источников')).count()) === 1,
     'The row link shows more or less than one source',
   );
   ensure(
@@ -144,16 +228,16 @@ export default async function verify(page, root, fixture) {
   );
   // The details of exactly this source are open at once.
   await page.getByRole('dialog', { name: rowTitle }).waitFor();
-  // «И ещё N» opens the filter «Требуют внимания»: all eight of them, not all fourteen.
+  // «И ещё N» opens the filter «Требуют внимания»: all of them, not all sources.
   await open(1440);
   await page
     .getByRole('region', { name: 'Сбор данных' })
-    .getByRole('link', { name: /И ещё 3/ })
+    .getByRole('link', { name: /^И ещё \d+/ })
     .click();
   await page.waitForFunction(() => location.search.includes('rows=attention'));
   await page
     .getByRole('main')
-    .getByText(/Показано 8 из 14 источников/)
+    .getByText(new RegExp('Показано ' + attention + ' из ' + total + ' источников'))
     .waitFor();
   ensure((await page.getByRole('main').getByRole('listitem').count()) >= 8, 'The attention list has no rows');
   await open(1440);
@@ -200,6 +284,22 @@ export default async function verify(page, root, fixture) {
     .evaluateAll(items => items.map(item => Math.round(item.getBoundingClientRect().x)));
   ensure(new Set(phone).size === 1, 'One column on a phone: ' + phone);
   checks.noSidewaysScroll = true;
+  // 390: the reason of every line and the explanation of an unknown figure are on screen, words are not torn.
+  await open(390);
+  const phoneBlock = page.getByRole('region', { name: 'Сбор данных' });
+  for (const reason of await phoneBlock.locator('.stats-home__reason').all())
+    ensure(await reason.isVisible(), 'A reason is hidden on 390');
+  const torn = await page.evaluate(() =>
+    [
+      ...document.querySelectorAll(
+        '.stats-home__issue small, .stats-home__kpi-note, .stats-home__slice, .stats-home__fresh, .stats-home__cols span',
+      ),
+    ]
+      .filter(node => node.scrollWidth > node.clientWidth + 1)
+      .map(node => node.textContent),
+  );
+  ensure(torn.length === 0, 'Text wider than its box on 390: ' + torn.join(' | '));
+  checks.phoneContext = true;
 
   ensure(pageErrors.length === 0, 'Uncaught browser errors: ' + pageErrors.join('; '));
   checks.noUncaughtErrors = true;

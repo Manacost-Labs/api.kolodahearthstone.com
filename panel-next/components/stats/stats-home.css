@@ -59,8 +59,35 @@
   color: var(--muted);
   font-size: var(--text-xs);
 }
-.stats-home__asof[data-stale] {
-  color: var(--bad);
+.stats-home__slice,
+.stats-home__fresh {
+  flex-basis: 100%;
+  font-size: var(--text-sm);
+}
+.stats-home__slice {
+  color: var(--text);
+}
+/* The note says it in words; the colour only backs it up. */
+.stats-home__fresh[data-tone='warning'] {
+  padding: var(--space-0-5) var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: var(--text-xs);
+  line-height: 1.35;
+}
+.stats-home__cols {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding-bottom: var(--space-1);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.2;
+}
+.stats-home__cols span {
+  width: 56px;
+  text-align: right;
 }
 .stats-home__top {
   margin: 0;
@@ -175,6 +202,11 @@
   font-size: var(--text-sm);
   text-decoration: none;
 }
+.stats-home__links-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+}
 .stats-home__more:hover {
   text-decoration: underline;
 }
@@ -206,6 +238,20 @@
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   overflow-wrap: anywhere;
+}
+.stats-home__kpi dd.stats-home__kpi-empty {
+  color: var(--muted);
+  font-size: var(--text-md);
+  font-weight: 500;
+}
+.stats-home__kpi dd.stats-home__kpi-note {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  line-height: 1.35;
+}
+.stats-home__kpi-note a {
+  color: var(--link);
 }
 .stats-home__kpi[data-tone='good'] dd {
   color: var(--good);
@@ -249,6 +295,12 @@
 .stats-home__issue-name small {
   color: var(--muted);
   font-size: var(--text-xs);
+}
+.stats-home__reason[data-tone='bad'] {
+  color: var(--bad);
+}
+.stats-home__reason[data-tone='warning'] {
+  color: var(--warn);
 }
 .stats-home__status {
   max-width: 220px;
@@ -355,6 +407,9 @@
   }
   .stats-home__search .button {
     width: 100%;
+  }
+  .stats-home__cols span {
+    width: 52px;
   }
   .stats-home__row {
     grid-template-columns: 18px minmax(0, 1fr) 52px 52px;
