@@ -18,8 +18,6 @@ type Changes = Record<string, string | number | null>;
 const searchKeys = ['q', 'card_name'];
 // Values that say what they are on their own («Вольный», «Алмаз 4–1», «24 часа», «от 500 игр»); the others get their filter's name.
 // Sorting only arranges the table: it is neither a chip nor part of the count in «Фильтры (N)».
-/** A chip says at most this many characters (a long source id would be wider than the phone); the title keeps all of it. */
-const chipLimit = 28;
 const viewKeys = ['sort', 'order'];
 const selfNaming = [
   'format',
@@ -193,7 +191,7 @@ export function StatsFilters({
           <ul className="stats-chips" aria-label="Выбранные фильтры">
             {chips.map(chip => (
               <li key={chip.key} data-chip={chip.key} title={chip.text}>
-                {chip.text.length > chipLimit ? `${chip.text.slice(0, chipLimit - 1)}…` : chip.text}
+                {chip.text}
               </li>
             ))}
           </ul>

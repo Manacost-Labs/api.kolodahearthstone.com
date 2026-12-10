@@ -533,6 +533,11 @@ export default async function verify(page, root, output, fixture) {
               // The wide table of «Расходы» (shared DataTable, 11 columns) scrolls inside its own region; the page must not.
               !(node.classList.contains('table-scroll') && node.closest('.analytics-main')) &&
               getComputedStyle(node).overflowX !== 'visible' &&
+              // A clipped line with an ellipsis (a chip of the folded filters) is a design, not scrolling.
+              !(
+                getComputedStyle(node).textOverflow === 'ellipsis' &&
+                getComputedStyle(node).overflowX === 'hidden'
+              ) &&
               node.scrollWidth > node.clientWidth + 1,
           )
           .map(node => node.tagName + '.' + node.className + ' +' + (node.scrollWidth - node.clientWidth));

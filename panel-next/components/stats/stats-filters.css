@@ -173,9 +173,11 @@
     background: var(--soft);
     color: var(--muted);
     font-size: var(--text-xs);
-    /* The text is capped in the component (chipLimit, full value in title); a long word still wraps, never clips. */
+    /* One line with an ellipsis: the whole text stays in the DOM (screen readers) and in the title. */
+    white-space: nowrap;
     max-width: 100%;
-    overflow-wrap: anywhere;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .stats-filters-block:not([data-open]) .stats-filters {
     display: none;
