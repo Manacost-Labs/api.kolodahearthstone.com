@@ -4,8 +4,10 @@ import { analyticsRequest } from '@/lib/analytics-query';
 import {
   buildCard,
   buildSources,
+  cardSlice,
   catalogLinks,
   homeCards,
+  sourceNorm,
   sourcesDefinition,
   type HomeCard,
   type HomeCardDefinition,
@@ -46,8 +48,15 @@ export async function StatsHome({ modules }: { modules: Record<string, Analytics
     Promise.all(homeCards.map(definition => load(definition, modules))),
     load(sourcesDefinition, modules),
   ]);
-  const cards = homeCards.map((definition, index) => buildCard(definition, results[index]));
-  const sources = buildSources(sourcesResult);
+  const now = Date.now();
+  // The norm of a tile's data is the one of its source (`meta.source_id` → a row of the module `sources`).
+  const cards = homeCards.map((definition, index) =>
+    buildCard(definition, results[index], now, {
+      slice: cardSlice(definition, modules[definition.module]),
+      staleAfterHours: sourceNorm(results[index].data, sourcesResult.data?.rows),
+    }),
+  );
+  const sources = buildSources(sourcesResult, now);
   return (
     <section className="stats-home">
       <header className="page-head">
@@ -60,7 +69,7 @@ export async function StatsHome({ modules }: { modules: Record<string, Analytics
       <section className="stats-home__section" aria-labelledby="stats-home-modes">
         <h2 id="stats-home-modes">Статистика по режимам</h2>
         <p className="stats-home__lead">
-          Дата данных и три лидера. Нажмите на карточку, чтобы открыть режим.
+          Срез, дата данных и три лидера. Нажмите на карточку, чтобы открыть режим.
         </p>
         <div className="stats-home__grid">
           {cards.map(card => (
@@ -77,7 +86,7 @@ export async function StatsHome({ modules }: { modules: Record<string, Analytics
 }
 
 function Sources({ block }: { block: SourcesBlock }) {
-  const more = block.attentionTotal - block.attention.length;
+  const more = block.attentionMore;
   return (
     <section
       className="stats-home__panel"
@@ -90,9 +99,14 @@ function Sources({ block }: { block: SourcesBlock }) {
           <h2 id="stats-home-sources">Сбор данных</h2>
           <p className="stats-home__lead">Откуда берём данные и всё ли обновляется.</p>
         </div>
-        <Link href={block.href} className="stats-home__more">
-          Источники данных <span aria-hidden="true">→</span>
-        </Link>
+        <nav className="stats-home__links-row" aria-label="Сбор данных">
+          <Link href={block.href} className="stats-home__more">
+            Все источники <span aria-hidden="true">→</span>
+          </Link>
+          <Link href={block.runsHref} className="stats-home__more">
+            Запуски <span aria-hidden="true">→</span>
+          </Link>
+        </nav>
       </header>
       {block.status === 'error' ? (
         <p className="stats-home__state stats-home__state--bad" role="status">
@@ -104,7 +118,18 @@ function Sources({ block }: { block: SourcesBlock }) {
             {block.kpis.map(kpi => (
               <div key={kpi.key} className="stats-home__kpi" data-kpi={kpi.key} data-tone={kpi.tone}>
                 <dt>{kpi.label}</dt>
-                <dd>{kpi.value}</dd>
+                <dd className={kpi.known ? undefined : 'stats-home__kpi-empty'}>{kpi.value}</dd>
+                {kpi.note ? (
+                  <dd className="stats-home__kpi-note">
+                    {kpi.note}
+                    {kpi.href ? (
+                      <>
+                        {' · '}
+                        <Link href={kpi.href}>{kpi.linkLabel}</Link>
+                      </>
+                    ) : null}
+                  </dd>
+                ) : null}
               </div>
             ))}
           </dl>
@@ -113,15 +138,27 @@ function Sources({ block }: { block: SourcesBlock }) {
             <>
               <ul className="stats-home__issues">
                 {block.attention.map(item => (
-                  <li key={item.id || item.title}>
-                    <Link href={item.href} className="stats-home__issue" data-source={item.id}>
+                  <li key={item.kind + (item.id || item.title)}>
+                    <Link
+                      href={item.href}
+                      className="stats-home__issue"
+                      data-source={item.kind === 'source' ? item.id : undefined}
+                      data-group={item.kind === 'group' ? item.id : undefined}
+                    >
                       <span className="stats-home__issue-name">
                         <b title={item.title}>{item.title}</b>
                         {item.site ? <small>{item.site}</small> : null}
+                        {item.reason ? (
+                          <small className="stats-home__reason" data-tone={item.tone}>
+                            {item.reason}
+                          </small>
+                        ) : null}
                       </span>
-                      <span className="stats-home__status" data-tone={item.tone}>
-                        {item.statusLabel}
-                      </span>
+                      {item.statusLabel ? (
+                        <span className="stats-home__status" data-tone={item.tone}>
+                          {item.statusLabel}
+                        </span>
+                      ) : null}
                     </Link>
                   </li>
                 ))}
@@ -196,14 +233,19 @@ function Card({ card }: { card: HomeCard }) {
     <Link href={card.href} className="stats-home__card" data-card={card.key} data-status={card.status}>
       <header className="stats-home__head">
         <h3>{card.title}</h3>
+        {card.slice ? <span className="stats-home__slice">{card.slice}</span> : null}
         {card.asOf ? (
-          <span className="stats-home__asof" data-stale={card.stale || undefined}>
+          <span className="stats-home__asof">
             Данные на <Time value={card.asOf} />
-            {card.stale ? ' · устарело' : ''}
           </span>
         ) : (
           <span className="stats-home__asof">Дата данных не указана</span>
         )}
+        {card.freshness?.stale ? (
+          <span className="stats-home__fresh" data-tone={card.freshness.tone}>
+            {card.freshness.label}
+          </span>
+        ) : null}
       </header>
       {card.status === 'error' ? (
         <p className="stats-home__state stats-home__state--bad" role="status">
@@ -212,7 +254,11 @@ function Card({ card }: { card: HomeCard }) {
       ) : card.status === 'empty' ? (
         <p className="stats-home__state">Нет данных за выбранный период</p>
       ) : (
-        <ol className="stats-home__top">
+        <ol className="stats-home__top" aria-label={`Лидеры: ${card.columns[0]} и ${card.columns[1]}`}>
+          <li className="stats-home__cols" aria-hidden="true">
+            <span>{card.columns[0]}</span>
+            <span>{card.columns[1]}</span>
+          </li>
           {card.rows.map(row => (
             <li key={row.rank} className="stats-home__row" data-icon={row.icon || undefined}>
               <span className="stats-home__rank">{row.rank}</span>
@@ -230,7 +276,6 @@ function Card({ card }: { card: HomeCard }) {
         </ol>
       )}
       <footer className="stats-home__foot">
-        <span>{card.legend}</span>
         <span className="stats-home__open">
           {card.open} <span aria-hidden="true">→</span>
         </span>
