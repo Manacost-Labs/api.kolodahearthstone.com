@@ -1,7 +1,7 @@
 # Scrape.do account budget for HS Data API
 
 The API container and scheduled Compose workers use one durable SQLite
-ledger on the shared data volume. Compose configures a ceiling of 215,000
+ledger on the shared data volume. Compose configures a ceiling of 500,000
 credits per UTC month and reserves its last 20,000 credits for Meta Matrix.
 Every new paid HTTP call must reserve a known upper bound before starting.
 A provider bill settles that reservation. A network timeout, unreadable
@@ -34,7 +34,7 @@ enabled, ParsesUnix remains direct-only rather than submitting an independent
 SDK reservation that cannot distinguish a pre-send refusal.
 
 HS_SCRAPE_DO_MONTHLY_CREDIT_LIMIT controls the local ceiling. The Compose
-default is 215000; non-Compose clients need an explicit value to enable the
+default is 500000; non-Compose clients need an explicit value to enable the
 guard. HS_SCRAPE_DO_PRIORITY_CREDIT_RESERVE defaults to 20000. Priority
 never overrides the hard ceiling. These settings are shared operating
 configuration, not credentials. The account must not be used by unguarded
