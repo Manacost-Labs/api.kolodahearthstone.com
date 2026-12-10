@@ -96,18 +96,18 @@ export function SourcesList({
   // component, so the state follows `useSearchParams()` (our own pushState/replaceState land here too and match).
   const search = useSearchParams().toString();
   useEffect(() => {
+    // Our own address (typing included: `readState` trims, so «Поля » must not be written back as «Поля») is not news.
+    if (writeState(new URLSearchParams(search), stateRef.current).toString() === search) return;
     const next = readState(new URLSearchParams(search));
-    const now = stateRef.current;
-    if ((Object.keys(next) as (keyof SourcesState)[]).every(key => next[key] === now[key])) return;
     stateRef.current = next;
     setState(next);
   }, [search]);
   // `useSearchParams()` can lag behind «Назад» for an entry we pushed ourselves, so the browser's own event is read too.
   useEffect(() => {
     const sync = () => {
-      const next = readState(new URLSearchParams(window.location.search));
-      const now = stateRef.current;
-      if ((Object.keys(next) as (keyof SourcesState)[]).every(key => next[key] === now[key])) return;
+      const address = window.location.search.replace(/^\?/, '');
+      if (writeState(new URLSearchParams(address), stateRef.current).toString() === address) return;
+      const next = readState(new URLSearchParams(address));
       stateRef.current = next;
       setState(next);
     };
@@ -150,7 +150,7 @@ export function SourcesList({
       </div>
       {notice && (
         <p role="status" className="notice sources-notice">
-          <strong>{notice.what}:</strong> {notice.reason}. Что сделать: {notice.todo}.
+          {notice}
         </p>
       )}
       <section aria-labelledby={ids + '-totals'} className="sources-totals">

@@ -337,6 +337,21 @@ export default async function verify(page, root, output, fixture) {
     const found = await items().count();
     ensure(found >= 1 && found < total, 'Search rows: ' + found);
     ensure(page.url().includes('rows_q='), 'Search is in the address: ' + page.url());
+    // A space is typed, not swallowed: «Поля сраж» keeps both words in the field and in the address.
+    const box = main().getByRole('searchbox', { name: 'Поиск', exact: true });
+    await box.fill('');
+    await box.pressSequentially('Поля сраж', { delay: 30 });
+    await page.waitForTimeout(300);
+    ensure(
+      (await box.inputValue()) === 'Поля сраж',
+      'The space is lost in the search: ' + (await box.inputValue()),
+    );
+    ensure(
+      decodeURIComponent(page.url()).replace(/\+/g, ' ').includes('rows_q=Поля сраж'),
+      'The address keeps the typed text: ' + page.url(),
+    );
+    await box.fill(term);
+    await page.waitForFunction(n => document.querySelectorAll('li.sources-row').length === n, found);
     await page.reload();
     ensure((await items().count()) === found, 'Search survives a reload');
     await main().getByRole('button', { name: 'Сбросить' }).click();
@@ -512,7 +527,9 @@ export default async function verify(page, root, output, fixture) {
         const wide = [...document.querySelectorAll('main *, #panel-main *')]
           .filter(
             node =>
-              !node.closest('.sr-only, .sources-cell__label, .ui-segmented-control__viewport') &&
+              !node.closest(
+                '.sr-only, .sources-cell__label, .local-time-abs, .ui-segmented-control__viewport',
+              ) &&
               // The wide table of «Расходы» (shared DataTable, 11 columns) scrolls inside its own region; the page must not.
               !(node.classList.contains('table-scroll') && node.closest('.analytics-main')) &&
               getComputedStyle(node).overflowX !== 'visible' &&
@@ -526,14 +543,8 @@ export default async function verify(page, root, output, fixture) {
           tables: document.querySelectorAll('.table-scroll').length,
         };
       });
-    // `tables`: the runs tab (S4, #238) has a table of its own that scrolls by design on main at 1280 (+15 px since
-    // the new time format, #247); there only the page itself must not scroll.
-    const noSideways = async (where, tables = false) => {
+    const noSideways = async where => {
       const now = await sideways();
-      if (tables)
-        now.wide = now.wide.filter(
-          item => !item.startsWith('DIV.table-scroll') && !item.startsWith('SPAN.local-time-full'),
-        );
       ensure(
         now.page <= 0 && now.wide.length === 0,
         'Scrolls sideways ' + where + ': ' + JSON.stringify(now),
@@ -568,7 +579,7 @@ export default async function verify(page, root, output, fixture) {
       await page.screenshot({ path: output + '/sources-costs-' + width + '-full.png', fullPage: true });
       await page.goto(root + '/?action=sources&tab=runs');
       await page.getByRole('heading', { level: 1, name: 'Запуски', exact: true }).waitFor();
-      await noSideways('on the runs tab at ' + width, true);
+      await noSideways('on the runs tab at ' + width);
     }
     // The old table of the module (13 columns) is gone: its address opens the list.
     await page.goto(root + '/?action=analytics&stats=sources');

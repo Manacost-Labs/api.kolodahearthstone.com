@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
+import { usageUnavailableNotice } from '../lib/provider-usage.ts';
 import {
   accountingNotice,
   accounting,
@@ -460,7 +461,7 @@ test('unknown cost and volume are never drawn as zeros', () => {
   assert.equal(usageLine(counted[0]), '100 запросов');
 });
 
-test('one banner for all the missing accounting, in Russian, with one thing to do', () => {
+test('one banner for all the missing accounting, in the words of the tab «Расходы», without jargon', () => {
   const token = 'Служебный токен панели не настроен.';
   const notice = accountingNotice(
     [
@@ -470,19 +471,13 @@ test('one banner for all the missing accounting, in Russian, with one thing to d
     ],
     ['Картинки и арты', 'База каталога', 'Данные API'],
   );
-  assert.equal(notice?.what, 'Расходы и объём пока не считаются');
-  assert.equal(notice?.reason, 'учёт расходов не включён на сервере');
-  assert.doesNotMatch(`${notice?.reason} ${notice?.todo}`, /токен/i);
-  // Another reason is not repeated three times and an English message is not shown to the owner.
-  const other = accountingNotice(
-    [
-      'Данные о расходе провайдеров недоступны: cURL error 7',
-      'Данные об объёме хранения недоступны: cURL error 7',
-    ],
-    [],
-  );
-  assert.equal(other?.reason, 'учёт расходов сейчас недоступен');
+  assert.equal(notice, usageUnavailableNotice('not_configured'));
+  assert.match(notice ?? '', /^Расходы и объём пока не считаются: .+\. Что сделать: .+\.$/);
+  assert.doesNotMatch(notice ?? '', /токен/i);
+  // Another reason: the same banner with the generic reason, no English message shown to the owner.
+  const other = accountingNotice(['Данные о расходе провайдеров недоступны: cURL error 7'], []);
+  assert.equal(other, usageUnavailableNotice('unknown'));
   assert.equal(accountingNotice([], []), null);
   // Only the volume is missing: still one note, no cost claim.
-  assert.match(accountingNotice([], ['База каталога'])?.reason ?? '', /база каталога/);
+  assert.match(accountingNotice([], ['База каталога']) ?? '', /база каталога/);
 });

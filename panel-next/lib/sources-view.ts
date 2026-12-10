@@ -1,7 +1,7 @@
 // Pure rules of the list «Все источники» (E25 S10): rows of the module `sources`, filters in the address,
 // sorting, grouping by site and the texts that depend on the clock. No React, so tests run without a browser.
 import { countLabel, toneOf, type Tone } from './format.ts';
-import { formatBytes, formatUsd } from './provider-usage.ts';
+import { formatBytes, formatUsd, usageUnavailableNotice } from './provider-usage.ts';
 import { sourceReason } from './source-reason.ts';
 
 /** One row of the module `sources` (panel/lib/source_inventory.php); a missing number is `null`, never 0. */
@@ -304,41 +304,14 @@ export const storageLabel = (bytes: number | null): string => (bytes ? formatByt
 
 /**
  * One banner for everything the page cannot count (cost, traffic, stored volume, run time): the module sends one
- * warning per missing part and the volume block lists what is not measured. `null` when nothing is missing.
+ * warning per missing part and the volume block lists what is not measured. The words are the shared
+ * `usageUnavailableNotice` of the tab «Расходы»; `null` when nothing is missing.
  */
-export function accountingNotice(
-  warnings: string[],
-  missing: string[],
-): { what: string; reason: string; todo: string } | null {
-  const reasons = [
-    ...new Set(
-      warnings
-        .map(item =>
-          item
-            .slice(item.indexOf(': ') + 2)
-            .trim()
-            .replace(/\.$/, ''),
-        )
-        .map(item =>
-          /токен/i.test(item) ? 'учёт расходов не включён на сервере' : 'учёт расходов сейчас недоступен',
-        ),
-    ),
-  ];
-  if (warnings.length === 0 && missing.length === 0) return null;
-  if (warnings.length === 0)
-    return {
-      what: 'Объём данных измерен не полностью',
-      reason: `нет замера: ${missing.join(', ').toLocaleLowerCase('ru-RU')}`,
-      todo: 'подождите очередного замера, он появится сам',
-    };
-  const token = reasons.includes('учёт расходов не включён на сервере');
-  return {
-    what: 'Расходы и объём пока не считаются',
-    reason: reasons.join('; '),
-    todo: token
-      ? 'попросить команду включить учёт расходов на сервере'
-      : 'нажать «Обновить» через минуту; если не помогло — написать команде',
-  };
+export function accountingNotice(warnings: string[], missing: string[]): string | null {
+  if (warnings.length > 0)
+    return usageUnavailableNotice(warnings.some(item => /токен/i.test(item)) ? 'not_configured' : 'unknown');
+  if (missing.length === 0) return null;
+  return `Объём данных измерен не полностью: нет замера, ${missing.join(', ').toLocaleLowerCase('ru-RU')}. Что сделать: подождать очередного замера, он появится сам.`;
 }
 
 /** Sites for the filter: id → name, in the alphabetical order of the names. */

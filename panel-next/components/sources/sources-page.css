@@ -282,10 +282,15 @@
 .sources-cell--times .schedule-overdue {
   color: var(--warn);
 }
-/* Rows and group lines show the age only; the local clock time is in the tooltip and in the details (a row must stay one line). */
+/* Rows and group lines show the age only; the local clock time is in the tooltip and in the details (a row must stay one line); clipped, not hidden, so screen readers still read it. */
 .sources-row .local-time-abs,
 .sources-group__head .local-time-abs {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .sources-row__reason {
   color: var(--text);
