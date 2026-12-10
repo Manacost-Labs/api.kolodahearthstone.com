@@ -52,6 +52,15 @@ export interface CardSearchResult {
   sections: CardSearchSection[];
 }
 
+/** Length in characters (code points), as the server counts it: one emoji is one, not two UTF-16 units. */
+export const charLength = (text: string): number => [...text].length;
+
+/** The server's limit: clamped to 1..maxLimit (so 0 is 1); a missing or non-numeric one is `defaultLimit`. */
+export function clampLimit(limit: number): number {
+  const whole = Math.trunc(limit);
+  return Number.isFinite(whole) ? Math.max(1, Math.min(maxLimit, whole)) : defaultLimit;
+}
+
 /** URL of the bridge call; `basePath` is the panel's mount path (defaults to NEXT_PUBLIC_PANEL_BASE_PATH). */
 export function cardSearchUrl(
   query: string,
@@ -61,7 +70,7 @@ export function cardSearchUrl(
     view: 'panel',
     action: 'card_search',
     q: query.trim(),
-    limit: String(Math.max(1, Math.min(maxLimit, Math.trunc(limit) || defaultLimit))),
+    limit: String(clampLimit(limit)),
   });
   return `${basePath}/api/panel?${params}`;
 }
@@ -204,14 +213,14 @@ export function createCardSearcher({
       const query = text.trim();
       const mine = ++serial;
       last = query;
-      if (query.length < minQueryLength) {
+      if (charLength(query) < minQueryLength) {
         onState({ status: 'idle' });
         return;
       }
       timer = setTimeout(() => void run(query, mine), delay);
     },
     retry() {
-      if (last.length < minQueryLength) return;
+      if (charLength(last) < minQueryLength) return;
       stop();
       void run(last, ++serial);
     },

@@ -10,15 +10,22 @@ import { PlusIcon } from '@phosphor-icons/react/dist/ssr/Plus';
 import { WarningIcon } from '@phosphor-icons/react/dist/ssr/Warning';
 import { SquaresFourIcon } from '@phosphor-icons/react/dist/ssr/SquaresFour';
 import { TranslateIcon } from '@phosphor-icons/react/dist/ssr/Translate';
-import { cardHref, cardKey } from '@/lib/card-detail';
 import { catalogHref } from '@/lib/catalog-state';
-import { apiPath } from '@/lib/client';
+import { bgStatsLabel } from '@/lib/navigation';
+import {
+  charLength,
+  createCardSearcher,
+  minQueryLength,
+  singleMatch,
+  type CardSearchResult,
+  type CardSearchState,
+} from '@/lib/card-search';
+import { buildPaletteIndex, matchEntries } from '@/lib/palette-index';
 import { groupLabelOf, sourceModules, statsHref } from '@/lib/stats-sections';
 import { useStatsRegistry } from './useStatsRegistry';
-import { normalizedCard } from '@/lib/model';
-import { withLangParam, type CardLang } from '@/lib/card-locale';
-import type { Row } from '@/lib/types';
+import { withLangParam } from '@/lib/card-locale';
 import { Artwork } from './Artwork';
+import type { Row } from '@/lib/types';
 import { useLinkLang, useRowLocales } from './useCardLocale';
 import { Modal } from './Modal';
 import { PanelLink } from './WorkspaceNavigation';
@@ -32,7 +39,6 @@ type Item = {
   catalog?: boolean;
   icon?: 'search' | 'plus' | 'warning';
 };
-type Search = { status: 'idle' | 'loading' | 'done' | 'error'; items: Item[]; rows: Row[] };
 
 const sectionIcons = [
   ['action=analytics', ChartBarIcon],
@@ -51,7 +57,6 @@ function SectionIcon({ item }: { item: Item }) {
 }
 
 const quickActions: Item[] = [
-  { key: 'action:new', label: 'Добавить карту', href: '/?action=new', icon: 'plus' },
   {
     key: 'action:fallback',
     label: 'Источники на резерве',
@@ -71,70 +76,37 @@ const quickActions: Item[] = [
     href: '/?action=sources&rows=attention',
     icon: 'warning',
   },
+  // Last: Enter on an empty palette must not start creating a card (and does nothing at all, see onKeyDown).
+  { key: 'action:new', label: 'Добавить карту', href: '/?action=new', icon: 'plus' },
 ];
 
-const normalize = (value: string) => value.toLowerCase().replace(/ё/g, 'е').trim();
-const MIN_QUERY = 2;
+/** Cards shown per section: three keep the palette short on a phone; «Все N в разделе» opens the rest. */
+const CARDS_PER_SECTION = 3;
 
-/** Searches the current category through the PHP bridge; stale requests are aborted. */
-function useCardSearch(query: string, cardType: string, lang: CardLang): Search {
-  const [search, setSearch] = useState<Search>({ status: 'idle', items: [], rows: [] });
+/** One search over every catalogue section (E26 R3 `card_search`); stale answers never reach the list. */
+function useCardSearch(query: string): CardSearchState {
+  const [state, setState] = useState<CardSearchState>({ status: 'idle' });
+  const searcher = useRef<ReturnType<typeof createCardSearcher> | null>(null);
   useEffect(() => {
-    const q = query.trim();
-    if (q.length < MIN_QUERY) {
-      setSearch({ status: 'idle', items: [], rows: [] });
-      return;
-    }
-    setSearch(previous => ({ status: 'loading', items: previous.items, rows: previous.rows }));
-    const controller = new AbortController();
-    const timer = setTimeout(async () => {
-      try {
-        const params = new URLSearchParams({ view: 'panel', action: 'list', q, per_page: '8' });
-        if (cardType) params.set('card_type', cardType);
-        const response = await fetch(`${apiPath}?${params}`, {
-          cache: 'no-store',
-          signal: controller.signal,
-        });
-        const payload = await response.json();
-        if (!response.ok || !payload.ok) throw new Error('search failed');
-        const tribes = (payload.tribes ?? {}) as Record<string, string>;
-        const rows = (payload.records ?? []) as Row[];
-        const items = rows.map(row => {
-          const card = normalizedCard(row, cardType, tribes);
-          const key = cardKey(row);
-          return {
-            key: 'card:' + key,
-            label: card.name,
-            hint: [card.tribe, card.id].filter(Boolean).join(' · '),
-            // The card opens on the language the list shows.
-            href: withLangParam(cardHref(cardType, key), lang),
-            images: card.images,
-          };
-        });
-        setSearch({ status: 'done', items, rows });
-      } catch {
-        if (!controller.signal.aborted) setSearch({ status: 'error', items: [], rows: [] });
-      }
-    }, 180);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [query, cardType, lang]);
-  return search;
+    const own = createCardSearcher({ onState: setState, limit: CARDS_PER_SECTION });
+    searcher.current = own;
+    return () => own.cancel();
+  }, []);
+  useEffect(() => {
+    searcher.current?.input(query);
+  }, [query]);
+  return state;
 }
 
 export function CommandPalette({
-  sections,
   catalogUrl,
-  cardType,
+  categoryLinks,
   categoryName,
   onNavigate,
   onClose,
 }: {
-  sections: [string, string][];
   catalogUrl: string;
-  cardType: string;
+  categoryLinks: [string, string][];
   categoryName: string;
   onNavigate: (href: string, restoreCatalog: boolean) => void;
   onClose: () => void;
@@ -145,71 +117,120 @@ export function CommandPalette({
   const list = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const lang = useLinkLang();
-  const found = useCardSearch(query, cardType, lang);
+  const trimmed = query.trim();
+  const search = useCardSearch(query);
+  const enough = charLength(trimmed) >= minQueryLength;
+  // An answer to an older text is not shown (and Enter does not act on it) while the new one is awaited.
+  const result: CardSearchResult | null =
+    search.status === 'ready' && search.result.query === trimmed ? search.result : null;
+  const failed = enough && search.status === 'error' && search.query === trimmed;
+  const pending = enough && !result && !failed;
+  const withLang = (href: string) => withLangParam(href, lang);
   // Names in the chosen language once their translation is loaded (the same cache as the catalogue);
   // until then, and for a card without a translation, the panel's name.
-  const locales = useRowLocales(found.rows, lang);
-  const cards = {
-    ...found,
-    items: found.items.map((item, index): Item => {
-      const entry = found.rows[index] ? locales.of(found.rows[index]) : null;
-      return entry?.state === 'ok' ? { ...item, label: entry.value.name } : item;
+  const cardRows: Row[] = (result?.sections ?? []).flatMap(section =>
+    section.items.map(card => ({ card_id: card.cardId, dbf: card.dbf }) as Row),
+  );
+  const locales = useRowLocales(cardRows, lang);
+  let shown = 0;
+  const cardItems: Item[] = (result?.sections ?? []).flatMap(section => [
+    ...section.items.map((card): Item => {
+      const entry = cardRows[shown] ? locales.of(cardRows[shown]) : null;
+      shown += 1;
+      return {
+        key: 'card:' + section.cardType + ':' + card.key,
+        label: entry?.state === 'ok' ? entry.value.name : card.name,
+        hint: [section.label, card.cardId].filter(Boolean).join(' · '),
+        // The card opens on the language the lists show.
+        href: withLang(card.href),
+        images: card.image ? [card.image] : undefined,
+      };
     }),
-  };
-  const registry = useStatsRegistry();
-  const needle = normalize(query);
-  const trimmed = query.trim();
-  const sectionItems: Item[] = [
-    ...sections.map(([href, name]): Item => ({
-      key: 'section:' + href,
-      label: name,
-      href,
-      catalog: href === catalogUrl,
-    })),
-    // Statistics modules join once the visitor types, so the opening list stays short.
-    // The source modules are tabs of «Источники данных», which has its own entry above.
-    ...(needle ? Object.entries(registry) : [])
-      .filter(([key]) => !sourceModules.some(item => item.key === key))
-      .map(([key, module]): Item => ({
-        key: 'stats:' + key,
-        label: module.title,
-        hint: groupLabelOf(key, registry),
-        href: statsHref(key),
-      })),
-  ].filter(item => normalize(item.label).includes(needle));
-  // With a query, offer to run it in each list that has its own search; without one, shortcuts.
-  const actionItems: Item[] =
-    trimmed.length >= MIN_QUERY
+    ...(section.total > section.items.length
       ? [
           {
-            key: 'find:catalog',
-            label: `Найти «${trimmed}» в каталоге`,
-            hint: categoryName,
-            href: withLangParam(catalogHref(catalogUrl.split('?')[1] || '', { q: trimmed }), lang),
-            icon: 'search',
-          },
-          {
-            key: 'find:runs',
-            label: `Найти «${trimmed}» в запусках источников`,
-            hint: 'Источники данных',
-            href: '/?action=sources&tab=runs&q=' + encodeURIComponent(trimmed),
-            icon: 'search',
-          },
-          {
-            key: 'find:sources',
-            label: `Найти «${trimmed}» среди источников`,
-            hint: 'Источники данных',
-            href: '/?action=sources&rows_q=' + encodeURIComponent(trimmed),
-            icon: 'search',
+            key: 'more:' + section.cardType,
+            label: `Все ${section.total} в разделе «${section.label}»`,
+            href: withLang(section.href),
+            icon: 'search' as const,
           },
         ]
-      : quickActions;
+      : []),
+  ]);
+  const registry = useStatsRegistry();
+  const index = buildPaletteIndex(catalogUrl, categoryLinks);
+  const sectionItems: Item[] = [
+    ...matchEntries(index, query).map((entry): Item => ({
+      key: entry.key,
+      label: entry.label,
+      hint: entry.hint,
+      href: entry.href,
+      catalog: entry.catalog,
+    })),
+    // Statistics modules join once the visitor types, so the opening list stays short.
+    // The source modules are tabs of «Источники данных», which the index lists itself.
+    ...matchEntries(
+      trimmed
+        ? Object.entries(registry)
+            .filter(([key]) => !sourceModules.some(item => item.key === key))
+            .map(([key, module]) => ({
+              key: 'stats:' + key,
+              label: module.title,
+              hint: groupLabelOf(key, registry),
+              href: statsHref(key),
+              synonyms: [],
+            }))
+        : [],
+      query,
+    ),
+  ];
+  // With a query, offer to run it in each list that has its own search; without one, shortcuts.
+  const q = encodeURIComponent(trimmed);
+  const actionItems: Item[] = enough
+    ? [
+        {
+          key: 'find:catalog',
+          label: `Найти «${trimmed}» в каталоге`,
+          hint: categoryName,
+          href: withLang(catalogHref(catalogUrl.split('?')[1] || '', { q: trimmed })),
+          icon: 'search',
+        },
+        {
+          key: 'find:bg_heroes',
+          label: `Найти «${trimmed}» среди героев БГ`,
+          hint: bgStatsLabel,
+          href: `/?action=analytics&stats=bg_heroes&rows_q=${q}`,
+          icon: 'search',
+        },
+        {
+          key: 'find:archetypes',
+          label: `Найти «${trimmed}» в архетипах`,
+          hint: 'Статистика',
+          href: `/?action=analytics&stats=archetypes&rows_q=${q}`,
+          icon: 'search',
+        },
+        {
+          key: 'find:runs',
+          label: `Найти «${trimmed}» в запусках источников`,
+          hint: 'Источники данных',
+          href: '/?action=sources&tab=runs&q=' + q,
+          icon: 'search',
+        },
+        {
+          key: 'find:sources',
+          label: `Найти «${trimmed}» среди источников`,
+          hint: 'Источники данных',
+          href: '/?action=sources&rows_q=' + q,
+          icon: 'search',
+        },
+      ]
+    : quickActions;
   // Without a query the shortcuts lead; with one, matches lead and "search everywhere" closes the list.
   const groups = (
     trimmed
       ? [
           { id: 'sections', title: 'Разделы', items: sectionItems },
-          { id: 'cards', title: `Карты · ${categoryName}`, items: cards.items },
+          { id: 'cards', title: 'Карты', items: cardItems },
           { id: 'actions', title: 'Искать везде', items: actionItems },
         ]
       : [
@@ -236,29 +257,49 @@ export function CommandPalette({
     onClose();
     onNavigate(item.href, Boolean(item.catalog));
   };
+  // Enter pressed before the cards arrived waits for them instead of opening the catalogue search.
+  const enterWhenReady = useRef(false);
+  /** The card of a single match, unless the visitor chose another row or a section answers the text. */
+  const decide = (): Item | undefined => {
+    const only = result && !sectionItems.length && !moved.current ? singleMatch(result) : null;
+    return only ? { key: 'single', label: '', href: withLang(only) } : items[current];
+  };
+  const moved = useRef(false);
+  useEffect(() => {
+    if (enterWhenReady.current && !pending) {
+      enterWhenReady.current = false;
+      open(decide());
+    }
+  });
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     const last = items.length - 1;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       if (last < 0) return;
+      moved.current = true;
+      // A choice made after Enter replaces the deferred Enter: nothing opens by itself.
+      enterWhenReady.current = false;
       const step = event.key === 'ArrowDown' ? 1 : -1;
       setActive((current + step + items.length) % items.length);
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      open(items[current]);
+      // An empty palette opens nothing: its first row is a shortcut, not an answer.
+      if (!trimmed) return;
+      // Waiting for the cards, the visitor's own choice by arrows opens at once; otherwise Enter waits.
+      if (pending && !moved.current) enterWhenReady.current = true;
+      else open(decide());
     }
   };
 
-  const status =
-    query.trim().length < MIN_QUERY
-      ? 'Введите название или ID карты, чтобы искать в разделе.'
-      : cards.status === 'loading'
-        ? 'Ищем карты…'
-        : cards.status === 'error'
-          ? 'Не удалось выполнить поиск карт.'
-          : cards.items.length
-            ? `Найдено карт: ${cards.items.length}`
-            : 'Карт с таким названием нет.';
+  const status = !enough
+    ? 'Введите название или ID карты, чтобы искать во всех разделах.'
+    : pending
+      ? 'Ищем карты…'
+      : failed
+        ? 'Не удалось выполнить поиск карт.'
+        : result?.total
+          ? `Найдено карт: ${result.total} в разделах: ${result.sections.length}`
+          : 'Карт с таким названием нет.';
 
   const option = (item: Item, index: number) => (
     <PanelLink
@@ -309,15 +350,19 @@ export function CommandPalette({
             placeholder="Раздел, название карты или ID…"
             autoComplete="off"
             spellCheck={false}
+            // The server cuts the query at 100 characters; a longer one would wait for an answer to another text.
+            maxLength={100}
             value={query}
             onChange={event => {
               setQuery(event.target.value);
+              moved.current = false;
+              enterWhenReady.current = false;
               setActive(0);
             }}
             onKeyDown={onKeyDown}
             ref={input}
           />
-          {cards.status === 'loading' && <span className="palette-spinner" aria-hidden="true" />}
+          {pending && <span className="palette-spinner" aria-hidden="true" />}
           <button type="button" className="palette-close" aria-label="Закрыть" onClick={onClose}>
             Esc
           </button>

@@ -13,7 +13,7 @@ import {
 } from './format.ts';
 import { catalogHref } from './catalog-state.ts';
 import { freshnessNote, type Freshness } from './freshness.ts';
-import { categories, sourceTabHref, sourcesHref } from './navigation.ts';
+import { bgCatalogLabel, categories, sourceTabHref, sourcesHref } from './navigation.ts';
 import { durationLabel, sourceAge, sourceReason, sourcesCount } from './source-reason.ts';
 import type { AnalyticsData, AnalyticsModule, Row } from './types.ts';
 
@@ -495,7 +495,7 @@ const firstSections = ['', 'constructed', 'hero', 'hero_skin', 'minion', 'spell'
 
 /** One link per catalogue category, the same names and addresses as the menu group «Каталог карт». */
 export function catalogLinks(): CatalogLink[] {
-  const all: [string, string][] = [['', 'Поля сражений'], ...Object.entries(categories)];
+  const all: [string, string][] = [['', bgCatalogLabel], ...Object.entries(categories)];
   const label = new Map(all);
   const keys = [...firstSections, ...all.map(([key]) => key).filter(key => !firstSections.includes(key))];
   return keys.map(key => ({

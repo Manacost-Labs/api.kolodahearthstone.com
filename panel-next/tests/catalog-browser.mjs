@@ -125,7 +125,7 @@ export default async function verify(page, root, output) {
   );
   await page
     .getByRole('navigation', { name: 'Разделы панели' })
-    .getByRole('link', { name: 'Поля сражений' })
+    .getByRole('link', { name: 'Карты БГ (редактор)' })
     .click();
   await settled();
   await page.waitForTimeout(100);
@@ -147,7 +147,7 @@ export default async function verify(page, root, output) {
   ensure(query(page.url()).get('action') === 'sources', 'A search timer overrode section navigation');
   await page
     .getByRole('navigation', { name: 'Разделы панели' })
-    .getByRole('link', { name: 'Поля сражений' })
+    .getByRole('link', { name: 'Карты БГ (редактор)' })
     .click();
   await settled();
   checks.sectionChangeCancelsDebounce = true;

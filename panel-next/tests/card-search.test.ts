@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import {
   announce,
   cardSearchUrl,
+  charLength,
+  clampLimit,
   createCardSearcher,
   parseCardSearch,
   sectionHref,
@@ -38,7 +40,7 @@ test('the URL names the action, trims the text and keeps the limit within 1..10'
   });
   const limit = (value: number) =>
     new URL(cardSearchUrl('ab', { limit: value }), 'https://x.test').searchParams.get('limit');
-  assert.deepEqual([limit(99), limit(0), limit(-3), limit(3), limit(Number.NaN)], ['10', '5', '1', '3', '5']);
+  assert.deepEqual([limit(99), limit(0), limit(-3), limit(3), limit(Number.NaN)], ['10', '1', '1', '3', '5']);
 });
 
 test('sections come with card links; the Battlegrounds section has no card_type in them', () => {
@@ -241,4 +243,31 @@ test('a failed request is an error state and retry asks again at once', async ()
   await flush();
   assert.equal(calls, 2);
   assert.equal(states.at(-1)?.status, 'ready');
+});
+
+test('the minimum length counts characters, not UTF-16 units: one emoji is not enough, two are', async () => {
+  assert.equal('😀'.length, 2);
+  assert.equal(charLength('😀'), 1);
+  assert.equal(charLength('Тал'), 3);
+  const urls: string[] = [];
+  const states: CardSearchState[] = [];
+  const fetcher = (async (url: string) => {
+    urls.push(url);
+    return new Response(JSON.stringify(answer('😀😀', [])));
+  }) as unknown as typeof fetch;
+  const searcher = createCardSearcher({ onState: s => states.push(s), fetcher, delay: 1, basePath: '' });
+  searcher.input('😀');
+  searcher.retry();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(states, [{ status: 'idle' }]);
+  assert.equal(urls.length, 0);
+  searcher.input('😀😀');
+  await new Promise(resolve => setTimeout(resolve, 10));
+  await flush();
+  assert.equal(urls.length, 1);
+});
+
+test('the limit is clamped like the server: 1..10, a missing or non-numeric one is 5', () => {
+  assert.deepEqual([0, -3, 1, 10, 11, 99, 2.9].map(clampLimit), [1, 1, 1, 10, 10, 10, 2]);
+  assert.deepEqual([Number.NaN, Number.POSITIVE_INFINITY].map(clampLimit), [5, 5]);
 });
