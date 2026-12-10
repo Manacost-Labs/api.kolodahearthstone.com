@@ -437,7 +437,7 @@ for (let i = 0; i < 40 && !analyticsRequests.some(u => u.includes('stats=arena')
   await new Promise(resolve => setTimeout(resolve, 100));
 checks.refreshRequested = analyticsRequests.some(u => u.includes('stats=arena') && u.includes('_rsc'));
 await clickText('.panel-sidebar a', 'Патчи');
-await waitFor('document.querySelector("h1")?.textContent === "Патчи Hearthstone"');
+await waitFor('document.querySelector("h1")?.textContent === "Патчи игры"');
 checks.menuAfterError = await evaluate(
   `({ heading: document.querySelector('h1').textContent, alert: !!document.querySelector('[role=alert]') })`,
 );
@@ -466,7 +466,7 @@ assert.deepEqual(checks.moduleError, {
   crash: false,
 });
 assert.equal(checks.refreshRequested, true);
-assert.deepEqual(checks.menuAfterError, { heading: 'Патчи Hearthstone', alert: false });
+assert.deepEqual(checks.menuAfterError, { heading: 'Патчи игры', alert: false });
 for (const a of ['analytics', 'parsers', 'api_tokens']) assert.equal(checks[a + 'MobileOverflow'], false);
 assert.deepEqual(errors, []);
 await fs.writeFile(output + '/checks.json', JSON.stringify(checks, null, 2));

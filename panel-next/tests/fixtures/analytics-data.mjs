@@ -47,6 +47,15 @@ const make = (count, seed, row) => {
   const random = seeded(seed);
   return Array.from({ length: count }, (_, i) => row(i, random));
 };
+const longCardNames = [
+  'Хранительница Времени из Бесконечности',
+  "К'Тун, Око Империи",
+  'Бесстрашный разведчик Лунного Колодца',
+  'Порождение Древнего Бога Бездны',
+  'Верховный чернокнижник Пылающего Легиона',
+  'Кристаллология',
+  'Хвастун из Авангарда Серебряной Длани',
+];
 const archetype = i => `${words[i % words.length]} ${classes[(i * 3) % classes.length]}`;
 const asOf = '2026-11-19T11:00:02+00:00';
 const date = { key: 'data_as_of', label: 'Данные на', value: asOf, type: 'date' };
@@ -54,6 +63,8 @@ const sum = (rows, key) => rows.reduce((acc, row) => acc + (Number(row[key]) || 
 const count = (label, value) => ({ key: 'rows', label, value, type: 'number' });
 const games = value => ({ key: 'games', label: 'Игр в выборке', value, type: 'number' });
 const column = (key, label, type = 'text') => ({ key, label, type });
+// The first deck's code, as the browser test expects it on the clipboard.
+export const deckCode = 'AAECAQcC69YHstgHDuPmBqr8Bqv8BqWFB+iHB9KXB7etB+yyB7XAB5XCB5vCB5zCB6ngB/vgBwAA';
 
 // Module `sources` (panel/lib/source_inventory.php): one row per source, one status, KPI summed from the rows.
 // 14 rows cover every status; `null` is what PHP sends when an API answer (storage, summary) is missing.
@@ -667,24 +678,75 @@ const modules = {
       ],
     };
   },
-  decks: () => ({
-    columns: [
-      column('name', 'Колода'),
-      column('class_name', 'Класс'),
-      column('win_rate', 'Винрейт', 'percent'),
-      column('games', 'Игры', 'number'),
-      column('source_id', 'Источник', 'code'),
-    ],
-    rows: make(812, 14, (i, r) => ({
-      name: `${archetype(i)} #${i + 1}`,
-      class_name: classes[(i * 3) % classes.length],
-      win_rate: i % 3 ? round(49 + r() * 4) : null,
-      games: Math.round(900 - i),
-      source_id: 'hsguru_decks',
-    })),
-    total: 812,
-    summary: [date, { key: 'rows', label: 'Колод', value: 812, type: 'number' }],
-  }),
+  // Real row shape of /v1/constructed/decks (panel/lib/analytics.php, analytics_deck_rows): the libraries carry no games,
+  // metastats has a win rate but no format, so the empty columns are the panel's to hide.
+  decks: search => {
+    const sources = [
+      ['hearthstone_decks', 'Hearthstone-Decks'],
+      ['metastats_decks', 'MetaStats'],
+      ['vicious_syndicate_radars', 'Vicious Syndicate'],
+    ];
+    const formats = ['Стандарт', 'Вольный'];
+    const classRu = [
+      'Рыцарь смерти',
+      'Охотник на демонов',
+      'Друид',
+      'Охотник',
+      'Маг',
+      'Паладин',
+      'Жрец',
+      'Разбойник',
+      'Шаман',
+      'Чернокнижник',
+      'Воин',
+    ];
+    // Mirror of ANALYTICS_DECK_SOURCE_NO_FIELDS in panel/lib/analytics.php: the library filter decides the columns.
+    const noFields = {
+      hearthstone_decks: ['win_rate'],
+      metastats_decks: ['format_label', 'url'],
+      vicious_syndicate_radars: ['win_rate'],
+    };
+    const wanted = search.get('source_id');
+    const all = make(812, 14, (i, r) => {
+      // MetaStats appears only from the 51st deck: the first two pages hold no win rate at all, and the
+      // last page of the whole list has no link, so a column set decided by one page would jump (#200).
+      const [source, label] = i < 50 ? sources[(i % 2) * 2] : sources[i % sources.length];
+      const metastats = source === 'metastats_decks';
+      return {
+        id: 7000 + i,
+        source_id: source,
+        archetype: `${words[i % words.length]} ${classes[(i * 3) % classes.length]}`,
+        class: classes[(i * 3) % classes.length].replace(' ', ''),
+        class_label: classRu[(i * 3) % classes.length],
+        format_label: metastats ? '' : formats[i % 2],
+        score: metastats ? `${90 + (i % 40)} games` : `${8 + (i % 7)}-${3 + (i % 4)}`,
+        win_rate: metastats ? round(49 + r() * 4) : null,
+        source_label: label,
+        added_at: `2026-1${i % 2}-0${1 + (i % 9)}T16:03:19+00:00`,
+        url: metastats || i >= 75 ? '' : `https://example.com/deck/${i + 1}`,
+        deck_code: i === 0 ? deckCode : `AAECAQcC${String(i).padStart(4, '0')}FIXTURE+/=`,
+      };
+    });
+    const rows = wanted ? all.filter(row => row.source_id === wanted) : all;
+    return {
+      columns: [
+        ...[
+          column('archetype', 'Колода'),
+          column('class_label', 'Класс'),
+          column('format_label', 'Формат'),
+          column('score', 'Результат'),
+          column('win_rate', 'Винрейт', 'percent'),
+          column('source_label', 'Источник'),
+          column('added_at', 'Добавлена', 'date'),
+          column('url', 'Ссылка', 'link'),
+          column('deck_code', 'Код', 'deck_code'),
+        ].filter(item => !(noFields[wanted] ?? []).includes(item.key)),
+      ],
+      rows,
+      total: rows.length,
+      summary: [date, { key: 'rows', label: 'Колод', value: rows.length, type: 'number' }],
+    };
+  },
   bg_heroes: () => {
     const rows = make(116, 15, (i, r) => ({
       name: `Герой ${i + 1}`,
@@ -754,20 +816,32 @@ const modules = {
       summary: [date, count('Классов', rows.length)],
     };
   },
+  // Both card tables mirror the live answers of /analytics.php (columns, value shapes, long Russian names), so
+  // a width regression shows here and not only on production data (#200).
   arena_cards: () => ({
     columns: [
+      column('image_url', 'Арт', 'image'),
       column('name', 'Карта'),
+      column('cardClass', 'Класс'),
+      column('tier', 'Тир', 'status'),
       column('win_rate', 'Винрейт', 'percent'),
-      column('drawn_winrate', 'Винрейт при взятии', 'percent'),
-      column('mulligan_winrate', 'Винрейт после замены', 'percent'),
-      column('games', 'Игры', 'number'),
+      column('pick_rate', 'Выбор', 'percent'),
+      column('drawn_winrate', 'При доборе', 'percent'),
+      column('mulligan_winrate', 'После муллигана', 'percent'),
+      column('times_played', 'Игры', 'number'),
+      column('card_id', 'card_id', 'code'),
     ],
     rows: make(1152, 17, (i, r) => ({
-      name: `Карта арены ${i + 1}`,
+      image_url: `https://art.hearthstonejson.com/v1/render/latest/ruRU/256x/ARENA_FIXTURE_${i + 1}.png`,
+      name: longCardNames[i % longCardNames.length],
+      cardClass: i % 5 === 0 ? 'NEUTRAL' : classes[i % classes.length].toUpperCase().replace(' ', ''),
+      tier: ['S', 'A', 'B', 'C'][i % 4],
       win_rate: round(71.93 - i * 0.03),
+      pick_rate: i % 3 ? null : (14.5 - i * 0.01).toFixed(1) + '%',
       drawn_winrate: (70.2 - i * 0.02).toFixed(1) + '%',
       mulligan_winrate: i % 8 === 5 ? '100.0%' : (68.8 + r() * 12).toFixed(1) + '%',
-      games: Math.round(4000 - i),
+      times_played: Math.round(4000 - i),
+      card_id: `ARENA_FIXTURE_${String(i + 1).padStart(3, '0')}`,
     })),
     total: 1152,
     summary: [date, { key: 'rows', label: 'Карт', value: 1152, type: 'number' }],
@@ -776,18 +850,30 @@ const modules = {
   // Answers like the old PHP: no keyed summary, so the panel counts the KPI itself.
   constructed_cards: () => ({
     columns: [
+      column('image_url', 'Арт', 'image'),
       column('name', 'Карта'),
+      column('cardClass', 'Класс'),
+      column('cost', 'Мана', 'number'),
       column('deck_winrate', 'Винрейт колод', 'percent'),
       column('deck_popularity', 'Популярность', 'percent'),
+      column('opening_hand_winrate', 'Стартовая рука', 'percent'),
       column('keep_percentage', 'Оставляют', 'percent'),
-      column('games', 'Игры', 'number'),
+      column('winrate_when_drawn', 'При доборе', 'percent'),
+      column('times_played', 'Игры', 'number'),
+      column('card_id', 'card_id', 'code'),
     ],
     rows: make(1281, 18, (i, r) => ({
-      name: `Карта Standard ${i + 1}`,
+      image_url: `https://art.hearthstonejson.com/v1/render/latest/ruRU/256x/CONSTRUCTED_FIXTURE_${i + 1}.png`,
+      name: longCardNames[i % longCardNames.length],
+      cardClass: i % 4 === 0 ? 'NEUTRAL' : classes[i % classes.length].toUpperCase().replace(' ', ''),
+      cost: i % 11,
       deck_winrate: (54.31 - i * 0.01).toFixed(2) + '%',
       deck_popularity: (11.5 - i * 0.005).toFixed(2) + '%',
+      opening_hand_winrate: (47.68 + r() * 5).toFixed(2) + '%',
       keep_percentage: (78.11 + r() * 20).toFixed(2) + '%',
-      games: Math.round(31000 - i * 20),
+      winrate_when_drawn: (52.44 + r() * 3).toFixed(2) + '%',
+      times_played: Math.round(31000 - i * 20),
+      card_id: `CONSTRUCTED_FIXTURE_${String(i + 1).padStart(4, '0')}`,
     })),
     total: 1281,
     summary: [
@@ -815,19 +901,62 @@ const modules = {
       { label: 'Сопоставлено', value: 200 },
     ],
   }),
+  // The live shape of the `card` module (panel/lib/analytics.php, analytics_card_statistics): eleven columns.
   card: () => {
-    const rows = ['Стандарт', 'Вольный'].map((format, i) => ({
-      format,
-      winrate: round(53.4 - i * 1.7, 1),
-      popularity: i ? '4.20%' : '11.50%',
-      games: 12345 - i * 6000,
-    }));
+    const rows = [
+      {
+        dataset: 'Динамика карты',
+        source: 'HSReplay',
+        context: 'Стандарт · Легенда · 7 дней',
+        recorded_at: '2026-12-09T17:01:26+00:00',
+        popularity: '11.50%',
+        winrate: 53.4,
+        avg_placement: null,
+        impact: null,
+        games: 12345,
+        card_id: 'FIXTURE_CARD_001',
+        dbf_id: '64485',
+      },
+      {
+        dataset: 'Арена',
+        source: 'Firestone',
+        context: 'S · Хранительница Времени из Бесконечности',
+        recorded_at: '2026-12-09T17:01:26+00:00',
+        popularity: null,
+        winrate: 51.7,
+        avg_placement: null,
+        impact: null,
+        games: 6345,
+        card_id: 'FIXTURE_CARD_001',
+        dbf_id: '64485',
+      },
+      {
+        dataset: 'BG герой',
+        source: 'HSReplay',
+        context: 'C · Aberrations',
+        recorded_at: '2026-12-09T17:01:26+00:00',
+        popularity: '32.0%',
+        winrate: null,
+        avg_placement: 4.39,
+        impact: null,
+        games: null,
+        card_id: 'TB_BaconShop_HERO_91',
+        dbf_id: '64485',
+      },
+    ];
     return {
       columns: [
-        column('format', 'Формат'),
+        column('dataset', 'Набор'),
+        column('source', 'Источник'),
+        column('context', 'Контекст'),
+        column('recorded_at', 'Срез', 'date'),
+        column('popularity', 'Популярность / выбор', 'percent'),
         column('winrate', 'Винрейт', 'percent'),
-        column('popularity', 'Популярность', 'percent'),
+        column('avg_placement', 'Среднее место', 'number'),
+        column('impact', 'Влияние', 'number'),
         column('games', 'Игры', 'number'),
+        column('card_id', 'card_id', 'code'),
+        column('dbf_id', 'dbfId', 'code'),
       ],
       rows,
       total: rows.length,

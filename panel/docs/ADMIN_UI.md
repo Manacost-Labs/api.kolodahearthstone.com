@@ -281,6 +281,24 @@ These three PHP adapters are reachable only through the private
   defaults. A module with a required filter and no value («Статистика карты»)
   shows the field and a «Выберите карту» hint instead of the KPI and table.
   `components/stats/ModuleView.tsx` is the empty slot for a module's own view.
+- «Колоды» (`decks`, `analytics_deck_rows`): the deck libraries
+  (`hearthstone_decks`, `metastats_decks`, `vicious_syndicate_radars`) carry no
+  games, and only some have a win rate, a format or a link, so the columns are Колода, Класс
+  (Russian), Формат (Стандарт / Вольный), Результат (`score`), Винрейт, Источник
+  (the site: `site_name` from `/v1/sources`, cached 60 s; without it the
+  dictionary of 8 sites by the id prefix), Добавлена, Ссылка and Код. The code
+  is a `deck_code` column: a «Скопировать» button (`CopyButton` with `text`)
+  that announces «Скопировано» and never prints the base64. The set of columns
+  is decided by the server from the library filter (`analytics_deck_columns`,
+  `ANALYTICS_DECK_SOURCE_NO_FIELDS`), never by the rows of the loaded page, so
+  it does not jump while paging; `DataTable` hides nothing (a dash in the
+  spend/volume columns of «Источники» is an answer). «Открыть» never breaks into
+  letters and a date breaks only between the day and the time. The filter
+  «Источник» is an `enum` of the three libraries with site names
+  (`optionLabels.source_id`). Module titles and descriptions in
+  `analytics_module_registry()` are Russian (only site brands stay Latin;
+  `analytics_model_test.php` checks it), and the `card` module shows the site
+  name, not the source id.
 - Numbers: `formatPercent` takes percent units as a number or as text
   (`"7.98%"`, `"58.5"`) and writes `58,5 %` (comma, U+00A0 before the sign, one
   decimal; a share between 0 and 1 % keeps two, `0,45 %`). KPI come from the

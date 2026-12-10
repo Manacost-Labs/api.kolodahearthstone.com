@@ -18,6 +18,7 @@ import {
 } from '@/lib/format';
 import { decode, mediaUrl } from '@/lib/model';
 import { ArchetypeName } from './ArchetypeName';
+import { CopyButton } from './CopyButton';
 import { Thumb } from './Thumb';
 
 const valueKinds: readonly string[] = [
@@ -48,13 +49,25 @@ export function StatusBadge({ value, label, tone }: { value?: unknown; label?: s
 
 // Exact UTC time in the tooltip; relative wording ("5 минут назад") when asked.
 // The relative text depends on the clock, so server and client may differ by a minute.
+// «01 окт. 2026 г., 16:03 UTC» breaks only between the day and the time: two lines at most in a narrow cell.
+function splitDateTime(text: string): ReactNode {
+  const at = text.lastIndexOf(', ');
+  if (at < 0) return text;
+  return (
+    <>
+      <span className="time-part">{text.slice(0, at + 1)}</span>{' '}
+      <span className="time-part">{text.slice(at + 2)}</span>
+    </>
+  );
+}
+
 export function Time({ value, relative = false }: { value: unknown; relative?: boolean }) {
   const date = parseDate(value);
   if (!date) return <span className="value-empty">—</span>;
   const exact = formatDateTime(date);
   return (
     <time dateTime={date.toISOString()} title={exact} suppressHydrationWarning>
-      {relative ? formatRelative(date) : exact}
+      {relative ? formatRelative(date) : splitDateTime(exact)}
     </time>
   );
 }
@@ -167,6 +180,8 @@ export function Value({
   // Archetype names (meta, HSGuru, decks): class icon and the Russian name with the English one below (#107).
   if (name === 'archetype' && typeof decoded === 'string')
     return <ArchetypeName name={decoded} classValue={row?.class_name ?? row?.class} />;
+  // A deck code is a long base64 string: a button copies it, the text itself is never shown.
+  if (kind === 'deck_code') return <CopyButton text value={String(decoded)} label="код колоды" />;
   const resolved = isValueKind(kind) ? kind : inferKind(name, decoded);
   switch (resolved) {
     case 'status':
@@ -191,7 +206,7 @@ export function Value({
       if (url)
         return (
           <a className="value-link" href={url} target="_blank" rel="noopener noreferrer">
-            Открыть <ArrowSquareOutIcon size={14} aria-hidden="true" />
+            <span>Открыть</span> <ArrowSquareOutIcon size={14} aria-hidden="true" />
           </a>
         );
       break;
