@@ -119,11 +119,8 @@ async function Module({ params }: { params: URLSearchParams }) {
 async function CostsOutside() {
   const result = await serverResult<AnalyticsData>('analytics', new URLSearchParams({ module: 'sources' }));
   const outside = result.data ? toOutside(result.data.outside_registry) : null;
-  if (!outside)
-    return (
-      // Not a banner: when usage is off, the one banner above already says why.
-      <p className="muted-note">Расход сборщиков вне реестра: нет данных.</p>
-    );
+  // Without the figures the module above says why (one banner, or its own error): no second message here.
+  if (!outside) return null;
   return (
     <div className="sources-costs-outside">
       <SourcesOutside

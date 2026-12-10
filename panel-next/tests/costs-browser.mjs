@@ -56,6 +56,7 @@ export default async function verify(page, root, output, fixture, live) {
         at('zero in KPI') + JSON.stringify(kpis),
       );
       ensure(!/\$0\.00|(^|\s)0 Б|(^|\s)0 запрос/.test(off), at('zero text'));
+      ensure(!/Расход сборщиков вне реестра/.test(off), at('second message about collectors'));
       ensure(await noScroll(), at('scroll off'));
       await shot(at('costs-off'));
       if (live) {
@@ -149,6 +150,16 @@ export default async function verify(page, root, output, fixture, live) {
       ensure(!/ещё расписаний:/.test(await mainText()), at('schedule jargon'));
       ensure(await noScroll(), at('scroll runs'));
       await shot(at('runs'));
+      // 5. The module fails to load: one message, not a second one about the collectors outside the registry.
+      await page.request.get(fixture + '/test/fail?modules=providers,sources');
+      await open('costs');
+      const failed = await mainText();
+      ensure(!/Расход сборщиков вне реестра/.test(failed), at('collectors notice after a failure'));
+      ensure(
+        (await page.getByRole('main').getByRole('alert').count()) === 1,
+        at('one alert after a failure'),
+      );
+      await page.request.get(fixture + '/test/fail?modules=');
       checks[at('ok')] = 'ok';
     }
     ensure(problems.length === 0, 'console: ' + problems.join(' | '));
