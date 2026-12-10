@@ -120,11 +120,13 @@ export function Analytics({
                   )
                 )}
                 {/* «Данные на» in the KPI row already says when; repeat it only when no KPI does. */}
-                {Boolean(data.meta?.updated_at) && !kpis.some(item => item.key === 'data_as_of') && (
-                  <span>
-                    Обновлено: <Time value={data.meta?.updated_at} />
-                  </span>
-                )}
+                {Boolean(data.meta?.updated_at) &&
+                  !kpis.some(item => item.key === 'data_as_of') &&
+                  (data.provider_usage as { available?: unknown } | undefined)?.available !== false && (
+                    <span>
+                      Обновлено: <Time value={data.meta?.updated_at} />
+                    </span>
+                  )}
                 {Boolean(data.meta?.cached) && (
                   <span>
                     Из кэша ·{' '}

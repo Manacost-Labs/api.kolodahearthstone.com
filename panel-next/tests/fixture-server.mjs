@@ -349,11 +349,19 @@ function providerUsageAnswer(search) {
     module: 'providers',
     title: 'Провайдеры',
     description: 'Расход, успешность и скорость платных провайдеров по дням.',
+    // The columns of the live `analytics_provider_usage` (11, «Всего» included).
     columns: [
-      { key: 'day', label: 'День (UTC)' },
-      { key: 'provider', label: 'Провайдер' },
-      { key: 'traffic', label: 'Трафик' },
-      { key: 'cost_usd', label: 'Расход, $' },
+      { key: 'day', label: 'День (UTC)', type: 'text' },
+      { key: 'provider', label: 'Провайдер', type: 'text' },
+      { key: 'total', label: 'Всего', type: 'number' },
+      { key: 'success', label: 'Успешных', type: 'number' },
+      { key: 'failed', label: 'Неудачных', type: 'number' },
+      { key: 'success_rate', label: 'Успешность', type: 'percent' },
+      { key: 'avg_ms', label: 'Среднее, мс', type: 'number' },
+      { key: 'p95_ms', label: 'p95, мс', type: 'number' },
+      { key: 'traffic', label: 'Трафик', type: 'text' },
+      { key: 'cost_units', label: 'Расход, ед.', type: 'number' },
+      { key: 'cost_usd', label: 'Расход, $', type: 'text' },
     ],
   };
   if (usageMode === 'off')
@@ -411,13 +419,26 @@ function providerUsageAnswer(search) {
     cost_unit: unit,
     usd_per_1k_success: sparse && provider === 'decodo' ? null : (1000 * cost) / success,
   });
-  const rows = days.flatMap(day =>
-    providers.map(([provider]) => ({
-      day,
-      provider: provider === 'decodo' ? 'Decodo' : 'Scrape.do',
-      traffic: sparse ? (provider === 'decodo' ? '—' : '0 Б') : '8,6 МБ',
-      cost_usd: sparse ? (provider === 'decodo' ? '—' : '$0.00') : '$0.09',
-    })),
+  const rows = days.flatMap((day, i) =>
+    providers.map(([provider, total, success, cost, , price]) => {
+      const calls = Math.round((total / 7 + (i % 3) * 6) * scale);
+      const ok = Math.round((calls * success) / total);
+      const known = !(sparse && provider === 'decodo');
+      const zero = sparse && provider !== 'decodo';
+      return {
+        day,
+        provider: provider === 'decodo' ? 'Decodo' : 'Scrape.do',
+        total: calls,
+        success: ok,
+        failed: calls - ok,
+        success_rate: (100 * ok) / Math.max(1, calls),
+        avg_ms: 2000 + i * 300,
+        p95_ms: 6000 + i * 400,
+        traffic: zero ? '0 Б' : known ? '8,6 МБ' : '—',
+        cost_units: zero ? 0 : known ? Math.round(cost / 7 / price) : null,
+        cost_usd: zero ? '$0.00' : known ? '$0.09' : '—',
+      };
+    }),
   );
   return {
     ...head,

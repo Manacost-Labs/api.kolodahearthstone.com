@@ -45,6 +45,7 @@ export default async function verify(page, root, output, fixture, live) {
       );
       ensure(!/[Сс]лужебн/.test(off), at('jargon «служебный токен»'));
       ensure(!/Резервные данные/.test(off), at('«Резервные данные» shown'));
+      ensure(!/Обновлено/.test(off), at('«Обновлено» without data'));
       ensure((await page.locator('[data-usage-notice]').count()) === 1, at('banner count'));
       ensure((await page.getByRole('main').locator('.notice').count()) === 1, at('one .notice in the tab'));
       ensure((await page.locator('h1').count()) === 1, at('one h1'));
@@ -107,6 +108,24 @@ export default async function verify(page, root, output, fixture, live) {
       ensure((await details.locator('tbody tr').count()) === 1, at('filtered to one source'));
       ensure(/hsguru_meta_matrix/.test(await details.innerText()), at('the typed source stays'));
       ensure(await noScroll(), at('scroll on'));
+      // The wide table (all 11 columns of the live module) may scroll inside its own region, never the page.
+      const region = await page.evaluate(() => {
+        const box = document.querySelector('.analytics-main .table-scroll');
+        if (!box) return null;
+        const rect = box.getBoundingClientRect();
+        return {
+          overflowX: getComputedStyle(box).overflowX,
+          columns: box.querySelectorAll('thead th').length,
+          inside: rect.left >= 0 && rect.right <= window.innerWidth + 1,
+        };
+      });
+      ensure(region !== null, at('costs table region'));
+      ensure(region.columns >= 11, at('all columns stay') + JSON.stringify(region));
+      ensure(region.inside, at('table region inside the screen') + JSON.stringify(region));
+      ensure(
+        ['auto', 'scroll'].includes(region.overflowX),
+        at('table scrolls inside its container') + JSON.stringify(region),
+      );
       await shot(at('costs-on'));
 
       // 4. «Запуски»: Russian initiator, one h1, the next run without UTC in the card, no «ещё расписаний:».

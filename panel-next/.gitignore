@@ -7,3 +7,4 @@ out/
 next-env.d.ts
 app/generated/*
 !app/generated/deck-tiles-base.css
+.playwright-cli/
