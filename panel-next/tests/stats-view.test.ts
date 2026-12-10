@@ -4,6 +4,7 @@ import {
   isChanged,
   isList,
   isServerPaged,
+  loadFailureReason,
   optionHints,
   optionValues,
   pageCaption,
@@ -254,4 +255,34 @@ test('the deck source filter reads site names, and «Все» for no source', ()
   ]);
   // The provider usage field of the same name stays free text.
   assert.equal(isList('source_id', { type: 'token' }, undefined), false);
+});
+
+test('KPI «Данные на» carries the moment for <Time> (R1), not a hand-made relative string', () => {
+  const [date] = statsKpis(
+    'meta',
+    data({
+      summary: [{ key: 'data_as_of', label: 'Данные на', value: '2026-11-19T11:00:02', type: 'date' }],
+    }),
+    meta,
+  );
+  assert.equal(date.at, '2026-11-19T11:00:02.000Z');
+  assert.equal(date.hint, undefined);
+});
+
+test('load failure reason: Russian, no repeat of «Не удалось загрузить», no raw body', () => {
+  assert.equal(
+    loadFailureReason(0, 'Сервер статистики не ответил. Обновите страницу.'),
+    'сервер статистики не ответил',
+  );
+  assert.equal(
+    loadFailureReason(502, 'Не удалось загрузить статистику.'),
+    'сервис статистики недоступен (код 502)',
+  );
+  assert.equal(loadFailureReason(503, ''), 'сервис статистики недоступен (код 503)');
+  assert.equal(loadFailureReason(429, 'x'), 'слишком много запросов, подождите минуту');
+  assert.equal(
+    loadFailureReason(400, 'Не удалось загрузить статистику (код 400).'),
+    'сервис ответил ошибкой (код 400)',
+  );
+  assert.equal(loadFailureReason(422, 'Укажите название карты.'), 'укажите название карты');
 });

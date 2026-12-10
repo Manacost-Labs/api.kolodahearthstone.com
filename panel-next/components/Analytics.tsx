@@ -1,9 +1,18 @@
 'use client';
-import { useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
-import { countLabel, extraLabel, formatNumber, toneOf } from '@/lib/format';
+import { extraLabel, formatNumber, toneOf } from '@/lib/format';
 import { maxPage, pageNumber, statsPageSize } from '@/lib/analytics-query';
-import { isChanged, isPartial, isServerPaged, pageCaption, statsKpis, visibleParams } from '@/lib/stats-view';
+import type { Freshness } from '@/lib/freshness';
+import {
+  isChanged,
+  isPartial,
+  isServerPaged,
+  loadFailureReason,
+  pageCaption,
+  statsKpis,
+  visibleParams,
+} from '@/lib/stats-view';
 import { statsHref } from '@/lib/stats-sections';
 import { queryHref, text } from '@/lib/model';
 import type { AnalyticsData, AnalyticsModule, Row } from '@/lib/types';
@@ -18,12 +27,15 @@ import { Button } from './varylo-ui/basic/Button';
 import { ModuleView } from './stats/ModuleView';
 import { StatsFilters } from './stats/StatsFilters';
 import { StatsPager } from './stats/StatsPager';
+import './stats/stats-error.css';
 export function Analytics({
   data,
   modules,
   module,
   query,
   embedded = false,
+  failure = null,
+  freshness = null,
 }: {
   data: AnalyticsData;
   modules: Record<string, AnalyticsModule>;
@@ -31,10 +43,30 @@ export function Analytics({
   query: string;
   /** Inside a page that already has its h1 (the tabs of «Источники данных»): no second heading. */
   embedded?: boolean;
+  /** The module did not load: the data block shows the reason and «Повторить» instead of an empty set. */
+  failure?: { status: number; message: string } | null;
+  /** The note shared with the Overview tile; the warning shows only when `stale`. */
+  freshness?: Freshness | null;
 }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [selected, setSelected] = useState<Row | null>(null);
+  // «Повторить»: a success moves focus to the data block; a repeated failure remounts the alert (key) so it is read again.
+  const retried = useRef(false);
+  const dataBlock = useRef<HTMLDivElement>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!retried.current) return;
+    if (failure) setAttempt(count => count + 1);
+    else {
+      retried.current = false;
+      dataBlock.current?.focus();
+    }
+  }, [failure]);
+  const retry = () => {
+    retried.current = true;
+    start(() => router.refresh());
+  };
   const params = new URLSearchParams(query);
   const definition = modules[module];
   const go = (changes: Record<string, string | number | null>) =>
@@ -97,28 +129,37 @@ export function Analytics({
             <EmptyState title="Выберите карту">
               Введите название карты в поле выше и нажмите Enter — покажем её винрейт, колоды и динамику.
             </EmptyState>
+          ) : failure ? (
+            <div className="stats-body stats-error" data-busy={pending}>
+              <p key={attempt} role="alert" className="stats-error__text">
+                {`Не удалось загрузить: ${loadFailureReason(failure.status, failure.message)}`}
+              </p>
+              <Button variant="secondary" onClick={retry}>
+                <ArrowClockwiseIcon size={16} aria-hidden="true" /> Повторить
+              </Button>
+            </div>
           ) : (
-            <div className="stats-body" data-busy={pending}>
+            <div
+              className="stats-body"
+              data-busy={pending}
+              ref={dataBlock}
+              role="region"
+              aria-label="Данные статистики"
+              tabIndex={-1}
+            >
               <div className="summary-grid stats-kpis">
                 {kpis.map(item => (
                   <KpiCard
                     key={item.key}
                     label={item.label}
-                    value={item.value}
+                    value={item.at ? <Time value={item.at} /> : item.value}
                     hint={item.hint}
                     tone={toneOf(item.tone)}
                   />
                 ))}
               </div>
               <div className="data-status">
-                {data.meta?.stale || data.meta?.stale_cache ? (
-                  <StatusBadge tone="warning" label="Резервные данные" />
-                ) : (
-                  // No usage at all is not a «current set» either: the banner below says what is going on.
-                  (data.provider_usage as { available?: unknown } | undefined)?.available !== false && (
-                    <StatusBadge tone="good" label="Актуальный набор" />
-                  )
-                )}
+                {freshness?.stale && <StatusBadge tone="warning" label={freshness.label} />}
                 {/* «Данные на» in the KPI row already says when; repeat it only when no KPI does. */}
                 {Boolean(data.meta?.updated_at) &&
                   !kpis.some(item => item.key === 'data_as_of') &&
@@ -127,16 +168,6 @@ export function Analytics({
                       Обновлено: <Time value={data.meta?.updated_at} />
                     </span>
                   )}
-                {Boolean(data.meta?.cached) && (
-                  <span>
-                    Из кэша ·{' '}
-                    {countLabel(Number(data.meta?.cache_age) || 0, {
-                      one: 'секунда',
-                      few: 'секунды',
-                      many: 'секунд',
-                    })}
-                  </span>
-                )}
               </div>
               <ModuleView module={module} data={data} />
               {'provider_usage' in data && <ProviderUsage data={data.provider_usage} />}
@@ -155,7 +186,13 @@ export function Analytics({
                   {`Данные заканчиваются на странице ${formatNumber(lastPage)}: всего ${formatNumber(total)}.`}
                 </EmptyState>
               ) : data.rows?.length ? (
-                <DataTable key={module} rows={data.rows} columns={data.columns} onDetail={setSelected} />
+                <DataTable
+                  key={module}
+                  rows={data.rows}
+                  columns={data.columns}
+                  onDetail={setSelected}
+                  hideCount={paged}
+                />
               ) : 'provider_usage' in data ? null : (
                 <EmptyState title="По этим условиям данных нет">
                   Измените фильтры или выберите другой набор.

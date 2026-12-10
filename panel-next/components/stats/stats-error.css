@@ -1,0 +1,32 @@
+/* A module that did not load: one line with the reason and «Повторить» beside it, inside the data block. */
+.stats-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid color-mix(in srgb, var(--bad) 30%, transparent);
+  border-radius: var(--radius-md);
+  background: var(--bad-soft);
+}
+.stats-error__text {
+  flex: 1 1 16rem;
+  margin: 0;
+  color: var(--bad);
+  font-size: var(--text-md);
+}
+
+/* The KPI «Данные на» is a <Time> (age, then the local clock): the age reads like the other KPI values, the clock stays quiet. */
+.stats-kpis .kpi strong time {
+  font-size: var(--text-xl);
+  font-weight: 600;
+}
+.stats-kpis .kpi strong time .local-time-abs {
+  font-size: var(--text-md);
+  font-weight: 400;
+}
+
+/* The data block takes focus after «Повторить» (programmatically); no ring around the whole block. */
+.stats-body:focus {
+  outline: none;
+}

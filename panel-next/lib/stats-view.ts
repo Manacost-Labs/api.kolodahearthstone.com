@@ -1,11 +1,12 @@
 // What a statistics module shows around its table: which filters are visible, the KPI cards and the
 // page caption. Pure functions (no React), so tests run as-is.
-import { formatDay, formatNumber, formatRelative, knownOptionValues, paramLabel } from './format.ts';
+import { formatDay, formatNumber, knownOptionValues, paramLabel, parseDate } from './format.ts';
 import { maxPage, pageNumber, serverPagedModules, statsPageSize } from './analytics-query.ts';
 import type { AnalyticsData, AnalyticsModule } from './types.ts';
 
 export type Param = AnalyticsModule['params'][string];
-export type Kpi = { key: string; label: string; value: string; hint?: string; tone?: string };
+/** `at`: a moment the card shows through `<Time>` (R1); `value` is then only the plain-text fallback. */
+export type Kpi = { key: string; label: string; value: string; hint?: string; tone?: string; at?: string };
 
 /** Paging is the panel's job: these two never become form fields. */
 export const pagingParams = ['limit', 'offset'];
@@ -98,7 +99,7 @@ function dateKpi(value: unknown): Kpi | null {
   const day = formatDay(value);
   return day === '—'
     ? null
-    : { key: 'data_as_of', label: 'Данные на', value: day, hint: formatRelative(value) };
+    : { key: 'data_as_of', label: 'Данные на', value: day, at: parseDate(value)?.toISOString() };
 }
 
 /** Summary keys PHP computes from the rows it returned. */
@@ -176,4 +177,18 @@ export function fixedWidths(keys: string[]): number[] | null {
   return keys.length > 0 && keys.every(key => key in deckColumnWidths)
     ? keys.map(key => deckColumnWidths[key])
     : null;
+}
+
+/**
+ * Why a module did not load, in Russian and short enough to follow «Не удалось загрузить:». The adapter's own
+ * text («Не удалось загрузить статистику.») repeats the lead-in, so it is replaced by what is known: no answer
+ * (0), the service failing (5xx) or any other code.
+ */
+export function loadFailureReason(status: number, message: string): string {
+  if (status === 0 || /не ответил/i.test(message)) return 'сервер статистики не ответил';
+  if (status === 429) return 'слишком много запросов, подождите минуту';
+  if (status >= 500) return `сервис статистики недоступен (код ${status})`;
+  const clean = message.trim().replace(/\.+$/, '');
+  if (!clean || /^не удалось загрузить/i.test(clean)) return `сервис ответил ошибкой (код ${status})`;
+  return clean.charAt(0).toLowerCase() + clean.slice(1);
 }

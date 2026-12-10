@@ -328,6 +328,17 @@ These three PHP adapters are reachable only through the private
   defaults. A module with a required filter and no value («Статистика карты»)
   shows the field and a «Выберите карту» hint instead of the KPI and table.
   `components/stats/ModuleView.tsx` is the empty slot for a module's own view.
+- Load failure and freshness (E26 S6a, #240). A module that does not load (502, no
+  answer) is shown inside its data block as one line «Не удалось загрузить: <reason>»
+  with a «Повторить» button beside it (a soft refresh, no page reload); there is no
+  KPI row, no freshness badge and no «Измените фильтры» hint, and the heading, the
+  tabs and the filters keep their place. An empty result without a failure keeps «По этим
+  условиям данных нет». The same component serves «Расходы». Freshness is the
+  note of the Overview tile (`freshnessNote`): nothing is shown for fresh data;
+  older than the source's `stale_after_hours` reads «данные N-дневной давности»,
+  `meta.stale` (older than the API's own threshold) reads «данные устарели», and
+  «источник на резерве» is only for `meta.stale_cache` (the service did not answer
+  and a saved copy is shown). «Данные на» is a `<Time>`. A paged table says its count once, in the pager («1–25 из 3 082»).
 - «Колоды» (`decks`, `analytics_deck_rows`): the deck libraries
   (`hearthstone_decks`, `metastats_decks`, `vicious_syndicate_radars`) carry no
   games, and only some have a win rate, a format or a link, so the columns are Колода, Класс
