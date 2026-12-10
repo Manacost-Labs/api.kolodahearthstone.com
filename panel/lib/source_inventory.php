@@ -13,6 +13,12 @@ declare(strict_types=1);
  *   lib/storage_summary.php               pictures/arts (media-usage.json from the media indexer)
  *                                         and the catalogue MySQL size (information_schema), S11 #198
  *
+ * Full spend and volume (S17 #220): `outside_registry` (collectors that spend
+ * provider budget but are not in the registry, by name), `usage_totals` (the
+ * provider totals) and `volume` (pictures + catalogue database + API `data/`,
+ * with one total). The KPI requests/traffic/cost include the outside-registry
+ * line on an unfiltered view, so they equal the provider totals.
+ *
  * A failure of any request except /v1/sources leaves the dependent fields
  * empty and adds a Russian entry to `warnings`. Fields added by S1 #188
  * (site_name, site_url, group_ru, title_ru, description_ru, schedule_label)
@@ -160,6 +166,134 @@ function source_inventory_index_durations(array $payload): array
     return $index;
 }
 
+const SOURCE_INVENTORY_OUTSIDE_LABEL = 'Сборщики вне реестра';
+const SOURCE_INVENTORY_OTHER_COLLECTORS = 'Прочие сборщики';
+const SOURCE_INVENTORY_OUTSIDE_ID = '_outside_registry';
+
+/** Russian name of a collector outside the registry; a missing or id-like API label never reaches the page. */
+function source_inventory_outside_label(string $prefix, string $label): string
+{
+    $label = trim($label);
+
+    return $label !== '' && preg_match('/\b[a-z0-9]+_[a-z0-9_]+\b/', $label) !== 1 ? mb_substr($label, 0, 120, 'UTF-8') : SOURCE_INVENTORY_OTHER_COLLECTORS;
+}
+
+/** @return array{requests: int, failed: int, traffic_bytes: int, cost_usd: float} */
+function source_inventory_stats_line($item): array
+{
+    $stats = analytics_provider_stats($item);
+
+    return ['requests' => $stats['total'], 'failed' => $stats['failed'], 'traffic_bytes' => $stats['bytes'], 'cost_usd' => (float)$stats['cost_usd']];
+}
+
+/** Provider totals of the period as the API counts them (`totals`); null when provider usage is unavailable. */
+function source_inventory_usage_totals(?array $payload): ?array
+{
+    if ($payload === null) {
+        return null;
+    }
+    if (is_array($payload['totals'] ?? null)) {
+        return source_inventory_stats_line($payload['totals']);
+    }
+    $sum = ['requests' => 0, 'failed' => 0, 'traffic_bytes' => 0, 'cost_usd' => 0.0];
+    foreach (is_array($payload['by_source'] ?? null) ? $payload['by_source'] : [] as $item) {
+        foreach (source_inventory_stats_line($item) as $key => $value) {
+            $sum[$key] += $value;
+        }
+    }
+
+    return $sum;
+}
+
+/**
+ * Collectors that spend provider budget but are not in the registry: the
+ * `_outside_registry` line of the API and its split by name (`unregistered`),
+ * same-name collectors merged, the biggest spender first. Null without usage data.
+ */
+function source_inventory_outside(?array $payload, ?array $totals): ?array
+{
+    if ($payload === null) {
+        return null;
+    }
+    $line = ['requests' => 0, 'failed' => 0, 'traffic_bytes' => 0, 'cost_usd' => 0.0];
+    foreach (is_array($payload['by_source'] ?? null) ? $payload['by_source'] : [] as $item) {
+        if (is_array($item) && ($item['source_id'] ?? null) === SOURCE_INVENTORY_OUTSIDE_ID) {
+            $line = source_inventory_stats_line($item);
+        }
+    }
+    $merged = [];
+    foreach (is_array($payload['unregistered'] ?? null) ? $payload['unregistered'] : [] as $item) {
+        if (!is_array($item)) {
+            continue;
+        }
+        $label = source_inventory_outside_label((string)($item['prefix'] ?? ''), (string)($item['label_ru'] ?? ''));
+        $merged[$label] ??= ['label' => $label, 'sources' => 0, 'requests' => 0, 'failed' => 0, 'traffic_bytes' => 0, 'cost_usd' => 0.0];
+        $merged[$label]['sources'] += source_inventory_count($item['sources'] ?? null);
+        foreach (source_inventory_stats_line($item) as $key => $value) {
+            $merged[$label][$key] += $value;
+        }
+    }
+    if (!$merged && $line['requests'] > 0) {
+        $merged[SOURCE_INVENTORY_OUTSIDE_LABEL] = ['label' => SOURCE_INVENTORY_OUTSIDE_LABEL, 'sources' => 0] + $line;
+    }
+    $items = array_values($merged);
+    usort($items, static fn(array $a, array $b): int => [$b['cost_usd'], $b['requests'], $a['label']] <=> [$a['cost_usd'], $a['requests'], $b['label']]);
+    $totalCost = $totals['cost_usd'] ?? 0.0;
+    foreach ($items as &$item) {
+        $item['share'] = $totalCost > 0 ? round($item['cost_usd'] / $totalCost, 4) : 0.0;
+    }
+    unset($item);
+
+    return $line + ['items' => $items];
+}
+
+/**
+ * What the volume consists of: pictures by group, the catalogue database by
+ * section and the API `data/` (sources, then shared stores by size). A part
+ * without a measurement is named in `missing` and the total is then not a number.
+ *
+ * @return array{total_bytes: ?int, complete: bool, parts: list<array>, missing: list<string>}
+ */
+function source_inventory_volume(?array $storage, ?array $storageSummary): array
+{
+    $parts = [];
+    $missing = [];
+    $items = static function (array $list, string $labelKey): array {
+        $result = [];
+        foreach ($list as $item) {
+            if (is_array($item) && is_string($item[$labelKey] ?? null) && is_int($item['bytes'] ?? null) && $item['bytes'] >= 0) {
+                $result[] = ['label' => $item[$labelKey], 'bytes' => $item['bytes']];
+            }
+        }
+
+        return $result;
+    };
+    foreach ([['media', 'Картинки и арты', 'groups'], ['catalog', 'База каталога', 'sections']] as [$key, $label, $list]) {
+        $part = $storageSummary[$key] ?? null;
+        if (!is_array($part) || !is_int($part['total_bytes'] ?? null)) {
+            $missing[] = $label;
+            continue;
+        }
+        $parts[] = ['key' => $key, 'label' => $label, 'bytes' => $part['total_bytes'], 'measured_at' => is_string($part['measured_at'] ?? null) ? $part['measured_at'] : null, 'items' => $items(is_array($part[$list] ?? null) ? $part[$list] : [], 'label')];
+    }
+    if (is_array($storage) && is_int($storage['total_bytes'] ?? null)) {
+        $sources = array_sum(array_column($items(is_array($storage['by_source'] ?? null) ? $storage['by_source'] : [], 'source_id'), 'bytes'));
+        $shared = [];
+        foreach (is_array($storage['shared'] ?? null) ? $storage['shared'] : [] as $item) {
+            if (is_array($item) && is_int($item['bytes'] ?? null) && $item['bytes'] >= 0) {
+                $shared[] = ['label' => source_inventory_pick(source_inventory_text($item['label_ru'] ?? null, 120), 'Прочие данные'), 'bytes' => $item['bytes']];
+            }
+        }
+        usort($shared, static fn(array $a, array $b): int => $b['bytes'] <=> $a['bytes']);
+        $parts[] = ['key' => 'data', 'label' => 'Данные API', 'bytes' => $storage['total_bytes'], 'measured_at' => null, 'items' => array_merge([['label' => 'Данные источников', 'bytes' => $sources]], $shared)];
+    } else {
+        $missing[] = 'Данные API';
+    }
+    $complete = $missing === [];
+
+    return ['total_bytes' => $complete ? array_sum(array_column($parts, 'bytes')) : null, 'complete' => $complete, 'parts' => $parts, 'missing' => $missing];
+}
+
 /**
  * One inventory row. $usage/$storage/$durations are null when their request
  * failed (fields stay empty), arrays otherwise (a source without calls is 0).
@@ -227,7 +361,7 @@ function source_inventory_matches(array $row, string $q, string $status, string 
 }
 
 /** KPI totals computed from the returned rows, so they always add up. */
-function source_inventory_summary(array $rows, ?array $storageSummary = null): array
+function source_inventory_summary(array $rows, ?array $storageSummary = null, ?array $outside = null, ?array $volume = null): array
 {
     $total = count($rows);
     $count = static fn(string $status): int => count(array_filter($rows, static fn(array $row): bool => $row['status'] === $status));
@@ -244,9 +378,15 @@ function source_inventory_summary(array $rows, ?array $storageSummary = null): a
 
         return $sum;
     };
+    // $outside is only passed on an unfiltered view: then the totals are the provider totals.
     $requests = $known('requests_30d');
     $traffic = $known('traffic_bytes_30d');
     $cost = $known('cost_usd_30d');
+    if ($outside !== null) {
+        $requests = $requests === null ? null : $requests + $outside['requests'];
+        $traffic = $traffic === null ? null : $traffic + $outside['traffic_bytes'];
+        $cost = $cost === null ? null : $cost + $outside['cost_usd'];
+    }
     $storage = $known('storage_bytes');
     $number = static fn(int $value): string => number_format($value, 0, ',', ' ');
 
@@ -261,6 +401,8 @@ function source_inventory_summary(array $rows, ?array $storageSummary = null): a
         analytics_kpi('storage', 'Объём данных', $storage === null ? '—' : analytics_format_bytes((int)$storage), 'text') + ['raw' => $storage === null ? null : (int)$storage],
         source_inventory_storage_kpi('media', 'Картинки и арты', $storageSummary['media'] ?? null),
         source_inventory_storage_kpi('catalog_db', 'База каталога', $storageSummary['catalog'] ?? null),
+        analytics_kpi('storage_total', 'Всего занято', $volume !== null && $volume['total_bytes'] !== null ? analytics_format_bytes($volume['total_bytes']) : 'нет замера', 'text')
+            + ['raw' => $volume['total_bytes'] ?? null],
     ];
 }
 
@@ -315,14 +457,21 @@ function source_inventory_build(array $definition, array $query, array $sources,
     $status = (string)($query['status'] ?? 'all');
     $site = trim((string)($query['site'] ?? ''));
     $rows = array_values(array_filter($all, static fn(array $row): bool => source_inventory_matches($row, $q, $status, $site)));
+    $unfiltered = $q === '' && ($status === '' || $status === 'all') && $site === '';
+    $usageTotals = source_inventory_usage_totals($usage);
+    $outside = source_inventory_outside($usage, $usageTotals);
+    $volume = source_inventory_volume($storage, $storageSummary);
 
     return [
         'ok' => true,
         'module' => 'sources',
         'title' => $definition['title'],
         'description' => $definition['description'],
-        'summary' => source_inventory_summary($rows, $storageSummary),
+        'summary' => source_inventory_summary($rows, $storageSummary, $unfiltered ? $outside : null, $volume),
         'storage_breakdown' => source_inventory_storage_breakdown($storageSummary),
+        'volume' => $volume,
+        'outside_registry' => $outside,
+        'usage_totals' => $usageTotals,
         'columns' => [
             analytics_column('title', 'Источник'),
             analytics_column('site_name', 'Сайт'),

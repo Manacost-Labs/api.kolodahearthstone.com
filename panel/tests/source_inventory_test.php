@@ -171,7 +171,11 @@ si_same(null, $bare['rows'][0]['last_duration_ms'], 'No summary data => null');
 $bareKpi = array_column($bare['summary'], null, 'key');
 si_same('—', $bareKpi['cost_30d']['value'], 'Unknown cost is a dash');
 si_same('—', $bareKpi['storage']['value'], 'Unknown storage is a dash');
-si_same(10, count($bare['summary']), 'The KPI set is stable');
+si_same(11, count($bare['summary']), 'The KPI set is stable');
+si_same('нет замера', $bareKpi['storage_total']['value'], 'No parts measured => no total');
+si_same(null, $bare['outside_registry'], 'No usage data => no outside-registry block');
+si_same(null, $bare['usage_totals'], 'No usage data => no provider totals');
+si_same(null, $bare['volume']['total_bytes'], 'No measurements => no total volume');
 si_same('нет замера', $bareKpi['media']['value'], 'No media summary => «нет замера»');
 si_same(null, $bareKpi['media']['raw'], 'No media summary => raw null');
 si_same('нет замера', $bareKpi['catalog_db']['value'], 'No catalog size => «нет замера»');
@@ -270,5 +274,74 @@ foreach ($response['columns'] as $column) {
 foreach (SOURCE_INVENTORY_STATUSES as $item) {
     si_true(preg_match($raw, $item['label']) !== 1, 'Status label shows a raw id');
 }
+
+// Full spend (S17 #220): collectors outside the registry are shown by name and added to the totals.
+$fullUsage = $usage;
+$fullUsage['totals'] = ['total' => 1100, 'failed' => 53, 'bytes' => 10000, 'cost_usd' => 80.65];
+$fullUsage['by_source'][] = ['source_id' => '_outside_registry', 'registered' => false, 'total' => 940, 'failed' => 20, 'bytes' => 3000, 'cost_usd' => 80.0];
+$fullUsage['unregistered'] = [
+    ['prefix' => 'balance_radar', 'label_ru' => 'Радар баланса', 'sources' => 1, 'total' => 400, 'failed' => 10, 'bytes' => 1000, 'cost_usd' => 60.0],
+    ['prefix' => 'hsguru_deck_catalog', 'label_ru' => 'HSGuru: каталог колод', 'sources' => 14, 'total' => 300, 'failed' => 5, 'bytes' => 1500, 'cost_usd' => 15.0],
+    ['prefix' => 'mystery_a', 'label_ru' => 'Прочие сборщики', 'sources' => 1, 'total' => 150, 'failed' => 3, 'bytes' => 300, 'cost_usd' => 3.0],
+    ['prefix' => 'mystery_b', 'label_ru' => 'Прочие сборщики', 'sources' => 2, 'total' => 90, 'failed' => 2, 'bytes' => 200, 'cost_usd' => 2.0],
+];
+$full = $build([], $fullUsage);
+$fullKpi = array_column($full['summary'], null, 'key');
+$outside = $full['outside_registry'];
+si_same(['Радар баланса', 'HSGuru: каталог колод', 'Прочие сборщики'], array_column($outside['items'], 'label'), 'Same-label collectors merge, biggest spender first');
+si_same(['sources' => 3, 'requests' => 240, 'failed' => 5, 'traffic_bytes' => 500, 'cost_usd' => 5.0], array_diff_key($outside['items'][2], ['label' => 1, 'share' => 1]), 'Merged collectors add up');
+si_same(940, $outside['requests'], 'Outside-registry requests');
+si_same(80.0, $outside['cost_usd'], 'Outside-registry cost');
+si_same(0.744, $outside['items'][0]['share'], 'Share is of the provider total cost');
+si_true(abs(array_sum(array_column($outside['items'], 'cost_usd')) - $outside['cost_usd']) < 1e-9, 'Items add up to the outside-registry line');
+si_same(1100, $full['usage_totals']['requests'], 'Provider totals come from the API');
+si_same(160 + 940, $fullKpi['requests_30d']['raw'], 'Requests KPI = registry rows + outside registry');
+si_true(abs($fullKpi['cost_30d']['raw'] - (0.65 + 80.0)) < 1e-9, 'Cost KPI = registry rows + outside registry');
+si_same('$80.65', $fullKpi['cost_30d']['value'], 'Cost KPI text');
+si_same(7168 + 3000, $fullKpi['traffic_30d']['raw'], 'Traffic KPI includes outside registry');
+si_same($full['usage_totals']['cost_usd'], round($fullKpi['cost_30d']['raw'], 2), 'Cost KPI equals totals.cost_usd');
+$filteredFull = $build(['status' => 'degraded'], $fullUsage);
+si_same(30, array_column($filteredFull['summary'], null, 'key')['requests_30d']['raw'], 'A filtered view does not add the outside registry');
+si_same(940, $filteredFull['outside_registry']['requests'], 'Outside block stays on a filtered view');
+// An API without `unregistered` still shows one named line.
+$oldOutside = $usage;
+$oldOutside['by_source'][] = ['source_id' => '_outside_registry', 'registered' => false, 'total' => 5, 'failed' => 1, 'bytes' => 50, 'cost_usd' => 2.5];
+si_same(['Сборщики вне реестра'], array_column($build([], $oldOutside)['outside_registry']['items'], 'label'), 'Old API: one line');
+si_same(0, $build([], $usage)['outside_registry']['requests'], 'Nothing outside the registry => zeros');
+si_same([], $build([], $usage)['outside_registry']['items'], 'Nothing outside the registry => no items');
+foreach ($outside['items'] as $item) {
+    si_true(preg_match($raw, $item['label']) !== 1, 'Collector label is not a raw id');
+}
+si_same('Прочие сборщики', source_inventory_outside_label('balance_radar_x', ''), 'An empty API label never reaches the page as an id');
+
+// Volume: pictures + database + API data, one total.
+$storageFull = $storage + [];
+$storageFull['shared'] = [
+    ['key' => 'hs_parses', 'label_ru' => 'Разобранные матчи', 'bytes' => 9_000_000, 'files' => 3, 'source_ids' => []],
+    ['key' => 'backups', 'label_ru' => 'Резервные копии', 'bytes' => 988_000, 'files' => 3, 'source_ids' => []],
+];
+$volume = source_inventory_build($definition, [], $sources, $usage, $storageFull, $summary, [], $storageSummary);
+$parts = array_column($volume['volume']['parts'], null, 'key');
+si_same(['media', 'catalog', 'data'], array_keys($parts), 'Volume parts');
+si_same(['Арты карт', 'Золотые карты'], array_column($parts['media']['items'], 'label'), 'Pictures by group');
+si_same(['История карт'], array_column($parts['catalog']['items'], 'label'), 'Database by section');
+si_same(['Данные источников', 'Разобранные матчи', 'Резервные копии'], array_column($parts['data']['items'], 'label'), 'API data: sources first, then shared by size');
+si_same(12000, $parts['data']['items'][0]['bytes'], 'Sources item is the sum of by_source');
+si_same(10_000_000, $parts['data']['bytes'], 'API data is /ops/storage-usage total');
+foreach ($parts as $part) {
+    si_same($part['bytes'], array_sum(array_column($part['items'], 'bytes')), 'Items of ' . $part['key'] . ' add up to the part');
+}
+$totalVolume = 3 * 1024 * 1024 * 1024 + 5120 + 10_000_000;
+si_same($totalVolume, $volume['volume']['total_bytes'], 'Total volume is the sum of the parts');
+si_same(true, $volume['volume']['complete'], 'All parts measured');
+$volumeKpi = array_column($volume['summary'], null, 'key');
+si_same($totalVolume, $volumeKpi['storage_total']['raw'], 'KPI «Всего занято» = volume total');
+si_same('Всего занято', $volumeKpi['storage_total']['label'], 'KPI label');
+si_same($volumeKpi['media']['raw'] + $volumeKpi['catalog_db']['raw'] + $storageFull['total_bytes'], $volumeKpi['storage_total']['raw'], 'KPI adds up to the other KPI and the data total');
+$partialVolume = source_inventory_build($definition, [], $sources, $usage, $storageFull, $summary, [], ['media' => null, 'catalog' => $storageSummary['catalog']]);
+si_same(false, $partialVolume['volume']['complete'], 'A missing part makes the total incomplete');
+si_same(null, $partialVolume['volume']['total_bytes'], 'Incomplete total is not shown as a number');
+si_same(['catalog', 'data'], array_column($partialVolume['volume']['parts'], 'key'), 'Only measured parts are listed');
+si_same('Картинки и арты', $partialVolume['volume']['missing'][0], 'The missing part is named');
 
 echo "source inventory ok\n";

@@ -41,6 +41,12 @@ test('old source addresses move to «Источники данных» and keep 
     legacySourcesRedirect(q('action=analytics&stats=overview&rows=attention&rows_q=hsguru')),
     '/?action=sources&rows=attention&rows_q=hsguru',
   );
+  // The generic table of the module `sources` (13 columns) scrolled sideways; the page is the list now.
+  assert.equal(legacySourcesRedirect(q('action=analytics&stats=sources')), '/?action=sources');
+  assert.equal(
+    legacySourcesRedirect(q('action=analytics&stats=sources&q=hsguru&status=stale')),
+    '/?action=sources&q=hsguru&status=stale',
+  );
   assert.equal(
     legacySourcesRedirect(q('action=analytics&stats=providers&provider=scrape_do&days=7&source_id=3')),
     '/?action=sources&provider=scrape_do&days=7&source_id=3&tab=costs',
@@ -61,6 +67,7 @@ test('current addresses are not redirected, and a redirect target is not redirec
   for (const search of [
     'action=parsers&q=x',
     'action=analytics&stats=overview',
+    'action=analytics&stats=sources',
     'action=analytics&stats=providers',
   ])
     assert.equal(legacySourcesRedirect(q((legacySourcesRedirect(q(search)) ?? '').slice(2))), null, search);
