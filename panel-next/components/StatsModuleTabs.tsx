@@ -4,6 +4,7 @@ import { useTransition } from 'react';
 import { paramLabel } from '@/lib/format';
 import { groupTabs, otherGroup, placeOf, tabLink } from '@/lib/stats-sections';
 import type { AnalyticsModule } from '@/lib/types';
+import { closePhoneFilters } from './stats/StatsFilters';
 import { Tabs } from './varylo-ui/navigation/Tabs';
 import './stats/stats-filters.css';
 
@@ -55,6 +56,7 @@ export function StatsModuleTabs({
           const kept = [...new URLSearchParams(href.split('?')[1] ?? '').keys()].filter(
             name => name !== 'action' && name !== 'stats',
           );
+          closePhoneFilters();
           lastNote = dropped.length ? { href, kept, dropped } : null;
           start(() => router.push(href));
         }}

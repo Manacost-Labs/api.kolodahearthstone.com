@@ -205,7 +205,9 @@ export function carryFilters(
     const source = Object.keys(family.names).find(name => from?.params[name] && query.has(name));
     if (!source) continue;
     const raw = (query.get(source) ?? '').trim();
-    if (!raw) continue;
+    // A value the source itself does not accept (typed into the address by hand) is not a choice: it reads as the default there.
+    const sourceRule = from?.params[source];
+    if (!raw || !sourceRule || acceptable(sourceRule, raw) === null) continue;
     // Back to the common value, then into the target's name and spelling.
     const toCommon = family.names[source];
     const common = toCommon ? Object.keys(toCommon).find(key => toCommon[key] === raw) : raw;

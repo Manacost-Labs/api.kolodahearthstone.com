@@ -72,6 +72,34 @@ export default async function verify(page, root, output) {
     checks.carryToHsguru = true;
     await shot('hsguru-1440');
 
+    // A slow answer: the old module dims while the tab waits (the tabs are aria-busy), then the new one is whole.
+    await page.route('**/*_rsc=*', async route => {
+      await page.waitForTimeout(1500);
+      await route.continue();
+    });
+    await tab('Архетипы HSReplay').click();
+    await page.waitForTimeout(500);
+    const dimmed = await page.evaluate(() => ({
+      busy: document.querySelector('.stats-tabs')?.getAttribute('aria-busy'),
+      opacity: getComputedStyle(document.querySelector('.stats-body')).opacity,
+      module: document.querySelector('.analytics-main')?.getAttribute('data-module'),
+    }));
+    ensure(
+      dimmed.busy === 'true' && Number(dimmed.opacity) < 1 && dimmed.module === 'hsguru_archetypes',
+      'no loading state while the tab switches: ' + dump(dimmed),
+    );
+    await shot('tab-loading-1440');
+    await settled('archetypes');
+    await page.unroute('**/*_rsc=*');
+    ensure(
+      Number(await page.evaluate(() => getComputedStyle(document.querySelector('.stats-body')).opacity)) ===
+        1,
+      'the new tab stays dimmed',
+    );
+    checks.tabLoading = true;
+    await page.goBack();
+    await settled('hsguru_archetypes');
+
     await page.goBack();
     await settled('meta');
     now = await search();
@@ -149,6 +177,37 @@ export default async function verify(page, root, output) {
     await choose('Формат', 'Стандарт');
     await page.waitForFunction(() => location.search.includes('format=standard'));
     await settled('meta');
+    // The page is rebuilt by the new address, the panel is not: still open, focus on its button.
+    ensure((await toggle.getAttribute('aria-expanded')) === 'true', 'the panel closed after a choice');
+    ensure(
+      await page.evaluate(() => document.activeElement?.classList.contains('stats-filters-toggle__button')),
+      'the focus is not on «Фильтры» after a choice',
+    );
+    await choose('Минимум игр', '250');
+    await page.waitForFunction(() => location.search.includes('min_games=250'));
+    await settled('meta');
+    ensure(
+      await page.getByRole('combobox', { name: 'Ранг', exact: true }).isVisible(),
+      'closed after the second choice',
+    );
+    // Escape folds the panel and the focus is on the button.
+    await page.getByRole('combobox', { name: 'Ранг', exact: true }).focus();
+    await page.keyboard.press('Escape');
+    ensure((await toggle.getAttribute('aria-expanded')) === 'false', 'Escape does not fold the panel');
+    ensure(
+      await page.evaluate(() => document.activeElement?.classList.contains('stats-filters-toggle__button')),
+      'Escape: the focus is not on «Фильтры»',
+    );
+    checks.panelStaysOpen = true;
+    // Sorting is not a filter: not in the count, not a chip.
+    await open('stats=hsguru_archetypes&sort=winrate', 390);
+    const sortToggle = await page.locator('.stats-filters-toggle__button').innerText();
+    const sortChips = (await page.locator('.stats-chips li').allInnerTexts()).join(' | ');
+    ensure(
+      /Фильтры \(2\)/.test(sortToggle) && !/Винрейт|убыванию|Сортировка/.test(sortChips),
+      'sort counted: ' + sortToggle + ' / ' + sortChips,
+    );
+    checks.sortNotCounted = true;
     ensure(await noScroll(), 'scroll at 390 (open panel)');
     checks.phoneFilters = true;
 

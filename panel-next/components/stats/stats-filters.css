@@ -202,11 +202,15 @@
     pointer-events: none;
   }
   .stats-tabs:has(.ui-tabs__list[data-fade-end])::after {
-    content: '›';
+    content: '›' / '';
     right: 0;
   }
   .stats-tabs:has(.ui-tabs__list[data-fade-start])::before {
-    content: '‹';
+    content: '‹' / '';
     left: 0;
   }
+}
+/* A tab switch waits for the answer: the old module dims, as it does while a filter changes. */
+.analytics-layout:has(.stats-tabs[aria-busy='true']) .stats-body {
+  opacity: 0.6;
 }

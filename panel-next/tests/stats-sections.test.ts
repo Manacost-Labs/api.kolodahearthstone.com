@@ -173,6 +173,16 @@ test('литеральные пары «из → в»', () => {
     dropped: ['min_games'],
   });
   assert.deepEqual(carry('meta', 'hsguru_archetypes', 'min_games=2500').params, { min_games: '2500' });
+  // The numeric limits: meta lists 25 as an option, HSGuru takes 50 and more (min of its registry rule); 50 passes.
+  assert.deepEqual(carry('meta', 'hsguru_archetypes', 'min_games=25'), {
+    params: {},
+    dropped: ['min_games'],
+  });
+  assert.deepEqual(carry('meta', 'hsguru_archetypes', 'min_games=50').params, { min_games: '50' });
+  assert.deepEqual(carry('meta', 'hsguru_archetypes', 'min_games=5000').params, { min_games: '5000' });
+  // A value the source itself does not take (typed by hand) is not a choice: not carried, no note.
+  assert.deepEqual(carry('meta', 'hsguru_archetypes', 'min_games=60'), { params: {}, dropped: [] });
+  assert.deepEqual(carry('meta', 'constructed_cards', 'format=bogus'), { params: {}, dropped: [] });
   // No such filter on the target.
   assert.deepEqual(carry('meta', 'bg_heroes', 'format=wild&min_games=500'), {
     params: {},
@@ -230,20 +240,53 @@ test('свойство: в результат не попадает параме
     'q',
     'page',
   ];
+  // Values come from the registry itself: every option listed for that name in any module, numbers around the limits, noise.
+  const byName = (name: string) => [
+    ...new Set(
+      Object.values(rules).flatMap(module => {
+        const rule = module.params[name];
+        return rule
+          ? [
+              ...(rule.values ?? []),
+              ...(rule.type === 'int' ? ['0', '9', '25', '49', '50', '51', '1000000', '1000001'] : []),
+            ]
+          : [];
+      }),
+    ),
+  ];
+  const pair = fc.constantFrom(...names).chain(name =>
+    fc.tuple(
+      fc.constant(name),
+      fc.oneof(
+        {
+          weight: 4,
+          arbitrary: byName(name).length ? fc.constantFrom(...byName(name)) : fc.string({ maxLength: 6 }),
+        },
+        { weight: 1, arbitrary: fc.string({ maxLength: 12 }) },
+      ),
+    ),
+  );
+  let carried = 0;
   fc.assert(
     fc.property(
+      fc.constantFrom(...keys.filter(key => names.some(name => rules[key].params[name]))),
       fc.constantFrom(...keys),
-      fc.constantFrom(...keys),
-      fc.array(fc.tuple(fc.constantFrom(...names), fc.string({ maxLength: 12 })), { maxLength: 8 }),
+      fc.array(pair, { maxLength: 8 }),
       (from, to, pairs) => {
         const { params, dropped } = carryFilters(new URLSearchParams(pairs), rules[from], rules[to]);
-        for (const [name, value] of Object.entries(params)) {
+        for (const [name, carriedValue] of Object.entries(params)) {
+          carried += 1;
           const rule = rules[to].params[name];
           assert.ok(rule, `${name} is not a parameter of ${to}`);
           if (rule.type === 'enum')
-            assert.ok(rule.values?.includes(value), `${value} is not allowed for ${name}`);
-          if (rule.type === 'int') assert.match(value, /^\d+$/);
-          assert.notEqual(value.trim(), '');
+            assert.ok(rule.values?.includes(carriedValue), `${carriedValue} is not allowed for ${name}`);
+          if (rule.type === 'int') {
+            assert.match(carriedValue, /^\d+$/);
+            assert.ok(
+              Number(carriedValue) >= (rule.min ?? 0) && Number(carriedValue) <= (rule.max ?? Infinity),
+            );
+          }
+          assert.notEqual(carriedValue.trim(), '');
         }
         // A carried filter is never also reported as left out, and only source parameters are named.
         for (const name of dropped)
@@ -254,5 +297,8 @@ test('свойство: в результат не попадает параме
         );
       },
     ),
+    { numRuns: 2000 },
   );
+  // The registry-drawn values must really reach the carried branch, not only the dropped one.
+  assert.ok(carried > 50, 'only ' + carried + ' carried values were generated');
 });

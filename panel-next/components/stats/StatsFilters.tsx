@@ -1,5 +1,5 @@
 'use client';
-import { useId, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react';
 import { CaretDownIcon } from '@phosphor-icons/react/dist/ssr/CaretDown';
 import { FunnelSimpleIcon } from '@phosphor-icons/react/dist/ssr/FunnelSimple';
 import { MagnifyingGlassIcon } from '@phosphor-icons/react/dist/ssr/MagnifyingGlass';
@@ -16,8 +16,38 @@ import './stats-filters.css';
 
 type Changes = Record<string, string | number | null>;
 const searchKeys = ['q', 'card_name'];
+// Values that say what they are on their own («Вольный», «Алмаз 4–1», «24 часа», «от 500 игр»); the others get their filter's name.
+// Sorting only arranges the table: it is neither a chip nor part of the count in «Фильтры (N)».
+const viewKeys = ['sort', 'order'];
+const selfNaming = [
+  'format',
+  'game_type',
+  'format_name',
+  'rank',
+  'card_rank',
+  'rank_range',
+  'period',
+  'card_period',
+  'min_games',
+  'mode',
+  'rating',
+  'class_name',
+];
+/**
+ * The phone panel's state outlives the filters themselves: every change of the address rebuilds the page
+ * (`key` in AnalyticsModulePage), and a panel that closed after each choice would have to be reopened for every filter.
+ */
+let phoneOpen = false;
+let focusBack = false;
+/** A tab switch starts from folded filters. */
+export const closePhoneFilters = () => {
+  phoneOpen = false;
+  focusBack = false;
+};
 /** What a chip of the collapsed phone filters says about one selected value. */
 function chipText(key: string, value: string): string {
+  if (!selfNaming.includes(key) && !searchKeys.includes(key))
+    return `${paramLabel(key)}: ${optionLabel(key, value)}`;
   if (key === 'min_games') return `от ${formatNumber(value)} игр`;
   if (searchKeys.includes(key)) return `«${value}»`;
   const label = optionLabel(key, value);
@@ -46,7 +76,22 @@ export function StatsFilters({
   // Enter and the blur that follows it must not ask twice for the same value.
   const sent = useRef<Record<string, string>>({});
   // On a phone the fields hide behind «Фильтры (N)»; from 601 px the form is always open and this is not drawn.
-  const [open, setOpen] = useState(false);
+  const [open, setOpenState] = useState(() => phoneOpen);
+  const setOpen = (next: boolean) => {
+    phoneOpen = next;
+    setOpenState(next);
+  };
+  const toggle = useRef<HTMLButtonElement>(null);
+  // The page was rebuilt by a change made inside the open panel: the focus is back on its button, not on the body.
+  useEffect(() => {
+    if (!focusBack) return;
+    focusBack = false;
+    toggle.current?.focus();
+  }, []);
+  const apply: typeof onChange = changes => {
+    if (phoneOpen) focusBack = true;
+    onChange(changes);
+  };
   const fields = visibleParams(definition);
   if (!fields.length) return null;
   const current = (key: string, param: Param) => query.get(key) ?? defaultOf(param);
@@ -59,10 +104,11 @@ export function StatsFilters({
     }
     if (value === (sent.current[key] ?? current(key, param))) return;
     sent.current[key] = value;
-    onChange({ [key]: value || null, page: null });
+    apply({ [key]: value || null, page: null });
   };
   // What the filters read now (defaults included: they apply), one chip per value.
   const chips = fields
+    .filter(([key]) => !viewKeys.includes(key))
     .map(([key, param]) => [key, current(key, param).trim()] as const)
     .filter(([, value]) => value)
     .map(([key, value]) => ({ key, text: chipText(key, value) }));
@@ -126,7 +172,8 @@ export function StatsFilters({
           className="stats-filters-toggle__button"
           aria-expanded={open}
           aria-controls={formId}
-          onClick={() => setOpen(value => !value)}
+          ref={toggle}
+          onClick={() => setOpen(!open)}
         >
           <FunnelSimpleIcon size={18} aria-hidden="true" />
           <span>{chips.length ? `Фильтры (${chips.length})` : 'Фильтры'}</span>
@@ -142,7 +189,17 @@ export function StatsFilters({
           </ul>
         )}
       </div>
-      <form id={formId} className="stats-filters" onSubmit={event => event.preventDefault()}>
+      <form
+        id={formId}
+        className="stats-filters"
+        onSubmit={event => event.preventDefault()}
+        onKeyDown={event => {
+          // A suggestion list closes on its own Escape first; the next one folds the panel.
+          if (event.key !== 'Escape' || event.defaultPrevented || !open) return;
+          setOpen(false);
+          toggle.current?.focus();
+        }}
+      >
         {fields.map(([key, param]) => {
           const id = `${base}-${key}`;
           const list = isList(key, param, data);
@@ -158,7 +215,7 @@ export function StatsFilters({
                   size="lg"
                   aria-labelledby={`${id}-label`}
                   value={current(key, param)}
-                  onValueChange={value => onChange({ [key]: value, page: null })}
+                  onValueChange={value => apply({ [key]: value, page: null })}
                   placeholder="Все"
                   options={optionValues(key, param, data, current(key, param)).map(value => ({
                     value,
