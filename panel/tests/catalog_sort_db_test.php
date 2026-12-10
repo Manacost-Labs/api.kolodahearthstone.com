@@ -1,7 +1,11 @@
 <?php
 declare(strict_types=1);
-// Runs the constructed ordering on a real MariaDB. Skipped unless CATALOG_SORT_DSN (and _USER/_PASS) point at a
-// throwaway database with panel/sql/schema.mysql.sql loaded, e.g. a local mariadb:10.11 container; it only creates and drops a TEMPORARY table.
+// Runs the catalogue ordering on a real MariaDB. Skipped unless CATALOG_SORT_DSN (and _USER/_PASS) point at a
+// throwaway database with panel/sql/schema.mysql.sql loaded, e.g. a local mariadb:10.11 container.
+// Safety: it refuses any database whose name does not end in `_test` (or is listed in CATALOG_SORT_ALLOW_DB), and
+// it never changes a real table: every table it reads is first shadowed by a TEMPORARY table of the same name
+// (visible to this session only), so all inserts and deletes land in the shadow. No DELETE/TRUNCATE/DROP of a
+// non-temporary table anywhere in this file.
 require __DIR__ . '/../lib/catalog_sort.php';
 
 $dsn = getenv('CATALOG_SORT_DSN');
@@ -10,6 +14,11 @@ if ($dsn === false || $dsn === '') {
     return;
 }
 $pdo = new PDO($dsn, (string)getenv('CATALOG_SORT_USER'), (string)getenv('CATALOG_SORT_PASS'), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+$database = (string)$pdo->query('SELECT DATABASE()')->fetchColumn();
+$allowed = array_filter(explode(',', (string)getenv('CATALOG_SORT_ALLOW_DB')));
+if (!str_ends_with($database, '_test') && !in_array($database, $allowed, true)) {
+    throw new RuntimeException("Refusing to run on database '$database': its name must end in _test (or be in CATALOG_SORT_ALLOW_DB)");
+}
 $pdo->exec('CREATE TEMPORARY TABLE c (card_id VARCHAR(20) PRIMARY KEY, name_ru VARCHAR(40) NULL, name_en VARCHAR(40) NULL, rarity VARCHAR(20) NULL, rarity_id SMALLINT NULL)');
 // A visible rarity with an empty rarity_id (1577 of 9951 cards on production) must not fall into the empty tail.
 $rows = [
@@ -47,6 +56,11 @@ $tables = [
 $pdo->exec("SET SESSION sql_mode=''");
 $checked = 0;
 foreach ($tables as $group => $table) {
+    // `CREATE TEMPORARY TABLE t LIKE t` fails in MariaDB (1066); the real DDL, made temporary, shadows the table.
+    $ddl = (string)$pdo->query("SHOW CREATE TABLE $table")->fetch(PDO::FETCH_NUM)[1];
+    $ddl = preg_replace('/^CREATE TABLE/', 'CREATE TEMPORARY TABLE', $ddl);
+    $ddl = preg_replace('/,\s*CONSTRAINT [^\n]*FOREIGN KEY[^\n]*/', '', $ddl); // temporary tables take no foreign keys
+    $pdo->exec($ddl);
     $meta = $pdo->query("SHOW COLUMNS FROM $table")->fetchAll(PDO::FETCH_ASSOC);
     $pdo->exec("DELETE FROM $table");
     for ($i = 1; $i <= 9; $i++) {

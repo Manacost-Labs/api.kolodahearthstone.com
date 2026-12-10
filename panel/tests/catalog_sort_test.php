@@ -66,4 +66,28 @@ catalog_sort_assert($spec['empty'] === '(tavern_tier IS NULL)', 'A number column
 $spec = catalog_sort_spec('battleground', 'card_id', 'asc');
 catalog_sort_assert($spec['empty'] === "(card_id IS NULL OR card_id = '')", 'A text column is empty when NULL or blank');
 
+// Every default order ends with the table's primary key (read from the schema, not from the code under test).
+$schema = (string)file_get_contents(__DIR__ . '/../sql/schema.mysql.sql');
+$tableOf = ['battleground' => 'battlegrounds_cards', 'hero' => 'battlegrounds_heroes', 'hero_skin' => 'hero_skins', 'pet' => 'hearthstone_pets',
+    'coin' => 'hearthstone_coins', 'timewarped' => 'battlegrounds_timewarped_cards', 'constructed' => 'constructed_cards',
+    'constructed_outer' => 'constructed_cards', 'library' => 'battlegrounds_library_cards'];
+foreach ($tableOf as $group => $table) {
+    catalog_sort_assert(preg_match('/CREATE TABLE `' . $table . '` \\(.*?PRIMARY KEY \\(([^)]*)\\)/s', $schema, $match) === 1, "$table: no primary key in the schema");
+    $prefix = ['constructed' => 'c.', 'constructed_outer' => 'page.'][$group] ?? '';
+    $tail = implode(', ', array_map(static fn(string $c): string => $prefix . trim($c, '` ') . ' ASC', explode(',', $match[1])));
+    catalog_sort_assert(str_ends_with(catalog_default_order($group), $tail), "$group: the default order must end with the primary key ($tail)");
+}
+
+// SECURITY GUARD (a deliberate exception to testing behaviour only): panel_data.php is a script that cannot run
+// without a session and a database, so this reads its text to pin the one rule that keeps the catalogue safe:
+// `sort` and `dir` are read exactly once each, go straight into catalog_sort_spec(), and no request value is
+// ever concatenated into an ORDER BY.
+$source = (string)file_get_contents(__DIR__ . '/../lib/panel_data.php');
+catalog_sort_assert(preg_match_all('/\$_(GET|POST|REQUEST)\[\'sort\'\]/', $source) === 1, 'sort must be read exactly once');
+catalog_sort_assert(preg_match_all('/\$_(GET|POST|REQUEST)\[\'dir\'\]/', $source) === 1, 'dir must be read exactly once');
+catalog_sort_assert(preg_match('/catalog_sort_spec\([^;]*\$_GET\[\'sort\'\][^;]*\$_GET\[\'dir\'\]/', $source) === 1, 'sort and dir must go to catalog_sort_spec');
+catalog_sort_assert(!preg_match('/ORDER BY[^;]*\$_(GET|POST|REQUEST)/', $source), 'A request value is concatenated into an ORDER BY');
+catalog_sort_assert(!preg_match('/catalog_order_by\([^;]*\$_(GET|POST|REQUEST)/', $source), 'A request value is passed to catalog_order_by');
+catalog_sort_assert(substr_count($source, 'catalog_order_by(') === 9, 'Every list query orders through catalog_order_by');
+
 echo "OK: catalog list sorting whitelist, empty last, no injection\n";
