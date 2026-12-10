@@ -7,7 +7,6 @@ import { MagnifyingGlassIcon } from '@phosphor-icons/react/dist/ssr/MagnifyingGl
 import { ArrowsHorizontalIcon } from '@phosphor-icons/react/dist/ssr/ArrowsHorizontal';
 import { columnLabel, countLabel, inferKind, rowMatches, rowNeedsAttention } from '@/lib/format';
 import { columnHint } from '@/lib/column-hints';
-import { withNeutralCards } from '@/lib/model';
 import { fixedWidths } from '@/lib/stats-view';
 import { readDirection, sortRows } from '@/lib/table-sort';
 import type { Row } from '@/lib/types';
@@ -24,19 +23,20 @@ const PAGE = 25;
 const INTERACTIVE = 'a,button,summary,audio,video,input,select,textarea,label,[role=button]';
 
 export function DataTable({
-  rows: given,
+  rows,
   columns,
   onDetail,
   hideCount = false,
+  paged = false,
 }: {
   rows: Row[];
   columns: { key: string; label: string; type?: string }[];
   onDetail?: (row: Row) => void;
   /** The page already says «1–25 из 3 082»: no second count while nothing is filtered locally. */
   hideCount?: boolean;
+  /** The rows are one server page: a sort here orders only that page, and the table says so. */
+  paged?: boolean;
 }) {
-  // Arena sends no class for neutral cards: they read «Нейтральная» here as everywhere else.
-  const rows = useMemo(() => withNeutralCards(given, columns), [given, columns]);
   const [page, setPage] = useState(1);
   const [hidden, setHidden] = useState<string[]>([]);
   // Search and the attention filter are kept in the URL (rows_q, rows=attention); page.tsx strips them.
@@ -267,6 +267,11 @@ export function DataTable({
           )}
         </div>
       </div>
+      {paged && sortColumn && (
+        <p className="table-sort-note" role="note">
+          Порядок — внутри этой страницы
+        </p>
+      )}
       {totalPages > 1 && (
         <div className="table-pagination">
           <Pagination

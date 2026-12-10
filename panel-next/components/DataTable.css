@@ -182,3 +182,9 @@ table.data-table td time .time-part {
     width: 124px !important;
   }
 }
+
+.table-sort-note {
+  margin: var(--space-1) 0 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}

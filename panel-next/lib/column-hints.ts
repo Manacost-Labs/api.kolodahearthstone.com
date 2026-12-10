@@ -30,4 +30,9 @@ const hints: Record<string, string> = {
 };
 
 /** Explanation of a column, or undefined when the header speaks for itself. */
-export const columnHint = (key: string): string | undefined => hints[key] ?? hints[key.toLowerCase()];
+export const columnHint = (key: string): string | undefined =>
+  Object.hasOwn(hints, key)
+    ? hints[key]
+    : Object.hasOwn(hints, key.toLowerCase())
+      ? hints[key.toLowerCase()]
+      : undefined;

@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
 import { readDirection, sortKey, sortRows, tierOrder } from '../lib/table-sort.ts';
-import { withNeutralCards } from '../lib/model.ts';
 import { columnHint } from '../lib/column-hints.ts';
 import { columnLabel } from '../lib/format.ts';
 
@@ -131,23 +130,23 @@ test('rows_dir: only «desc» is descending', () => {
   for (const value of ['asc', '', null, undefined, 'DESC', 'up']) assert.equal(readDirection(value), 'asc');
 });
 
-test('an empty class cell of a card table is neutral; other tables keep the dash', () => {
-  const columns = [{ key: 'name' }, { key: 'cardClass' }];
-  const rows = [
-    { name: 'a', cardClass: '' },
-    { name: 'b', cardClass: null },
-    { name: 'c', cardClass: 'DRUID' },
-  ];
-  assert.deepEqual(
-    withNeutralCards(rows, columns).map(row => row.cardClass),
-    ['NEUTRAL', 'NEUTRAL', 'DRUID'],
-  );
-  assert.equal(sortKey({ key: 'cardClass' }, 'NEUTRAL').kind, 'text');
-  const other = [{ key: 'class_name' }];
-  assert.equal(withNeutralCards([{ class_name: '' }], other)[0].class_name, '');
-  // Nothing to rewrite: the same array comes back.
-  const same = [{ name: 'c', cardClass: 'DRUID' }];
-  assert.equal(withNeutralCards(same, columns), same);
+test('an empty class stays empty: last in both directions, never relabelled', () => {
+  const rows = [{ cardClass: '' }, { cardClass: 'DRUID' }, { cardClass: null }, { cardClass: 'NEUTRAL' }];
+  for (const direction of ['asc', 'desc'] as const) {
+    const sorted = sortRows(rows, classColumn, direction).map(row => row.cardClass);
+    assert.deepEqual(sorted.slice(2), ['', null]);
+  }
+});
+
+test('a date column: text that is no date stays after the dates, also descending', () => {
+  const rows = [{ at: 'скоро' }, { at: '2026-01-01 00:00:00' }, { at: '2026-02-01 00:00:00' }];
+  const column = { key: 'at', type: 'date' };
+  for (const direction of ['asc', 'desc'] as const)
+    assert.equal(sortRows(rows, column, direction)[2].at, 'скоро');
+});
+
+test('column hints ignore names inherited from Object', () => {
+  for (const key of ['constructor', 'toString', '__proto__']) assert.equal(columnHint(key), undefined);
 });
 
 const cell = fc.oneof(
@@ -191,7 +190,8 @@ test('property: ascending and descending are mirror images; ties keep their inpu
       const rows = values.map((value, id) => ({ id, [column.key]: value }));
       const asc = sortRows(rows, column, 'asc');
       const desc = sortRows(rows, column, 'desc');
-      const full = (list: typeof rows) => list.filter(row => !empty(column, row[column.key]));
+      const kindOf = (row: (typeof rows)[number]) => sortKey(column, row[column.key]).kind;
+      const full = (list: typeof rows, kind: string) => list.filter(row => kindOf(row) === kind);
       const sameKey = (a: (typeof rows)[number], b: (typeof rows)[number]) =>
         JSON.stringify(sortKey(column, a[column.key])) === JSON.stringify(sortKey(column, b[column.key]));
       const groups = (list: typeof rows) => {
@@ -203,15 +203,16 @@ test('property: ascending and descending are mirror images; ties keep their inpu
         }
         return out;
       };
-      // Same ties, in input order, and the groups come in opposite order.
-      const ascGroups = groups(full(asc));
-      const descGroups = groups(full(desc));
-      return (
-        JSON.stringify(ascGroups) === JSON.stringify([...descGroups].reverse()) &&
-        ascGroups.every(group => group.every((id, i) => i === 0 || group[i - 1] < id)) &&
-        asc.length === rows.length &&
-        new Set(asc.map(row => row.id)).size === rows.length
-      );
+      // Per kind (numbers, then text): same ties in input order, groups in opposite order.
+      const mirrored = ['number', 'text'].every(kind => {
+        const ascGroups = groups(full(asc, kind));
+        const descGroups = groups(full(desc, kind));
+        return (
+          JSON.stringify(ascGroups) === JSON.stringify([...descGroups].reverse()) &&
+          ascGroups.every(group => group.every((id, i) => i === 0 || group[i - 1] < id))
+        );
+      });
+      return mirrored && asc.length === rows.length && new Set(asc.map(row => row.id)).size === rows.length;
     }),
   );
 });

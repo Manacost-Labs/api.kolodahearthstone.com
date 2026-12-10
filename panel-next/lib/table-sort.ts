@@ -40,12 +40,14 @@ export function sortKey(column: SortColumn, value: unknown): SortKey {
 }
 
 const rank = { number: 0, text: 1, empty: 2 } as const;
+// One collator for every comparison: building it per call is slow on the ~1 200 rows of the card tables.
+const collator = new Intl.Collator('ru', { numeric: true });
 
 /** Ascending order of two keys: numbers before text. Empty keys are placed by the caller, not here. */
 function compareKeys(a: SortKey, b: SortKey): number {
   if (a.kind !== b.kind) return rank[a.kind] - rank[b.kind];
   if (a.kind === 'number' && b.kind === 'number') return a.value - b.value;
-  if (a.kind === 'text' && b.kind === 'text') return a.value.localeCompare(b.value, 'ru', { numeric: true });
+  if (a.kind === 'text' && b.kind === 'text') return collator.compare(a.value, b.value);
   return 0;
 }
 
@@ -62,9 +64,9 @@ export function sortRows<T extends Record<string, unknown>>(
   return rows
     .map((row, index) => ({ row, index, key: sortKey(column, row[column.key]) }))
     .sort((a, b) => {
-      const emptyA = a.key.kind === 'empty';
-      const emptyB = b.key.kind === 'empty';
-      if (emptyA || emptyB) return Number(emptyA) - Number(emptyB) || a.index - b.index;
+      // Numbers, then text that is no number or date, then empty: the same in both directions.
+      const byKind = rank[a.key.kind] - rank[b.key.kind];
+      if (byKind) return byKind;
       return sign * compareKeys(a.key, b.key) || a.index - b.index;
     })
     .map(item => item.row);

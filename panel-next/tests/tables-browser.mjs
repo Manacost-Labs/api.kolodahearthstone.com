@@ -157,6 +157,28 @@ export default async function verify(page, root, output) {
     );
     checks.hsguru = 'ok';
 
+    // A server-paged module sorts only its page and says so; the sort survives a page change.
+    await open('decks');
+    ensure((await page.locator('.table-sort-note').count()) === 0, 'no page note without a sort');
+    await header('Винрейт').click();
+    ensure(
+      /внутри этой страницы/.test(await page.locator('.table-sort-note').innerText()),
+      'decks: the sort says it orders this page only',
+    );
+    await page.getByRole('button', { name: 'Страница 2' }).first().click();
+    await page.waitForFunction(() => location.search.includes('page=2'));
+    ensure(
+      /rows_sort=win_rate/.test(page.url()) && /rows_dir=asc/.test(page.url()),
+      'decks: the sort stays in the address on page 2: ' + page.url(),
+    );
+    ensure(
+      (await page.locator('.data-table thead th[aria-sort="ascending"]').count()) === 1,
+      'decks: page 2 is sorted too',
+    );
+    checks.pagedSort = 'ok';
+    await open('arena_cards');
+    ensure((await page.locator('.table-sort-note').count()) === 0, 'no page note on a client-paged table');
+
     // ---- Count said once ----
     for (const stats of ['archetypes', 'meta', 'decks', 'bg_heroes']) {
       await open(stats);
