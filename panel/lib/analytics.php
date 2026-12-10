@@ -1751,6 +1751,27 @@ function analytics_deck_columns(array $columns, string $sourceId): array
     return array_values(array_filter($columns, static fn(array $column): bool => !in_array($column['key'], $skip, true)));
 }
 
+/**
+ * Columns that have at least one value in the rows of the answer; a column of nothing but dashes is
+ * not shown. With no rows the columns stay, so the empty state keeps its header.
+ */
+function analytics_columns_with_values(array $columns, array $rows): array
+{
+    if ($rows === []) {
+        return $columns;
+    }
+
+    return array_values(array_filter($columns, static function (array $column) use ($rows): bool {
+        foreach ($rows as $row) {
+            $value = is_array($row) ? ($row[$column['key']] ?? null) : null;
+            if ($value !== null && $value !== '' && $value !== [] && (!is_string($value) || trim($value) !== '')) {
+                return true;
+            }
+        }
+        return false;
+    }));
+}
+
 /** Deck rows as the table shows them: Russian class, format and site name; the raw fields stay for the class icon. */
 function analytics_deck_rows(array $rows): array
 {
@@ -1926,17 +1947,18 @@ function analytics_normalize(string $module, array $definition, array $fetch): a
     if ($module === 'decks') {
         $rows = is_array($payload['data'] ?? null) ? $payload['data'] : [];
         $total = analytics_number(analytics_meta($payload)['count'] ?? null);
-        return analytics_result_shell($module, $definition, $fetch, analytics_statistics_summary($fetch, $rows, 'Колод', null, $total === null ? null : (int)$total), [
+        $rows = analytics_deck_rows($rows);
+        return analytics_result_shell($module, $definition, $fetch, analytics_statistics_summary($fetch, $rows, 'Колод', null, $total === null ? null : (int)$total), analytics_columns_with_values([
             analytics_column('archetype', 'Колода'),
             analytics_column('class_label', 'Класс'),
             analytics_column('format_label', 'Формат'),
-            analytics_column('score', 'Результат'),
+            analytics_column('score', 'Победы–поражения'),
             analytics_column('win_rate', 'Винрейт', 'percent'),
             analytics_column('source_label', 'Источник'),
             analytics_column('added_at', 'Добавлена', 'date'),
             analytics_column('url', 'Ссылка', 'link'),
             analytics_column('deck_code', 'Код', 'deck_code'),
-        ], analytics_deck_rows($rows));
+        ], $rows), $rows);
     }
 
     if ($module === 'bg_heroes') {
@@ -2091,7 +2113,8 @@ function analytics_fetch_local_dataset(string $sourceId): array
     ];
 }
 
-function analytics_filter_rows(array $rows, string $query, int $limit): array
+/** Rows that match the search text, before any limit or offset: the count of what was found. */
+function analytics_search_rows(array $rows, string $query): array
 {
     if ($query !== '') {
         $needle = mb_strtolower($query, 'UTF-8');
@@ -2109,7 +2132,12 @@ function analytics_filter_rows(array $rows, string $query, int $limit): array
             return mb_strpos($haystack, $needle, 0, 'UTF-8') !== false;
         }));
     }
-    return array_slice($rows, 0, max(1, $limit));
+    return $rows;
+}
+
+function analytics_filter_rows(array $rows, string $query, int $limit, int $offset = 0): array
+{
+    return array_slice(analytics_search_rows($rows, $query), max(0, $offset), max(1, $limit));
 }
 
 /**
@@ -2301,8 +2329,10 @@ function analytics_bg_minions(array $definition, array $query): array
         $tier = (int)$query['tavern_tier'];
         $rows = array_values(array_filter($rows, static fn(array $row): bool => (int)($row['tavern_tier'] ?? 0) === $tier));
     }
+    // The count is what the search found, before the page limit: it must agree with the table.
+    $rows = analytics_search_rows($rows, (string)($query['q'] ?? ''));
     $total = count($rows);
-    $rows = analytics_filter_rows($rows, (string)($query['q'] ?? ''), (int)($query['limit'] ?? $total));
+    $rows = array_slice($rows, max(0, (int)($query['offset'] ?? 0)), max(1, (int)($query['limit'] ?? $total)));
     $fetch['payload']['meta'] = [
         'count' => $total,
         'fetched_at' => $fetch['payload']['fetched_at'] ?? null,
@@ -2427,8 +2457,9 @@ function analytics_bg_heroes_ratings(array $definition, array $query): array
         ];
     }
     $rows = analytics_bg_hero_top_rows($rows);
+    $rows = analytics_search_rows($rows, (string)($query['q'] ?? ''));
     $total = count($rows);
-    $rows = analytics_filter_rows($rows, (string)($query['q'] ?? ''), (int)($query['limit'] ?? 200));
+    $rows = array_slice($rows, max(0, (int)($query['offset'] ?? 0)), max(1, (int)($query['limit'] ?? 200)));
     $fetch['payload']['meta'] = [
         'count' => $total,
         'fetched_at' => $fetch['payload']['lastUpdateDate'] ?? null,

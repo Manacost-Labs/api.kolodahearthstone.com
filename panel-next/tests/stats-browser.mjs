@@ -28,6 +28,14 @@ export default async function verify(page, root) {
     await page.locator('.stats-body[data-busy="false"], .empty').first().waitFor();
   };
   const settled = () => page.waitForFunction(() => !document.querySelector('.stats-body[data-busy="true"]'));
+  // The caption of each open option comes from its own label node: the option text also carries a hint after a
+  // line break, and splitting innerText on it raced with the list render (#152).
+  const optionLabels = async () => {
+    await page.getByRole('option').first().waitFor();
+    return (await page.getByRole('option').locator('.ui-menu-item__label').allInnerTexts()).map(text =>
+      text.trim(),
+    );
+  };
   // The cell texts of the column with this header, whatever its position (empty columns are not drawn).
   const columnCells = async header =>
     page.locator('.analytics-main table').evaluate((table, name) => {
@@ -108,7 +116,7 @@ export default async function verify(page, root) {
   const period = page.getByRole('combobox', { name: 'Период', exact: true });
   ensure((await period.innerText()).trim() === '24 часа', 'Default period: ' + (await period.innerText()));
   await period.click();
-  const labels = (await page.getByRole('option').allInnerTexts()).map(text => text.split('\n')[0].trim());
+  const labels = await optionLabels();
   ensure(labels.includes('Патч 37.0.2') && labels.includes('7 дней'), 'Period list: ' + labels);
   ensure(labels.includes('Чёрная империя') && labels.includes('Баны'), 'Period list: ' + labels);
   await page.getByRole('option', { name: '7 дней', exact: true }).click();
@@ -466,9 +474,7 @@ export default async function verify(page, root) {
     'Format list starts at ' + (await formatList.innerText()),
   );
   await classList.click();
-  const classLabels = (await page.getByRole('option').allInnerTexts()).map(text =>
-    text.split('\n')[0].trim(),
-  );
+  const classLabels = await optionLabels();
   ensure(
     classLabels[0] === 'Все' &&
       classLabels.includes('Охотник на демонов') &&
@@ -492,9 +498,7 @@ export default async function verify(page, root) {
     'Source list starts at ' + (await sourceList.innerText()),
   );
   await sourceList.click();
-  const sourceLabels = (await page.getByRole('option').allInnerTexts()).map(text =>
-    text.split('\n')[0].trim(),
-  );
+  const sourceLabels = await optionLabels();
   ensure(
     sourceLabels.join('|') === 'Все|Hearthstone-Decks|MetaStats|Vicious Syndicate',
     'Source list: ' + sourceLabels,
@@ -672,9 +676,7 @@ export default async function verify(page, root) {
   const failedText = await visible();
   for (const word of forbidden) ensure(!word.test(failedText), `failed meta: «${word}» in visible text`);
   await failedPeriod.click();
-  const failedLabels = (await page.getByRole('option').allInnerTexts()).map(text =>
-    text.split('\n')[0].trim(),
-  );
+  const failedLabels = await optionLabels();
   ensure(
     failedLabels.includes('7 дней') && !failedLabels.some(label => /_/.test(label)),
     'Failed period list: ' + failedLabels,
@@ -719,7 +721,7 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
   const output = process.env.PANEL_QA_OUTPUT || '/tmp/koloda-panel-stats-browser';
   await mkdir(output, { recursive: true });
   const cli = process.env.PLAYWRIGHT_CLI || 'playwright-cli';
-  const session = 'stats-regression';
+  const session = process.env.PLAYWRIGHT_SESSION || 'stats-regression-' + process.pid;
   const command = (...args) => {
     const result = spawnSync(cli, ['-s=' + session, ...args], { encoding: 'utf8' });
     if (result.status !== 0) throw Error(result.stdout + '\n' + result.stderr);

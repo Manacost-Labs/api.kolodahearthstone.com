@@ -764,7 +764,7 @@ const modules = {
           column('archetype', 'Колода'),
           column('class_label', 'Класс'),
           column('format_label', 'Формат'),
-          column('score', 'Результат'),
+          column('score', 'Победы–поражения'),
           column('win_rate', 'Винрейт', 'percent'),
           column('source_label', 'Источник'),
           column('added_at', 'Добавлена', 'date'),

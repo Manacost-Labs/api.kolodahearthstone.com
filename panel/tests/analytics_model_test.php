@@ -235,8 +235,14 @@ model_no_filter_echo($decks, ['Standard', 'Wild', 50, 0], 'decks');
 
 // 6a. «Колоды» (#200): Russian class, format and site, a copy column for the code, no win rate or games columns.
 $deckKeys = array_column($decks['columns'], 'key');
-model_same(['archetype', 'class_label', 'format_label', 'score', 'win_rate', 'source_label', 'added_at', 'url', 'deck_code'], $deckKeys, 'decks columns');
-model_same('deck_code', array_column($decks['columns'], 'type', 'key')['deck_code'], 'the deck code is a copy column');
+// The saved answer has no win rate and no code: such columns are not sent (#242, analytics_decks_columns_test.php).
+model_same(['archetype', 'class_label', 'format_label', 'score', 'source_label', 'added_at', 'url'], $deckKeys, 'decks columns');
+$withCode = model_fixture('constructed_decks');
+$withCode['data'][0]['deck_code'] = 'AAECAf0E';
+$withCode['data'][0]['win_rate'] = 55.5;
+$coded = analytics_normalize('decks', $registry['decks'], model_fetch($withCode));
+model_same('deck_code', array_column($coded['columns'], 'type', 'key')['deck_code'], 'the deck code is a copy column');
+model_same('percent', array_column($coded['columns'], 'type', 'key')['win_rate'], 'the win rate column appears with a value');
 model_assert(!in_array('games', $deckKeys, true), 'decks have no games column');
 $wildMage = array_values(array_filter($decks['rows'], static fn(array $row): bool => $row['class'] === 'Mage' && $row['format'] === 'Wild'))[0];
 model_same('Маг', $wildMage['class_label'], 'deck class in Russian');
@@ -260,10 +266,10 @@ model_same('enum', $deckSources['type'], 'the deck source filter is a list');
 model_same(['', 'hearthstone_decks', 'metastats_decks', 'vicious_syndicate_radars'], $deckSources['values'], 'deck source values');
 
 // The deck columns follow the library filter, not the rows of a page (the table must not jump while paging).
-$allDeckKeys = array_column($decks['columns'], 'key');
-model_same($allDeckKeys, array_column(analytics_deck_columns($decks['columns'], ''), 'key'), 'no filter: all deck columns');
-model_assert(!in_array('win_rate', array_column(analytics_deck_columns($decks['columns'], 'hearthstone_decks'), 'key'), true), 'hearthstone_decks has no win rate');
-model_same(['archetype', 'class_label', 'score', 'win_rate', 'source_label', 'added_at', 'deck_code'], array_column(analytics_deck_columns($decks['columns'], 'metastats_decks'), 'key'), 'metastats_decks columns');
+$allDeckKeys = array_column($coded['columns'], 'key');
+model_same($allDeckKeys, array_column(analytics_deck_columns($coded['columns'], ''), 'key'), 'no filter: all deck columns');
+model_assert(!in_array('win_rate', array_column(analytics_deck_columns($coded['columns'], 'hearthstone_decks'), 'key'), true), 'hearthstone_decks has no win rate');
+model_same(['archetype', 'class_label', 'score', 'win_rate', 'source_label', 'added_at', 'deck_code'], array_column(analytics_deck_columns($coded['columns'], 'metastats_decks'), 'key'), 'metastats_decks columns');
 
 // 6b. Section names carry no English except site brands.
 foreach ($registry as $key => $definition) {
