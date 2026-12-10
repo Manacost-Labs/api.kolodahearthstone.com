@@ -184,11 +184,35 @@ const constructedRows = [
     art_image: 'https://api.kolodahearthstone.com/uploads/art/BG26_146.jpg',
     card_image: 'https://api.kolodahearthstone.com/uploads/cards/BG26_146.png',
     local_image_path: '/var/lib/panel/cards/CORE_EX1_012.png',
+    // All versions of the card (E25 S8): golden, signature and diamond renders, their clips and the horizontal art.
+    crop_image_url: 'https://api.kolodahearthstone.com/uploads/crop/CORE_EX1_012.jpg',
+    image_gold_url: 'https://api.kolodahearthstone.com/uploads/cards/CORE_EX1_012_gold.png',
+    image_signature_url: 'https://api.kolodahearthstone.com/uploads/cards/CORE_EX1_012_signature.png',
+    image_diamond_url: 'https://api.kolodahearthstone.com/uploads/cards/CORE_EX1_012_diamond.png',
+    animated_gold_url: 'https://api.kolodahearthstone.com/uploads/animated/CORE_EX1_012_gold.webm',
+    animated_diamond_url: 'https://api.kolodahearthstone.com/uploads/animated/CORE_EX1_012_diamond.webm',
     source_hash: 'f3a9c2d1',
     referenced_tags_json: '["DEATHRATTLE"]',
     updated_at: '2026-10-02T12:00:00Z',
   },
 ];
+// A card with one picture and nothing else: its gallery has no strip of thumbnails. Found only by a search.
+const plainRow = {
+  id: 1003,
+  card_id: 'CORE_PLAIN_001',
+  dbf: 1,
+  name: 'Простая карта',
+  name_ru: 'Простая карта',
+  name_en: 'Plain Card',
+  card_type: 'spell',
+  rarity: 'common',
+  card_set: 'CORE',
+  class_slug: 'neutral',
+  formats: 'standard,wild',
+  mana_cost: 1,
+  card_image: 'https://api.kolodahearthstone.com/uploads/cards/CORE_PLAIN_001.png',
+  updated_at: '2026-10-02T12:00:00Z',
+};
 const scopes = {
   'database:read': { label: 'Чтение полной базы', description: 'Collections и records' },
   admin: { label: 'Управление API', description: 'Служебные endpoints' },
@@ -522,7 +546,9 @@ export const server = http.createServer(async (req, res) => {
   if (action === 'analytics_registry') return send({ ok: true, modules: registry.modules });
   const type = input.get('card_type') || '';
   const perPage = Math.max(1, Number(input.get('per_page') || 8));
-  const filtered = (type === 'constructed' ? [...constructedRows, ...rows] : rows).filter(
+  const filtered = (
+    type === 'constructed' ? [...constructedRows, ...rows, ...(input.get('q') ? [plainRow] : [])] : rows
+  ).filter(
     row =>
       (!input.get('q') ||
         (row.name + ' ' + row.card_id).toLowerCase().includes(input.get('q').toLowerCase())) &&
