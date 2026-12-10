@@ -430,3 +430,14 @@ test('age units are rounded down: no «60 мин», «24 ч» or «12 мес.» 
   assert.equal(formatAge(at(364 * 86400), now), '1 г. назад');
   assert.equal(formatAge(at(365 * 86400), now), '1 г. назад');
 });
+
+test('a date-time without a zone is UTC, so every viewer zone gets the same moment', () => {
+  const naive = '2026-11-03T21:30:16';
+  assert.equal(parseDate(naive)?.toISOString(), '2026-11-03T21:30:16.000Z');
+  assert.equal(parseDate('2026-11-03T21:30:16.250')?.toISOString(), '2026-11-03T21:30:16.250Z');
+  assert.equal(parseDate('2026-11-03T21:30:16+03:00')?.toISOString(), '2026-11-03T18:30:16.000Z');
+  const later = Date.parse('2026-11-20T00:00:00Z');
+  assert.equal(formatLocalDateTime(naive, 'Asia/Vladivostok', later), '04 нояб., 07:30');
+  assert.equal(formatLocalDateTime(naive, 'Europe/Moscow', later), '04 нояб., 00:30');
+  assert.equal(formatLocalDateTime(naive, 'Europe/Moscow', later, false), '04 нояб.');
+});

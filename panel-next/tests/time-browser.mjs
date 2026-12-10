@@ -11,7 +11,17 @@ export default async function verify(page, root, output) {
       if (!condition) throw Error(message);
     };
     const browser = page.context().browser();
-    const paths = ['/', '/?action=sources', '/?action=sources&tab=runs', '/?action=analytics&stats=decks'];
+    const paths = [
+      '/',
+      '/?action=sources',
+      '/?action=sources&tab=runs',
+      '/?action=analytics&stats=decks',
+      '/?action=analytics&stats=archetypes',
+      '/?action=analytics&stats=patches',
+      '/?action=list&view=list',
+    ];
+    // The fixtures have no date column for these (the live «Срез» and «Обновлено» do): they are checked when present.
+    const optional = ['/?action=sources', '/?action=analytics&stats=archetypes', '/?action=list&view=list'];
     const zones = [
       { id: 'Asia/Vladivostok', offset: 10 },
       { id: 'Europe/Moscow', offset: 3 },
@@ -39,18 +49,19 @@ export default async function verify(page, root, output) {
           await tab.goto(root + path);
           await tab.getByRole('main').waitFor();
           await tab
-            .locator('time[datetime] .local-time-abs')
+            .locator('time[datetime] .local-time-age')
             .first()
-            .waitFor({ timeout: path === '/?action=sources' ? 3000 : 10000 })
+            .waitFor({ timeout: optional.includes(path) ? 3000 : 10000 })
             .catch(error => {
               // The list tab prints its times as plain text (slices S3/S8b move them to Time); only hydration is checked there.
-              if (path !== '/?action=sources') throw error;
+              if (!optional.includes(path)) throw error;
             });
           const times = await tab.locator('time[datetime]:has(.local-time-age)').evaluateAll(nodes =>
             nodes.map(node => ({
               iso: node.getAttribute('datetime'),
               title: node.getAttribute('title') || '',
               overdue: node.classList.contains('schedule-overdue'),
+              inCell: Boolean(node.closest('td')),
               text: node.innerText.replace(/\s+/g, ' ').trim(),
               lines: Math.round(
                 node.getBoundingClientRect().height / parseFloat(getComputedStyle(node).lineHeight || '16'),
@@ -60,7 +71,7 @@ export default async function verify(page, root, output) {
           );
           const shown = times.filter(item => item.visible);
           ensure(
-            shown.length > 0 || path === '/?action=sources',
+            shown.length > 0 || optional.includes(path),
             zone.id + ' ' + width + ' ' + path + ': no times',
           );
           for (const item of shown) {
@@ -69,7 +80,8 @@ export default async function verify(page, root, output) {
             ensure(/UTC$/.test(item.title), 'Tooltip lacks UTC: ' + label);
             if (width === 390)
               ensure(item.lines <= 2, 'More than two lines at 390: ' + label + ' ' + item.lines);
-            if (item.overdue) continue; // an overdue plan shows only its warning; the moment is in the tooltip
+            if (item.overdue || (item.inCell && width <= 640)) continue; // a phone's table cell keeps the age only;
+            // an overdue plan shows only its warning; the moment is in the tooltip
             ensure(/\d{2}:\d{2}/.test(item.text), 'No local clock: ' + label);
             const moment = new Date(item.iso);
             const local = new Date(moment.getTime() + zone.offset * 3600000);
@@ -94,11 +106,7 @@ export default async function verify(page, root, output) {
             const name =
               path === '/'
                 ? 'home'
-                : path.includes('runs')
-                  ? 'runs'
-                  : path.includes('decks')
-                    ? 'decks'
-                    : 'sources';
+                : path.replace(/^.*?(stats=|tab=|view=)/, '').replace(/\W+/g, '-') || 'sources';
             await tab.screenshot({ path: output + '/time-' + name + '-' + width + '.png', fullPage: false });
           }
           checks[zone.id + ' ' + width + ' ' + path] =

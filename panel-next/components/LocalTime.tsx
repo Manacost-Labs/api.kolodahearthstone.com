@@ -55,7 +55,9 @@ function snapshotOf(iso: string, schedule: boolean): string {
   const plan = schedule ? formatSchedule(iso, moment) : null;
   const age = plan ? plan.label : formatAge(iso, moment, viewerZone());
   // An overdue plan keeps its warning wording only: the missed moment is in the tooltip.
-  const value = `${age}\u0000${plan?.overdue ? '' : formatLocalDateTime(iso, viewerZone(), moment)}`;
+  // «вчера, 11:45» already has the hours: the second part then adds only the date.
+  const clock = !/\d{2}:\d{2}/.test(age);
+  const value = `${age}\u0000${plan?.overdue ? '' : formatLocalDateTime(iso, viewerZone(), moment, clock)}`;
   cache.set(key, value);
   return value;
 }

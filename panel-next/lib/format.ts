@@ -55,7 +55,10 @@ export function parseDate(value: unknown): Date | null {
   if (typeof value !== 'string' || !value.trim()) return null;
   const raw = value.trim();
   // MariaDB "YYYY-MM-DD HH:MM:SS" carries no zone; the stack stores UTC.
-  const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(raw) ? `${raw.replace(' ', 'T')}Z` : raw;
+  // The API also sends «YYYY-MM-DDTHH:MM:SS» without a zone (published_at): the same UTC, never the browser's zone.
+  const iso = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(raw)
+    ? `${raw.replace(' ', 'T')}Z`
+    : raw;
   const date = new Date(iso);
   return Number.isFinite(date.getTime()) ? date : null;
 }
@@ -119,20 +122,23 @@ const clockFormatter = (timeZone: string) =>
   zoneFormatter(`clock|${timeZone}`, { hour: '2-digit', minute: '2-digit', hour12: false, timeZone });
 
 /** «09 дек., 14:00» in the given zone (the viewer's by default); the year appears only when it is not the current one. */
-export function formatLocalDateTime(value: unknown, timeZone?: string, now: number = Date.now()): string {
+export function formatLocalDateTime(
+  value: unknown,
+  timeZone?: string,
+  now: number = Date.now(),
+  withClock = true,
+): string {
   const date = parseDate(value);
   if (!date) return '—';
   const zone = timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const yearOf = (moment: Date) =>
     zoneFormatter(`year|${zone}`, { year: 'numeric', timeZone: zone }).format(moment);
   const withYear = yearOf(date) !== yearOf(new Date(now));
-  return zoneFormatter(`dt|${withYear}|${zone}`, {
+  return zoneFormatter(`dt|${withYear}|${withClock}|${zone}`, {
     day: '2-digit',
     month: 'short',
     ...(withYear ? { year: 'numeric' } : {}),
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
+    ...(withClock ? { hour: '2-digit', minute: '2-digit', hour12: false } : {}),
     timeZone: zone,
   }).format(date);
 }

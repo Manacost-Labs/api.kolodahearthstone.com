@@ -12,7 +12,8 @@ table.data-table td .local-time-abs {
 table.data-table td .local-time-abs::before {
   content: none;
 }
-/* On a phone the cells are narrow cards: the clock goes under the age and may wrap instead of spilling over its neighbour. */
+/* On a phone a table cell is a few dozen pixels wide: it keeps the age only (the clock and UTC are in the tooltip),
+   so a date never takes more than two lines. Outside tables the clock goes under the age. */
 @media (max-width: 640px) {
   .local-time-abs {
     display: block;
@@ -20,5 +21,8 @@ table.data-table td .local-time-abs::before {
   }
   .local-time-abs::before {
     content: none;
+  }
+  td .local-time-abs {
+    display: none;
   }
 }
