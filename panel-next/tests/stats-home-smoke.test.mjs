@@ -71,14 +71,15 @@ test('«Сбор данных»: the KPI of the module `sources`, the sources th
   assert.match(block, /<a[^>]*href="\/\?action=sources"[^>]*>Источники данных/);
 });
 
-test('«Каталог карт»: sections, a search that opens the catalogue with `q`', async () => {
+test('«Каталог карт»: sections and one «Найти карту» combobox for all sections (no «Раздел» list)', async () => {
   const { html } = await get('');
   const block = blockOf(html);
   for (const name of ['Поля сражений', 'Стандарт / Вольный', 'Герои', 'Скины героев'])
     assert.ok(plain(block).includes(name), name);
   assert.match(block, /href="\/\?card_type=hero_skin"/);
-  assert.match(block, /<form[^>]*action="\/"[^>]*method="get"/);
-  assert.match(block, /type="search"[^>]*name="q"|name="q"[^>]*type="search"/);
+  assert.match(block, /<input[^>]*role="combobox"|role="combobox"[^>]*>/);
+  assert.ok(plain(block).includes('Найти карту'));
+  assert.ok(!block.includes('<select'), 'the «Раздел» list is gone');
 });
 
 test('`stats=summary` and an empty `stats=` open the summary too; the menu names it first', async () => {

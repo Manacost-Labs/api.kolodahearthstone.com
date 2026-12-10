@@ -8,6 +8,7 @@ const actions = new Set([
   'wiki_terms',
   'analytics_registry',
   'card_history',
+  'card_search',
 ]);
 export function bridgeTarget(view: string, query: URLSearchParams): string {
   if (view === 'analytics') return '/analytics.php?' + query.toString();
