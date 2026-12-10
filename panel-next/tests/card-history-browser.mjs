@@ -45,6 +45,16 @@ export default async function verify(page, root, output, fixtures) {
             ok: true,
             data: param(target, 'page') === '2' ? fixtures.paged2 : fixtures.paged1,
           });
+        if (card === 'BG_FIXTURE_6') {
+          // Page 2 makes version 106 differ from its older neighbour (105) in a service field only.
+          if (param(target, 'page') !== '2') return send({ ok: true, data: fixtures.paged1 });
+          const second = JSON.parse(JSON.stringify(fixtures.paged2));
+          second.versions[0].snapshot = {
+            ...fixtures.paged1.versions[1].snapshot,
+            local_image_path: '/service-only-change.png',
+          };
+          return send({ ok: true, data: second });
+        }
         if (card === 'BG_FIXTURE_5')
           return send({
             ok: true,
@@ -157,6 +167,23 @@ export default async function verify(page, root, output, fixtures) {
     );
     equal(requests.filter(item => item.card === 'BG_FIXTURE_3').pop().page, '2', 'second page requested');
     checks.more = true;
+
+    // ---- a chosen version that «Показать ещё» filters out still has a label ----------------------
+    await openHistory('BG_FIXTURE_6');
+    await page.locator('.history-feed').waitFor();
+    await page.getByRole('button', { name: 'Сравнить версии' }).click();
+    await page.locator('.history-comparison-controls select').first().selectOption('106');
+    const heading = () => page.locator('section[aria-label="Различия версий"] > p').first().innerText();
+    ensure((await heading()).includes('→'), 'comparison heading before more');
+    await page.getByRole('button', { name: 'Показать ещё' }).click();
+    await page.waitForFunction(() => document.querySelectorAll('.history-changes li').length > 2);
+    const afterMore = await heading();
+    ensure(!/undefined/.test(afterMore), 'label of a filtered-out version: ' + afterMore);
+    ensure(
+      !/undefined/.test(await page.locator('.card-history').innerText()),
+      'undefined in the history after more',
+    );
+    checks.chosenSurvivesMore = true;
 
     // ---- an empty history is one line -----------------------------------------------------------
     await openHistory('BG_FIXTURE_5');

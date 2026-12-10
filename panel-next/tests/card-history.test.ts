@@ -8,6 +8,7 @@ import {
   historyFeed,
   historyIdentity,
   latestDataChange,
+  versionLabeler,
   type CardHistoryData,
 } from '../lib/card-history.ts';
 
@@ -246,4 +247,28 @@ test('feed shows appearance and removal; one baseline version has nothing to sho
     feed.map(entry => entry.changes.map(change => change.label)),
     [['Удалена из каталога'], ['Карта появилась в каталоге']],
   );
+});
+
+test('compare labels come from the version itself, also for one absent from the filtered list', () => {
+  const version = (version_id: number, observed_at: string, event: string) =>
+    ({ version_id, observed_at, event, snapshot: {} }) as unknown as CardHistoryData['versions'][number];
+  const loaded = [
+    version(5, '2026-11-15 10:00:10', 'changed'),
+    version(4, '2026-11-15 10:00:50', 'changed'),
+    version(3, '2026-11-09 08:30:00', 'changed'),
+    version(2, '2026-10-11 12:00:00', 'baseline'),
+  ];
+  const label = versionLabeler(
+    loaded,
+    value => value.slice(0, 16),
+    event => ({ changed: 'Изменена', baseline: 'Начальный снимок' })[event] ?? event,
+  );
+  // The filtered list of «Только изменения данных» no longer holds the baseline, yet it may still be compared.
+  assert.equal(label(loaded[3]), '2026-10-11 12:00 · Начальный снимок');
+  assert.equal(label(loaded[2]), '2026-11-09 08:30 · Изменена');
+  // One minute: the version number tells them apart.
+  assert.equal(label(loaded[0]), '2026-11-15 10:00 · Изменена · №5');
+  assert.equal(label(loaded[1]), '2026-11-15 10:00 · Изменена · №4');
+  // A version that is not in the pool at all still reads right.
+  assert.equal(label(version(9, '2026-12-01 00:00:00', 'changed')), '2026-12-01 00:00 · Изменена');
 });

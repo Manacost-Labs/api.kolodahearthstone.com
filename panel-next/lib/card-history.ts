@@ -145,6 +145,28 @@ export function historyIdentity(row: Row, apiBase?: string) {
   if (entity === 'library_card' && !row.library && !library) return null;
   return { entity, cardId: entity === 'library_card' ? (row.library || library) + ':' + id : String(id) };
 }
+/**
+ * Labels of versions in the compare lists: «time · event». Two versions of one minute would read alike, so
+ * those get their version number. The label depends on the version itself; `pool` (every loaded version, not
+ * the filtered list) is only counted once, so a version missing from any list still reads right.
+ */
+export function versionLabeler(
+  pool: HistoryVersion[],
+  formatTime: (value: string) => string,
+  eventName: (event: string) => string,
+): (version: HistoryVersion) => string {
+  const perMinute = new Map<string, number>();
+  for (const item of pool) {
+    const minute = formatTime(item.observed_at);
+    perMinute.set(minute, (perMinute.get(minute) ?? 0) + 1);
+  }
+  return version => {
+    const minute = formatTime(version.observed_at);
+    const same = (perMinute.get(minute) ?? 0) > 1;
+    return `${minute} · ${eventName(version.event)}${same ? ` · №${version.version_id}` : ''}`;
+  };
+}
+
 const historyLabels: Record<string, string> = {
   name: 'Название',
   name_ru: 'Название',

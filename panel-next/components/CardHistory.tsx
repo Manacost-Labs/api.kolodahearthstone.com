@@ -6,6 +6,7 @@ import {
   historyChanges,
   historyFeed,
   latestDataChange,
+  versionLabeler,
 } from '@/lib/card-history';
 import { fieldLabel, formatLocalDateTime } from '@/lib/format';
 import { Time, Value } from './ui';
@@ -110,15 +111,11 @@ export function CardHistory({
       Показать ещё
     </button>
   );
-  // Two versions of one minute would read alike: those get a version number.
-  const minutes = versions.map(version => formatLocalDateTime(version.observed_at));
-  const versionLabel = (version: (typeof versions)[number]) =>
-    minutes[versions.indexOf(version)] +
-    ' · ' +
-    (eventNames[version.event] || version.event) +
-    (minutes.filter(minute => minute === minutes[versions.indexOf(version)]).length > 1
-      ? ` · №${version.version_id}`
-      : '');
+  const versionLabel = versionLabeler(
+    loaded,
+    value => formatLocalDateTime(value),
+    event => eventNames[event] || event,
+  );
   const select = (label: string, value: number, update: (value: number) => void) => (
     <label>
       <span>{label}</span>
