@@ -22,7 +22,8 @@ export type ValueKind =
   | 'code'
   | 'card_type'
   | 'creature_type'
-  | 'rarity';
+  | 'rarity'
+  | 'class';
 
 const locale = 'ru-RU';
 const numberFormatter = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
@@ -372,6 +373,8 @@ export function inferKind(key: string, value?: unknown): ValueKind {
   if (['card_type'].includes(name)) return 'card_type';
   if (['creature_type', 'minion_type', 'race'].includes(name)) return 'creature_type';
   if (name === 'rarity') return 'rarity';
+  // cardClass (HearthstoneJSON, DRUID), class_name ("Druid"), class (decks): one wording for all of them (#223).
+  if (/^(card_?class|player_?class|class|class_name)$/.test(name)) return 'class';
   if (['status', 'state', 'availability_status', 'health_state'].includes(name)) return 'status';
   if (/^(in_pool|duos_only|collectible|is_[a-z_]+|has_[a-z_]+)$/.test(name) || typeof value === 'boolean')
     return 'boolean';
@@ -383,6 +386,15 @@ export function inferKind(key: string, value?: unknown): ValueKind {
   if (/(^|_)(id|card_id|dbf|dbf_id|hash|sha256|code)$/.test(name)) return name === 'id' ? 'text' : 'code';
   if (typeof value === 'number') return 'number';
   return 'text';
+}
+
+/**
+ * The kind a cell is shown as. A backend that declares `text` for a class column (cardClass) still gets the
+ * class wording: every other declared kind is kept as it is (#223).
+ */
+export function cellKind(declared: ValueKind | undefined, key: string, value?: unknown): ValueKind {
+  const inferred = inferKind(key, value);
+  return declared === 'text' && inferred === 'class' ? 'class' : (declared ?? inferred);
 }
 
 // Plain-text rendering for any kind; components add markup (badges, links, images) on top.
@@ -405,6 +417,8 @@ export function formatValue(kind: ValueKind, value: unknown): string {
       return slugLabel(tribeLabels, value);
     case 'rarity':
       return slugLabel(rarityLabels, value);
+    case 'class':
+      return classLabel(value);
     default:
       return typeof value === 'object' ? JSON.stringify(value) : String(value);
   }
@@ -630,6 +644,10 @@ export function rowMatches(row: Record<string, unknown>, columns: TableColumn[],
   if (!needle) return true;
   return columns.some(column => {
     const value = row[column.key];
-    return !isBlank(value) && typeof value !== 'object' && fold(String(value)).includes(needle);
+    if (isBlank(value) || typeof value === 'object') return false;
+    if (fold(String(value)).includes(needle)) return true;
+    // A cell shows «Друид» for DRUID: the search finds what the reader sees.
+    const kind = cellKind(column.type as ValueKind | undefined, column.key, value);
+    return kind === 'class' && fold(classLabel(value)).includes(needle);
   });
 }

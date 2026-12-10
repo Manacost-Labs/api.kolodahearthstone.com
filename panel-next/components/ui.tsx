@@ -9,7 +9,7 @@ import {
   formatRelative,
   formatSchedule,
   formatValue,
-  inferKind,
+  cellKind,
   parseDate,
   statusMeta,
   toneColor,
@@ -18,6 +18,7 @@ import {
 } from '@/lib/format';
 import { decode, mediaUrl } from '@/lib/model';
 import { ArchetypeName } from './ArchetypeName';
+import { ClassName } from './ClassName';
 import { CopyButton } from './CopyButton';
 import { Thumb } from './Thumb';
 
@@ -34,6 +35,7 @@ const valueKinds: readonly string[] = [
   'card_type',
   'creature_type',
   'rarity',
+  'class',
 ];
 const isValueKind = (value: unknown): value is ValueKind =>
   typeof value === 'string' && valueKinds.includes(value);
@@ -182,10 +184,12 @@ export function Value({
     return <ArchetypeName name={decoded} classValue={row?.class_name ?? row?.class} />;
   // A deck code is a long base64 string: a button copies it, the text itself is never shown.
   if (kind === 'deck_code') return <CopyButton text value={String(decoded)} label="код колоды" />;
-  const resolved = isValueKind(kind) ? kind : inferKind(name, decoded);
+  const resolved = cellKind(isValueKind(kind) ? kind : undefined, name, decoded);
   switch (resolved) {
     case 'status':
       return <StatusBadge value={decoded} />;
+    case 'class':
+      return <ClassName value={decoded} />;
     case 'date':
       return <Time value={decoded} />;
     case 'code':

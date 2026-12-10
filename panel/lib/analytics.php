@@ -2112,6 +2112,23 @@ function analytics_filter_rows(array $rows, string $query, int $limit): array
     return array_slice($rows, 0, max(1, $limit));
 }
 
+/**
+ * «Контекст» of a card trend: the class in Russian (DRUID gives «Друид», NEUTRAL «Нейтральная»; an
+ * unknown value stays as it is) and the archetype of the source.
+ */
+function analytics_card_trend_context(array $trend): string
+{
+    $class = trim((string)($trend['class'] ?? ''));
+    $slug = preg_replace('/[^a-z]/', '', strtolower($class)) ?? '';
+    if ($slug === 'neutral') {
+        $class = 'Нейтральная';
+    } elseif (isset(ANALYTICS_CLASS_NAMES_RU[$slug])) {
+        $class = ANALYTICS_CLASS_NAMES_RU[$slug];
+    }
+
+    return implode(' · ', array_filter([$class, trim((string)($trend['archetype'] ?? ''))]));
+}
+
 const ANALYTICS_MEDIA_ORIGIN = 'https://api.kolodahearthstone.com';
 /** Names of HeartPulse public/class_icon/ui/<slug>-64.webp: a class_slug is always one of these or ''. */
 const ANALYTICS_CLASS_SLUGS = ['deathknight', 'demonhunter', 'druid', 'hunter', 'mage', 'paladin', 'priest', 'rogue', 'shaman', 'warlock', 'warrior'];
@@ -2456,7 +2473,7 @@ function analytics_card_statistics(array $definition, array $query): array
         $rows[] = [
             'dataset' => 'Динамика карты',
             'source' => $trend['source_id'] ?? '',
-            'context' => implode(' · ', array_filter([$trend['class'] ?? '', $trend['archetype'] ?? ''])),
+            'context' => analytics_card_trend_context($trend),
             'recorded_at' => $trend['recorded_at'] ?? '',
             'popularity' => $trend['popularity'] ?? null,
             'winrate' => $trend['winrate'] ?? $trend['win_rate'] ?? null,
