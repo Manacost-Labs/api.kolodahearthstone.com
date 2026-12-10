@@ -1967,7 +1967,7 @@ function analytics_normalize(string $module, array $definition, array $fetch): a
             ['label' => 'Всего', 'value' => analytics_meta($payload)['count'] ?? count($rows)],
         ], [
             analytics_column('name_ru', 'Карта'),
-            analytics_column('name', 'Card EN'),
+            analytics_column('name', 'Название EN'),
             analytics_column('tavern_tier', 'Таверна', 'number'),
             analytics_column('popularity', 'Популярность', 'percent'),
             analytics_column('combat_winrate', 'Винрейт боя', 'percent'),
