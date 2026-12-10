@@ -59,12 +59,17 @@ export default async function Page({
     query.set('per_page', String(defaultPageSize(catalogView(query.get('view')))));
   if (action === 'sources') return <SourcesPage query={query.toString()} />;
   if (action === 'analytics') {
-    const registry = await serverData<{ modules: Record<string, AnalyticsModule> }>(
+    const request = serverData<{ modules: Record<string, AnalyticsModule> }>(
       'panel',
       new URLSearchParams({ action: 'analytics_registry' }),
     );
-    // Without `stats` the page opens the overview; an old link with a key the registry does not know opens «Мета».
-    if (isStatsHome(query.get('stats'))) return <StatsHome modules={registry.modules} />;
+    // Without `stats` the page opens the overview. It does not wait for the registry: the heading and the catalogue
+    // go out at once and every block asks the registry (one shared request) inside its own Suspense.
+    if (isStatsHome(query.get('stats'))) {
+      return <StatsHome modules={request.then(registry => registry.modules)} />;
+    }
+    const registry = await request;
+    // An old link with a key the registry does not know opens «Мета».
     const moduleKey = resolveModule(query.get('stats'), registry.modules);
     return <AnalyticsModulePage modules={registry.modules} moduleKey={moduleKey} query={query} />;
   }

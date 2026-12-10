@@ -1,9 +1,16 @@
 'use client';
 import { useSearchParams } from 'next/navigation';
 import { catalogView } from '@/lib/catalog-state';
+import { isStatsHome } from '@/lib/stats-sections';
+import { panelAction } from '@/lib/navigation';
+import { StatsHomeSkeleton } from '@/components/stats/StatsHomeSkeleton';
 import { Skeleton } from '@/components/varylo-ui/basic/Skeleton';
 export default function Loading() {
   const params = useSearchParams();
+  // The Overview (`/` and `/?action=analytics` without a module) has its own blocks, each with its own placeholder.
+  const route = panelAction(params);
+  if (route === 'home' || (route === 'analytics' && isStatsHome(params.get('stats'))))
+    return <StatsHomeSkeleton />;
   const action = params.get('action') || 'list';
   const view = catalogView(params.get('view'));
   const catalog = action === 'list';
