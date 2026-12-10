@@ -48,6 +48,18 @@ test('other modules keep stats_q as q and drop client-only table filters', () =>
   assert.deepEqual(result.missing, []);
 });
 
+test('the table sort (rows_sort, rows_dir) stays in the address and never reaches the backend; the module `sort` does', () => {
+  const result = analyticsRequest(
+    new URLSearchParams('stats=hsguru_archetypes&sort=winrate&rows_sort=games&rows_dir=desc&rows_q=x'),
+    'hsguru_archetypes',
+    { params: { sort: { type: 'enum' } } },
+  );
+  assert.equal(result.backend.get('sort'), 'winrate');
+  assert.equal(result.backend.has('rows_sort'), false);
+  assert.equal(result.backend.has('rows_dir'), false);
+  assert.equal(result.page.get('rows_sort'), 'games');
+});
+
 test('a blank card name counts as missing', () => {
   const result = analyticsRequest(new URLSearchParams('stats=card&card_name=%20%20'), 'card', card);
   assert.deepEqual(result.missing, ['card_name']);

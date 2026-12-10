@@ -136,3 +136,55 @@ table.data-table td time .time-part {
 .analytics-main table.data-table[data-fixed] td {
   min-width: 0;
 }
+
+/* #239 — a table wider than its frame is marked: a shadow on the right edge and a caption. */
+.table-frame {
+  position: relative;
+  min-width: 0;
+}
+.table-frame[data-more]::after {
+  content: '';
+  position: absolute;
+  inset-block: 1px;
+  inset-inline-end: 1px;
+  width: 28px;
+  border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
+  background: linear-gradient(to right, transparent, color-mix(in srgb, var(--text) 16%, transparent));
+  pointer-events: none;
+  z-index: 4;
+}
+.table-scroll-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 var(--space-1);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+/* Fixed-width tables («Колоды»): the name column was sized for a wide screen and tore «Чернокнижник» at 390. */
+@media (max-width: 520px) {
+  /* The record name keeps room for its words: they wrap at spaces and hyphens, never in the middle of a word
+     (a 14-letter «Чернокнижник» needs about 120 px). Wider screens keep the compact auto layout (#200). */
+  .analytics-main table.data-table td:first-child:not(:has(.value-thumb)),
+  .analytics-main table.data-table[data-fixed] td:first-child {
+    min-width: 120px;
+  }
+  .analytics-main table.data-table td .row-open {
+    overflow-wrap: break-word;
+    word-break: normal;
+    hyphens: manual;
+  }
+  .analytics-main table.data-table[data-fixed] col:first-child {
+    width: 196px !important;
+  }
+  /* «Чернокнижник» is 12 letters (about 96 px) and the column held 89 px of text. */
+  .analytics-main table.data-table[data-fixed] col[data-key='class_label'] {
+    width: 124px !important;
+  }
+}
+
+.table-sort-note {
+  margin: var(--space-1) 0 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
