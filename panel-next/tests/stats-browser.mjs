@@ -70,6 +70,34 @@ export default async function verify(page, root) {
     for (const share of shares)
       ensure(percentShape.test(share.trim()), `${key}: share «${share}» is not in the common shape`);
     ensure(!/\d\.\d+\s?%/.test(shares.join(' ')), key + ': 7.98% style share');
+    // A class, rarity, type or format is shown in Russian: no cell of a table is a bare code such as DRUID (#223).
+    // Identifier columns (card_id, dbfId) are the one place a code belongs.
+    const raw = await page.locator('.analytics-main table').evaluateAll(tables =>
+      tables.flatMap(table => {
+        const heads = [...table.querySelectorAll('thead th')].map(th => th.textContent.trim());
+        return [...table.querySelectorAll('tbody tr')].flatMap(row =>
+          [...row.children]
+            .filter(
+              (cell, index) =>
+                !/^(card_id|dbfId|id)$/.test(heads[index] ?? '') &&
+                /^[A-Z][A-Z_]{2,}$/.test(cell.textContent.trim()),
+            )
+            .map(cell => cell.textContent.trim()),
+        );
+      }),
+    );
+    ensure(raw.length === 0, `${key}: raw codes in cells: ${[...new Set(raw)].slice(0, 5).join(', ')}`);
+    // Column headers and extra blocks are Russian too: no field keys (card_id, dbfId) or English words (#225, #226).
+    const heads = await page
+      .locator('.analytics-main table thead th, .analytics-main .extra-data summary')
+      .evaluateAll(nodes => nodes.map(node => node.textContent.trim()));
+    const rawHeads = heads.filter(
+      head =>
+        /^[a-z][a-z0-9_]*$/.test(head) ||
+        /^[a-z]+[A-Z]/.test(head) ||
+        /^(Card ID|Warnings|dbfId)$/i.test(head),
+    );
+    ensure(rawHeads.length === 0, `${key}: raw column headers: ${rawHeads.join(', ')}`);
   }
   checks.thirteenModulesClean = true;
 
@@ -113,6 +141,23 @@ export default async function verify(page, root) {
   ensure(!legacy.includes('Игр в выборке'), 'A sum over a partial answer: ' + legacy);
   checks.fallbackKpi = true;
 
+  // 4a. «Класс» of the card tables: Russian name with the class icon, for DRUID, DEMONHUNTER and NEUTRAL alike (#223).
+  for (const key of ['constructed_cards', 'arena_cards']) {
+    await open(key);
+    const classes = await columnCells('Класс');
+    ensure(classes && classes.length > 0, key + ': no «Класс» column');
+    const allowed =
+      /^(Нейтральная|Друид|Охотник|Маг|Паладин|Жрец|Разбойник|Шаман|Чернокнижник|Воин|Охотник на демонов|Рыцарь смерти)$/;
+    for (const name of classes) ensure(allowed.test(name), `${key}: class cell «${name}»`);
+    ensure(
+      classes.includes('Нейтральная') && classes.includes('Охотник на демонов'),
+      key + ': classes are missing',
+    );
+    const icons = await page.locator('.analytics-main tbody .class-name__icon').count();
+    ensure(icons >= classes.length, key + ': class icons ' + icons + ' of ' + classes.length);
+  }
+  checks.cardClassesInRussian = true;
+
   // 4b. The archetype cell takes the class from the row's `class_name`, not only from the name (#107).
   await open('meta');
   const cell = page
@@ -137,7 +182,7 @@ export default async function verify(page, root) {
   ensure((await zoolock.getAttribute('alt')) === 'Чернокнижник', 'HSGuru table icon');
   // nginx sends only /, /api/panel and /_next/ to the panel: an icon outside /_next/ is a 404 on prod (#107).
   const iconPaths = await page
-    .locator('.meta-top__icon, .archetype-name__icon')
+    .locator('.meta-top__icon, .archetype-name__icon, .class-name__icon')
     .evaluateAll(images => images.map(image => new URL(image.src).pathname));
   ensure(
     iconPaths.length > 0 && iconPaths.every(path => path.startsWith('/_next/static/')),

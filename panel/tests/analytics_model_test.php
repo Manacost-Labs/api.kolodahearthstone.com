@@ -246,6 +246,12 @@ model_seed('/v1/sources', [], ['data' => [['id' => 'hearthstone_decks', 'site' =
 $named = analytics_deck_rows([['source_id' => 'hearthstone_decks', 'class' => 'DeathKnight', 'format' => 'standard', 'archetype' => '', 'title' => 'Колода'], ['source_id' => 'metastats_decks', 'class' => 'Demon Hunter']]);
 model_same('Hearthstone-Decks.net', $named[0]['source_label'], 'site_name from /v1/sources wins');
 model_same(['Рыцарь смерти', 'Охотник на демонов'], array_column($named, 'class_label'), 'class slugs in Russian');
+// «Статистика карты» (#223): the class of a trend row is Russian, an unknown value stays as it is.
+model_same('Друид · Overall', analytics_card_trend_context(['class' => 'DRUID', 'archetype' => 'Overall']), 'card trend class in Russian');
+model_same('Охотник на демонов', analytics_card_trend_context(['class' => 'DEMONHUNTER']), 'card trend class without archetype');
+model_same('Нейтральная', analytics_card_trend_context(['class' => 'NEUTRAL']), 'neutral card trend');
+model_same('Что-то · Quest', analytics_card_trend_context(['class' => 'Что-то', 'archetype' => 'Quest']), 'unknown class stays');
+model_same('', analytics_card_trend_context([]), 'empty trend context');
 model_same('Колода', $named[0]['archetype'], 'a deck without archetype shows its title');
 model_same('MetaStats', $named[1]['source_label'], 'a source missing in /v1/sources falls back to the site dictionary');
 model_same('Другой сайт', analytics_source_site_name('unknown_thing', []), 'unknown source');

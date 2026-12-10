@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
 import {
+  cellKind,
+  columnLabel,
+  extraLabel,
   classLabel,
   countLabel,
   fieldLabel,
@@ -16,6 +19,7 @@ import {
   inferKind,
   optionLabel,
   paramLabel,
+  rowMatches,
   windowLabel,
   parseDate,
   slugLabel,
@@ -320,4 +324,48 @@ test('formatTwoDecimals: two decimals with a comma, a dash for a missing value',
   assert.equal(formatTwoDecimals(4), '4,00');
   assert.equal(formatTwoDecimals('4.1'), '4,10');
   assert.equal(formatTwoDecimals(null), '—');
+});
+
+test('the class column is named whatever the backend calls it (#223)', () => {
+  for (const key of ['cardClass', 'card_class', 'player_class', 'class', 'class_name'])
+    assert.equal(inferKind(key), 'class', key);
+  assert.equal(inferKind('class_slug'), 'text');
+});
+
+test('a declared kind stays, except text on a class column (#223)', () => {
+  assert.equal(cellKind('text', 'cardClass'), 'class');
+  assert.equal(cellKind('text', 'name'), 'text');
+  assert.equal(cellKind('code', 'class'), 'code');
+  assert.equal(cellKind(undefined, 'cardClass'), 'class');
+});
+
+test('every spelling of a class reads in Russian, as do rarity and card type (#223)', () => {
+  for (const [raw, label] of [
+    ['NEUTRAL', 'Нейтральная'],
+    ['DRUID', 'Друид'],
+    ['DEMONHUNTER', 'Охотник на демонов'],
+    ['DEATHKNIGHT', 'Рыцарь смерти'],
+    ['Death Knight', 'Рыцарь смерти'],
+    ['demon-hunter', 'Охотник на демонов'],
+  ])
+    assert.equal(formatValue('class', raw), label, raw);
+  assert.equal(formatValue('rarity', 'LEGENDARY'), 'Легендарная');
+  assert.equal(formatValue('card_type', 'MINION'), 'Существо');
+});
+
+test('the table search finds a class by the name the reader sees (#223)', () => {
+  const columns = [{ key: 'name' }, { key: 'cardClass', type: 'text' }];
+  assert.equal(rowMatches({ name: 'Карта', cardClass: 'DRUID' }, columns, 'друид'), true);
+  assert.equal(rowMatches({ name: 'Карта', cardClass: 'DRUID' }, columns, 'маг'), false);
+});
+
+test('column headers and extra blocks are Russian (#225, #226)', () => {
+  assert.equal(columnLabel('card_id', 'card_id'), 'ID карты');
+  assert.equal(columnLabel('card_id', 'Card ID'), 'ID карты');
+  assert.equal(columnLabel('dbfId', 'dbfId'), 'Код DBF');
+  assert.equal(columnLabel('dbf_id', 'dbfId'), 'Код DBF');
+  assert.equal(columnLabel('name', 'Карта'), 'Карта');
+  assert.equal(columnLabel('weird_key', 'weird_key'), 'weird_key');
+  assert.equal(extraLabel('warnings'), 'Предупреждения');
+  assert.equal(extraLabel('some_new_key'), 'Дополнительные данные');
 });

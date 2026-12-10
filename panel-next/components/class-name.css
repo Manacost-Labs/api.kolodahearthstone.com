@@ -1,0 +1,10 @@
+.class-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  min-width: 0;
+}
+.class-name__icon {
+  flex: none;
+  border-radius: var(--radius-full);
+}

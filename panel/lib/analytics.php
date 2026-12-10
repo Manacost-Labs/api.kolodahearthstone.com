@@ -1956,7 +1956,7 @@ function analytics_normalize(string $module, array $definition, array $fetch): a
             analytics_column('pick_rate_value', 'Выбор', 'percent'),
             analytics_column('avg_placement', 'Среднее место', 'number'),
             analytics_column('best_composition_name', 'Лучший состав'),
-            analytics_column('dbfId', 'dbfId', 'code'),
+            analytics_column('dbfId', 'Код DBF', 'code'),
         ], $rows);
     }
 
@@ -1967,15 +1967,15 @@ function analytics_normalize(string $module, array $definition, array $fetch): a
             ['label' => 'Всего', 'value' => analytics_meta($payload)['count'] ?? count($rows)],
         ], [
             analytics_column('name_ru', 'Карта'),
-            analytics_column('name', 'Card EN'),
+            analytics_column('name', 'Название EN'),
             analytics_column('tavern_tier', 'Таверна', 'number'),
             analytics_column('popularity', 'Популярность', 'percent'),
             analytics_column('combat_winrate', 'Винрейт боя', 'percent'),
             analytics_column('impact', 'Влияние', 'number'),
             analytics_column('avg_placement_with', 'Среднее место', 'number'),
             analytics_column('games_with_minion', 'Игры', 'number'),
-            analytics_column('card_id', 'card_id', 'code'),
-            analytics_column('dbf_id', 'dbfId', 'code'),
+            analytics_column('card_id', 'ID карты', 'code'),
+            analytics_column('dbf_id', 'Код DBF', 'code'),
         ], $rows);
     }
 
@@ -2112,6 +2112,23 @@ function analytics_filter_rows(array $rows, string $query, int $limit): array
     return array_slice($rows, 0, max(1, $limit));
 }
 
+/**
+ * «Контекст» of a card trend: the class in Russian (DRUID gives «Друид», NEUTRAL «Нейтральная»; an
+ * unknown value stays as it is) and the archetype of the source.
+ */
+function analytics_card_trend_context(array $trend): string
+{
+    $class = trim((string)($trend['class'] ?? ''));
+    $slug = preg_replace('/[^a-z]/', '', strtolower($class)) ?? '';
+    if ($slug === 'neutral') {
+        $class = 'Нейтральная';
+    } elseif (isset(ANALYTICS_CLASS_NAMES_RU[$slug])) {
+        $class = ANALYTICS_CLASS_NAMES_RU[$slug];
+    }
+
+    return implode(' · ', array_filter([$class, trim((string)($trend['archetype'] ?? ''))]));
+}
+
 const ANALYTICS_MEDIA_ORIGIN = 'https://api.kolodahearthstone.com';
 /** Names of HeartPulse public/class_icon/ui/<slug>-64.webp: a class_slug is always one of these or ''. */
 const ANALYTICS_CLASS_SLUGS = ['deathknight', 'demonhunter', 'druid', 'hunter', 'mage', 'paladin', 'priest', 'rogue', 'shaman', 'warlock', 'warrior'];
@@ -2212,7 +2229,7 @@ function analytics_constructed_cards(array $definition, array $query): array
         analytics_column('keep_percentage', 'Оставляют', 'percent'),
         analytics_column('winrate_when_drawn', 'При доборе', 'percent'),
         analytics_column('times_played', 'Игры', 'number'),
-        analytics_column('card_id', 'card_id', 'code'),
+        analytics_column('card_id', 'ID карты', 'code'),
     ], $rows);
 }
 
@@ -2258,7 +2275,7 @@ function analytics_arena_cards(array $definition, array $query): array
         analytics_column('drawn_winrate', 'При доборе', 'percent'),
         analytics_column('mulligan_winrate', 'После муллигана', 'percent'),
         analytics_column('times_played', 'Игры', 'number'),
-        analytics_column('card_id', 'card_id', 'code'),
+        analytics_column('card_id', 'ID карты', 'code'),
     ], $rows);
 }
 
@@ -2302,7 +2319,7 @@ function analytics_bg_minions(array $definition, array $query): array
         analytics_column('impact', 'Влияние', 'number'),
         analytics_column('avg_placement_with', 'Среднее место', 'number'),
         analytics_column('games_with_minion', 'Игры', 'number'),
-        analytics_column('card_id', 'card_id', 'code'),
+        analytics_column('card_id', 'ID карты', 'code'),
     ], $rows);
 }
 
@@ -2426,7 +2443,7 @@ function analytics_bg_heroes_ratings(array $definition, array $query): array
         analytics_column('first_place', '1-е место', 'percent'),
         analytics_column('pick_rate_value', 'Выбор', 'percent'),
         analytics_column('games', 'Игры', 'number'),
-        analytics_column('card_id', 'card_id', 'code'),
+        analytics_column('card_id', 'ID карты', 'code'),
     ], $rows);
 }
 
@@ -2456,7 +2473,7 @@ function analytics_card_statistics(array $definition, array $query): array
         $rows[] = [
             'dataset' => 'Динамика карты',
             'source' => $trend['source_id'] ?? '',
-            'context' => implode(' · ', array_filter([$trend['class'] ?? '', $trend['archetype'] ?? ''])),
+            'context' => analytics_card_trend_context($trend),
             'recorded_at' => $trend['recorded_at'] ?? '',
             'popularity' => $trend['popularity'] ?? null,
             'winrate' => $trend['winrate'] ?? $trend['win_rate'] ?? null,
@@ -2549,8 +2566,8 @@ function analytics_card_statistics(array $definition, array $query): array
             analytics_column('avg_placement', 'Среднее место', 'number'),
             analytics_column('impact', 'Влияние', 'number'),
             analytics_column('games', 'Игры', 'number'),
-            analytics_column('card_id', 'card_id', 'code'),
-            analytics_column('dbf_id', 'dbfId', 'code'),
+            analytics_column('card_id', 'ID карты', 'code'),
+            analytics_column('dbf_id', 'Код DBF', 'code'),
         ],
         'rows' => $rows,
         'warnings' => array_values(array_unique($warnings)),
