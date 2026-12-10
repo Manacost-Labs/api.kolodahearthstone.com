@@ -96,3 +96,60 @@ test('heroes, pets and coins get thumbnails and names from their own columns', (
     '/uploads/horizontal-art/H.webp',
   );
 });
+
+test('the sortable columns are the ones the PHP whitelist knows (panel/lib/catalog_sort.php)', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { sortKeys, sortGroup, nameKey } = await import('../lib/catalog-columns.ts');
+  const shared = JSON.parse(
+    await readFile(new URL('../../panel/tests/fixtures/catalog-sort-keys.json', import.meta.url), 'utf8'),
+  );
+  assert.deepEqual(sortKeys, shared);
+  for (const group of Object.keys(shared)) assert.equal(shared[group][0], nameKey);
+  // Every column flagged sortable is on the list, and every key on it is a column (or the name).
+  for (const cardType of [
+    '',
+    'spell',
+    'hero',
+    'hero_skin',
+    'pet',
+    'coin',
+    'timewarped',
+    'constructed',
+    'quest',
+  ]) {
+    const keys = sortKeys[sortGroup(cardType)];
+    const columns = catalogColumns(cardType);
+    assert.deepEqual(
+      columns.filter(column => column.sortable).map(column => column.key),
+      keys.filter(key => key !== nameKey && columns.some(column => column.key === key)),
+      cardType || 'battlegrounds',
+    );
+  }
+});
+
+test('computed columns (type, class, flags, formats) are not sortable', () => {
+  const flags = (cardType: string) =>
+    Object.fromEntries(catalogColumns(cardType).map(column => [column.key, column.sortable]));
+  assert.equal(flags('constructed').class, false);
+  assert.equal(flags('constructed').formats, false);
+  assert.equal(flags('').golden, false);
+  assert.equal(flags('').type, false);
+  assert.equal(flags('constructed').mana_cost, true);
+  assert.equal(flags('constructed').updated, true);
+});
+
+test('an unknown or inherited card type reads the Battlegrounds table, as the PHP list does', async () => {
+  const { sortGroup } = await import('../lib/catalog-columns.ts');
+  assert.deepEqual(
+    ['nope', 'constructor', '__proto__', 'minion'].map(sortGroup),
+    Array(4).fill('battleground'),
+  );
+  assert.equal(sortGroup('quest'), 'library');
+  assert.equal(sortGroup('constructed'), 'constructed');
+});
+
+test('the DBF column is called «Код DBF», as everywhere else in the panel', () => {
+  assert.ok(labels('pet').includes('Код DBF'));
+  for (const cardType of ['', 'hero', 'hero_skin', 'pet', 'coin', 'timewarped', 'constructed', 'quest'])
+    assert.equal(labels(cardType).includes('DBF'), false, cardType);
+});

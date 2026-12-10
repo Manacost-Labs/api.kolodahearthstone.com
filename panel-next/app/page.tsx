@@ -2,7 +2,7 @@ import { getPage, getSession, serverData } from '@/lib/backend';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { matchesCard } from '@/lib/card-detail';
-import { catalogView, defaultPageSize } from '@/lib/catalog-state';
+import { backendQuery, catalogView, defaultPageSize } from '@/lib/catalog-state';
 import { cardLangCookieName, redirectLang } from '@/lib/card-locale';
 import { Catalog } from '@/components/Catalog';
 import { AnalyticsModulePage } from '@/components/AnalyticsModulePage';
@@ -78,7 +78,8 @@ export default async function Page({
   // ?card= is client state for the inspector; PHP does not need it.
   const cardParam = query.get('card') || '';
   query.delete('card');
-  const data = await getPage(query);
+  // The catalogue's sort is `rows_sort`/`rows_dir` in the address and `sort`/`dir` for the PHP list.
+  const data = await getPage(action === 'list' ? backendQuery(query) : query);
   let focus: Row | null = null;
   if (cardParam && data.action === 'list' && !data.records.some(row => matchesCard(row, cardParam))) {
     // PHP search is a LIKE match, so look the card up and keep only the exact identifier.

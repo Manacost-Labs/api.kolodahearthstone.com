@@ -732,6 +732,30 @@ export const server = http.createServer(async (req, res) => {
       (!input.get('creature_type') || row.creature_type === input.get('creature_type')) &&
       (!input.get('tier') || row.tavern_tier === Number(input.get('tier'))),
   );
+  // `sort`/`dir` as panel/lib/catalog_sort.php reads them: a whitelisted column, empty values last in both directions.
+  const sortFields = {
+    name: row => row.name_ru || row.name,
+    card_id: row => row.card_id,
+    updated: row => row.updated_at,
+    mana_cost: row => row.mana_cost,
+    tavern_tier: row => row.tavern_tier,
+    attack: row => row.attack,
+    health: row => row.health,
+    rarity: row => row.rarity,
+    card_set: row => row.card_set,
+  };
+  const sortField = Object.hasOwn(sortFields, input.get('sort') || '') ? sortFields[input.get('sort')] : null;
+  if (sortField) {
+    const sign = input.get('dir') === 'desc' ? -1 : 1;
+    const empty = value => value === null || value === undefined || value === '';
+    filtered.sort((a, b) => {
+      const x = sortField(a);
+      const y = sortField(b);
+      if (empty(x) || empty(y)) return Number(empty(x)) - Number(empty(y));
+      if (typeof x === 'number' && typeof y === 'number') return sign * (x - y);
+      return sign * String(x).localeCompare(String(y), 'ru', { numeric: true });
+    });
+  }
   const totalPages = Math.max(1, Math.ceil(filtered.length / perPage));
   const page = Math.min(totalPages, Math.max(1, Number(input.get('page') || 1)));
   const data = {

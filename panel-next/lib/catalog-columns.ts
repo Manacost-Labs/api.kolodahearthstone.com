@@ -11,7 +11,14 @@ export type Cell =
   | { kind: 'check'; value: boolean }
   | { kind: 'time'; value: unknown }
   | { kind: 'pills'; value: string[] };
-export type Column = { key: string; label: string; numeric?: boolean; cell: (row: Row) => Cell };
+export type Column = {
+  key: string;
+  label: string;
+  numeric?: boolean;
+  /** The server can order the whole section by this column (`sort` in panel/lib/catalog_sort.php). */
+  sortable?: boolean;
+  cell: (row: Row) => Cell;
+};
 
 const LIBRARY_TYPES = ['anomaly', 'quest', 'darkmoon_prize', 'reward', 'trinket'];
 
@@ -56,7 +63,7 @@ const label = (table: Record<string, string>, value: unknown) =>
   blank(value) ? '' : slugLabel(table, value);
 
 const cardId = codeColumn('card_id', 'ID карты');
-const dbf = codeColumn('dbf', 'DBF');
+const dbf = codeColumn('dbf', 'Код DBF');
 const updated: Column = {
   key: 'updated',
   label: 'Обновлено',
@@ -199,7 +206,38 @@ const library = (): Column[] => [
   updated,
 ];
 
+/** The first column (picture and name) is shared by every category and sorts by the shown name. */
+export const nameKey = 'name';
+
+export type SortGroup =
+  'battleground' | 'hero' | 'hero_skin' | 'pet' | 'coin' | 'timewarped' | 'constructed' | 'library';
+
+/**
+ * Columns the server can order the whole section by, per table. Only columns whose value is a database column
+ * of that table: the type, class and flag columns are computed on the page, so a sort there would be a guess.
+ * Equal to `catalog_sort_groups()` in panel/lib/catalog_sort.php (tests/fixtures/catalog-sort-keys.json).
+ */
+export const sortKeys: Record<SortGroup, readonly string[]> = {
+  battleground: [nameKey, 'card_id', 'tavern_tier', 'attack', 'health', 'in_pool', 'duos_only', 'updated'],
+  hero: [nameKey, 'card_id', 'armor', 'duos_armor', 'updated'],
+  hero_skin: [nameKey, 'card_id', 'class', 'character_name', 'rarity', 'category', 'release_date', 'updated'],
+  pet: [nameKey, 'pet_name', 'level', 'card_id', 'dbf', 'release_date', 'updated'],
+  coin: [nameKey, 'card_id', 'name_en', 'artist', 'cosmetic_sort_order', 'release_date', 'updated'],
+  timewarped: [nameKey, 'card_id', 'tavern_tier', 'cost', 'attack', 'health', 'updated'],
+  constructed: [nameKey, 'card_id', 'mana_cost', 'attack', 'health', 'rarity', 'card_set', 'updated'],
+  library: [nameKey, 'card_id', 'tier', 'group', 'mana_cost', 'in_pool', 'updated'],
+};
+
+/** The table the PHP list reads for this `card_type` (an unknown type is the Battlegrounds cards, as in PHP). */
+export function sortGroup(cardType: string): SortGroup {
+  if (LIBRARY_TYPES.includes(cardType)) return 'library';
+  return Object.hasOwn(categories, cardType) ? (cardType as SortGroup) : 'battleground';
+}
+
 export function catalogColumns(cardType: string, tribes: Record<string, string> = {}): Column[] {
-  if (LIBRARY_TYPES.includes(cardType)) return library();
-  return categories[cardType]?.() ?? battlegrounds(cardType, tribes);
+  const list = LIBRARY_TYPES.includes(cardType)
+    ? library()
+    : (categories[cardType]?.() ?? battlegrounds(cardType, tribes));
+  const keys = sortKeys[sortGroup(cardType)];
+  return list.map(column => ({ ...column, sortable: keys.includes(column.key) }));
 }

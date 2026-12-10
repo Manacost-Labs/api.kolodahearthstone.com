@@ -483,6 +483,197 @@ export default async function verify(page, root, output) {
   await page.keyboard.press('Escape');
   await plain.waitFor({ state: 'detached' });
   checks.cardGallery = true;
+  // ---- Table view (#243): the server orders the whole section, «Колонки», «Карта», «Код DBF» ----
+  const tableRows = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('.catalog-table tbody tr')].map(row => ({
+        name: row.querySelector('.row-name strong')?.textContent?.trim() ?? '',
+        cells: [...row.querySelectorAll('td')].map(cell => cell.textContent?.trim() ?? ''),
+      })),
+    );
+  const columnTexts = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('.catalog-table thead th')].map(th => th.textContent.trim()),
+    );
+  const sortOf = () =>
+    page.evaluate(() => {
+      const th = document.querySelector(
+        '.catalog-table thead th[aria-sort="ascending"], .catalog-table thead th[aria-sort="descending"]',
+      );
+      return th ? th.textContent.trim() + ':' + th.getAttribute('aria-sort') : '';
+    });
+  const tableQuery = 'card_type=constructed&view=list';
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await load(tableQuery + '&per_page=150');
+  const everyName = (await tableRows()).map(row => row.name);
+  const collator = new Intl.Collator('ru', { numeric: true });
+  const sortedNames = [...everyName].sort(collator.compare);
+  await load(tableQuery + '&per_page=5');
+  const defaultFirstPage = (await tableRows()).map(row => row.name);
+  ensure(everyName.length > 10, 'The fixture section has one page only');
+  ensure(
+    !defaultFirstPage.includes(sortedNames.at(-1)),
+    'The end of the alphabet is on the first page by default: the check proves nothing',
+  );
+  const headers = await columnTexts();
+  ensure(headers[0] === 'Карта', 'The first column is called «Карта»: ' + headers[0]);
+  ensure(!headers.includes('DBF'), 'A bare «DBF» header');
+  const nameHeader = page.locator('.catalog-table thead th').first().getByRole('button', { name: 'Карта' });
+  await nameHeader.click();
+  await settled();
+  ensure(
+    query(page.url()).get('rows_sort') === 'name' && query(page.url()).get('rows_dir') === 'asc',
+    'Address after the first click: ' + page.url(),
+  );
+  ensure((await sortOf()) === 'Карта:ascending', 'aria-sort after the first click: ' + (await sortOf()));
+  ensure(
+    (await tableRows())[0].name === sortedNames[0],
+    'The first page does not start with the start of the alphabet of the whole section',
+  );
+  await nameHeader.click();
+  await settled();
+  ensure(query(page.url()).get('rows_dir') === 'desc', 'The second click did not flip the direction');
+  ensure((await sortOf()) === 'Карта:descending', 'aria-sort after the second click');
+  ensure(
+    (await tableRows())[0].name === sortedNames.at(-1),
+    'Descending does not start with the end of the whole alphabet: ' + (await tableRows())[0].name,
+  );
+  ensure(
+    (await page.locator('.catalog-table thead th[aria-sort="descending"] svg').count()) === 1,
+    'No arrow on the sorted header',
+  );
+  ensure(
+    (await page.locator('.catalog-table thead th[aria-sort="none"]').count()) > 3,
+    'Other headers are not aria-sort none',
+  );
+  // Reload and Back/Forward keep the order; a page change keeps it too.
+  await page.reload();
+  await settled();
+  ensure((await tableRows())[0].name === sortedNames.at(-1), 'Reload lost the order');
+  ensure((await sortOf()) === 'Карта:descending', 'Reload lost aria-sort');
+  await page.getByRole('button', { name: 'Следующая страница' }).click();
+  await settled();
+  ensure(
+    query(page.url()).get('rows_sort') === 'name' && query(page.url()).get('page') === '2',
+    'Paging dropped the order: ' + page.url(),
+  );
+  ensure(
+    (await tableRows())[0].name === sortedNames.at(-6),
+    'Page 2 is not the next five of the descending order',
+  );
+  // Back is a navigation of its own: wait for the address first, then for the result to settle.
+  const sorted = direction =>
+    page.waitForFunction(
+      value => document.querySelector('.catalog-table thead th[aria-sort="' + value + '"]'),
+      direction,
+    );
+  await page.goBack();
+  await page.waitForFunction(() => !location.search.includes('page=2'));
+  await settled();
+  await sorted('descending');
+  ensure((await tableRows())[0].name === sortedNames.at(-1), 'Back lost the order');
+  await page.goBack();
+  await page.waitForFunction(() => location.search.includes('rows_dir=asc'));
+  await settled();
+  await sorted('ascending');
+  ensure((await tableRows())[0].name === sortedNames[0], 'Back to the ascending click lost the order');
+  await page.goForward();
+  await page.waitForFunction(() => location.search.includes('rows_dir=desc'));
+  await settled();
+  await sorted('descending');
+  ensure((await tableRows())[0].name === sortedNames.at(-1), 'Forward lost the order');
+  checks.tableSortsWholeSection = true;
+  // Empty values come last in both directions («Мана»: only the first two cards have one).
+  await load(tableQuery + '&per_page=150');
+  const manaHeader = page.locator('.catalog-table thead th').filter({ hasText: 'Мана' }).getByRole('button');
+  for (const direction of ['asc', 'desc']) {
+    await manaHeader.click();
+    await settled();
+    ensure(query(page.url()).get('rows_dir') === direction, 'Mana click ' + direction + ': ' + page.url());
+    const mana = (await tableRows()).map(row => row.cells[3]);
+    const filled = mana.filter(value => value !== '—');
+    ensure(filled.length > 0 && filled.length < mana.length, 'The fixture needs both filled and empty mana');
+    ensure(
+      mana.slice(0, filled.length).every(value => value !== '—') &&
+        mana.slice(filled.length).every(value => value === '—'),
+      'Empty mana is not last when ' + direction + ': ' + mana.join(','),
+    );
+    const edge = direction === 'asc' ? Math.min(...filled.map(Number)) : Math.max(...filled.map(Number));
+    ensure(Number(mana[0]) === edge, 'Mana order ' + direction);
+  }
+  // A column the server cannot sort has no button, and an unknown rows_sort is ignored.
+  ensure(
+    (await page
+      .locator('.catalog-table thead th')
+      .filter({ hasText: 'Форматы' })
+      .getByRole('button')
+      .count()) === 0,
+    'Formats has a sort button',
+  );
+  await load(tableQuery + '&per_page=5&rows_sort=nope%27%3B--&rows_dir=desc');
+  ensure((await sortOf()) === '', 'An unknown sort column is marked as sorted');
+  checks.tableEmptyLast = true;
+  // «Колонки»: hide and return a column; the first one is not on the list.
+  await load(tableQuery);
+  const columnsButton = page.getByRole('button', { name: /Колонки/ });
+  await columnsButton.click();
+  const menuNames = (await page.getByRole('menuitemcheckbox').allInnerTexts()).map(text => text.trim());
+  ensure(
+    !menuNames.includes('Карта') && menuNames.includes('Обновлено') && menuNames.includes('Мана'),
+    'Columns menu: ' + menuNames.join(' | '),
+  );
+  await page.getByRole('menuitemcheckbox', { name: 'Обновлено' }).click();
+  await page.keyboard.press('Escape');
+  const afterHide = await columnTexts();
+  ensure(!afterHide.includes('Обновлено'), 'The hidden column is still shown');
+  ensure(afterHide[0] === 'Карта', 'The first column went missing');
+  ensure(/−1/.test(await columnsButton.innerText()), 'The trigger does not count the hidden columns');
+  ensure(
+    (await page.locator('.catalog-table tbody tr').first().locator('td').count()) === afterHide.length - 1,
+    'Cells and headers disagree after hiding',
+  );
+  await columnsButton.click();
+  await page.getByRole('menuitemcheckbox', { name: 'Обновлено' }).click();
+  await page.keyboard.press('Escape');
+  ensure((await columnTexts()).includes('Обновлено'), 'The column did not return');
+  checks.tableColumnsMenu = true;
+  // Width: «Обновлено» is whole inside the frame at 1440, or the table says it scrolls sideways.
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await load(tableQuery);
+    const reach = await page.evaluate(() => {
+      const box = document.querySelector('.catalog-table');
+      const head = [...box.querySelectorAll('thead th')].find(th => th.textContent.trim() === 'Обновлено');
+      return {
+        wide: box.scrollWidth > box.clientWidth + 1,
+        whole: head.getBoundingClientRect().right <= box.getBoundingClientRect().right + 1,
+        hint: Boolean(document.querySelector('.catalog-scroll-hint')),
+        page: document.documentElement.scrollWidth > innerWidth,
+      };
+    });
+    ensure(!reach.page, 'The page scrolls sideways at ' + width);
+    ensure(
+      reach.hint === reach.wide,
+      'The scroll hint disagrees with the table at ' + width + ': ' + JSON.stringify(reach),
+    );
+    ensure(reach.whole || reach.hint, 'Обновлено is cut off and the table does not say it scrolls');
+    await page.screenshot({ path: output + '/catalog-table-' + width + '.png' });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  checks.tableWidth = true;
+  // The DBF column of another section is called «Код DBF».
+  await load('card_type=pet&view=list');
+  ensure((await columnTexts()).includes('Код DBF'), 'Pet columns: ' + (await columnTexts()).join(' | '));
+  // A card that is not there leaves no ?tab=history behind that nobody sees.
+  await page.goto(root + '/?view=grid&card=NO_SUCH_CARD_999&tab=history');
+  await settled();
+  await page.waitForFunction(() => !location.search.includes('tab='));
+  ensure(
+    query(page.url()).get('tab') === null,
+    'The history tab stayed in the address of a missing card: ' + page.url(),
+  );
+  ensure(!(await page.getByRole('dialog').count()), 'A dialog opened for a missing card');
+  checks.missingCardTab = true;
   await page.goto(root + '/?view=tiles&q=__fixture_error__');
   await page.getByRole('heading', { name: 'Не удалось загрузить панель' }).waitFor();
   ensure(
@@ -514,7 +705,7 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
   const output = process.env.PANEL_QA_OUTPUT || '/tmp/koloda-panel-ux-browser';
   await mkdir(output, { recursive: true });
   const cli = process.env.PLAYWRIGHT_CLI || 'playwright-cli';
-  const session = 'catalog-regression';
+  const session = process.env.PLAYWRIGHT_SESSION || 'catalog-regression';
   const command = (...args) => {
     const result = spawnSync(cli, ['-s=' + session, ...args], { encoding: 'utf8' });
     if (result.status !== 0) throw Error(result.stdout + '\n' + result.stderr);

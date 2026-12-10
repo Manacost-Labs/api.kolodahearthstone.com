@@ -1,4 +1,6 @@
+import { sortGroup, sortKeys } from './catalog-columns.ts';
 import { queryHref } from './model.ts';
+import { readDirection } from './table-sort.ts';
 
 export type CatalogView = 'grid' | 'list' | 'tiles';
 export function catalogView(value: string | null): CatalogView {
@@ -28,10 +30,58 @@ export function catalogHref(query: string, changes: Record<string, string | numb
   if (type !== 'hero_skin') next.delete('rarity');
   if (!['hero', 'hero_skin', 'pet', 'constructed'].includes(type)) next.delete('media');
   if (next.get('view') === 'tiles') next.set('per_page', '15');
+  // The table's order (rows_sort, rows_dir) belongs to one table: another section has other columns, and only
+  // the table view has headers to show it.
+  if ('card_type' in changes || next.get('view') !== 'list') {
+    next.delete('rows_sort');
+    next.delete('rows_dir');
+  }
   // A bare `/` is the overview, so a catalogue address with no parameter left names its action.
   return '/?' + (next.size ? next.toString() : 'action=list');
 }
 
 export function catalogPreferenceCookie(view: CatalogView) {
   return `hs_catalog_view=${view}; Path=/; Max-Age=31536000; SameSite=Lax`;
+}
+
+export type CatalogSort = { key: string; desc: boolean };
+
+/** The table's order from the address: a column the section's table can sort by, else none (`name`, `asc` by default). */
+export function catalogSort(
+  params: { get(name: string): string | null },
+  cardType: string,
+): CatalogSort | null {
+  const key = params.get('rows_sort') ?? '';
+  if (!sortKeys[sortGroup(cardType)].includes(key)) return null;
+  return { key, desc: readDirection(params.get('rows_dir')) === 'desc' };
+}
+
+/** The sort a click on a header asks for: a new column starts ascending, the same column flips direction. */
+export function nextSort(current: CatalogSort | null, key: string): Record<string, string> {
+  return { rows_sort: key, rows_dir: current?.key === key && !current.desc ? 'desc' : 'asc' };
+}
+
+/** The address as the PHP list reads it: the table's order travels as `sort` and `dir`. */
+export function backendQuery(query: URLSearchParams): URLSearchParams {
+  const next = new URLSearchParams(query);
+  next.delete('rows_sort');
+  next.delete('rows_dir');
+  const sort = query.get('rows_sort');
+  if (sort) {
+    next.set('sort', sort);
+    next.set('dir', readDirection(query.get('rows_dir')));
+  }
+  return next;
+}
+
+/** A filter chip's address (built by PHP from its own parameters) in the panel's terms: the order stays as `rows_*`. */
+export function chipQuery(chipHref: string, sort: CatalogSort | null): string {
+  const next = new URLSearchParams(chipHref.split('?')[1] || '');
+  next.delete('sort');
+  next.delete('dir');
+  if (sort) {
+    next.set('rows_sort', sort.key);
+    next.set('rows_dir', sort.desc ? 'desc' : 'asc');
+  }
+  return next.toString();
 }

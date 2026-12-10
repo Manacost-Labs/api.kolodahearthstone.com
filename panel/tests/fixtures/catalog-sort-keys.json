@@ -1,0 +1,10 @@
+{
+  "battleground": ["name", "card_id", "tavern_tier", "attack", "health", "in_pool", "duos_only", "updated"],
+  "hero": ["name", "card_id", "armor", "duos_armor", "updated"],
+  "hero_skin": ["name", "card_id", "class", "character_name", "rarity", "category", "release_date", "updated"],
+  "pet": ["name", "pet_name", "level", "card_id", "dbf", "release_date", "updated"],
+  "coin": ["name", "card_id", "name_en", "artist", "cosmetic_sort_order", "release_date", "updated"],
+  "timewarped": ["name", "card_id", "tavern_tier", "cost", "attack", "health", "updated"],
+  "constructed": ["name", "card_id", "mana_cost", "attack", "health", "rarity", "card_set", "updated"],
+  "library": ["name", "card_id", "tier", "group", "mana_cost", "in_pool", "updated"]
+}
