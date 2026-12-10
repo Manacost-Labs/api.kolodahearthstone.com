@@ -173,10 +173,9 @@
     background: var(--soft);
     color: var(--muted);
     font-size: var(--text-xs);
-    white-space: nowrap;
+    /* The text is capped in the component (chipLimit, full value in title); a long word still wraps, never clips. */
     max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
   .stats-filters-block:not([data-open]) .stats-filters {
     display: none;
