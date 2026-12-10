@@ -15,11 +15,11 @@ const page = async (search, action = 'analytics') => {
   const response = await fetch(origin + '/?action=' + action + search, { headers: { Cookie: cookie } });
   return { status: response.status, html: await response.text() };
 };
-// The registry modules `overview` and `providers` live on «Источники данных» (E25 S3, #190); the old
+// The registry modules `overview`, `sources` and `providers` live on «Источники данных» (E25 S3, #190); the old
 // `?action=analytics&stats=…` addresses answer with a page redirect to it.
-const sourcePages = { overview: '', providers: '&tab=costs' };
+const sourcePages = { overview: '', sources: '', providers: '&tab=costs' };
 // The page's heading is the name of its tab (as in the menu and the breadcrumb), not the registry title.
-const sourceHeadings = { overview: 'Все источники', providers: 'Расходы' };
+const sourceHeadings = { overview: 'Все источники', sources: 'Все источники', providers: 'Расходы' };
 const text = html =>
   html
     .replace(/<[^>]+>/g, ' ')

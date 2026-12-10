@@ -19,7 +19,7 @@ export default async function verify(page, root, output, fixture) {
       await page.getByRole('search', { name: 'Фильтры источников' }).waitFor();
     };
     const main = () => page.getByRole('main');
-    const items = () => main().getByRole('listitem');
+    const items = () => main().locator('li.sources-row');
     const overflow = () =>
       page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     const kpi = async label => {
@@ -62,6 +62,71 @@ export default async function verify(page, root, output, fixture) {
       'Sites: ' + sites,
     );
     checks.rows = true;
+
+    // 1b. Full spend and volume (S17 #220): collectors outside the registry by name, the parts of the volume, sums that agree.
+    const money = text => Number((/\$([\d.,]+)/.exec(text) ?? [])[1]?.replace(/,/g, ''));
+    const outside = main().locator('section.sources-outside');
+    await outside.getByRole('heading', { level: 2, name: 'Сборщики вне реестра' }).waitFor();
+    const collectors = await outside.locator('li').allInnerTexts();
+    ensure(collectors.length === 4, 'Four collectors outside the registry: ' + collectors.length);
+    ensure(
+      ['Радар баланса', 'HSGuru: каталог колод', 'HSReplay: арена по классам', 'Прочие сборщики'].every(
+        (name, index) => collectors[index].includes(name),
+      ),
+      'Collectors are named and the dearest is first: ' + collectors.join(' | '),
+    );
+    const outsideSum = collectors.reduce((sum, text) => sum + money(text), 0);
+    const groupSum = money(await outside.locator('.sources-group__sum').innerText());
+    ensure(
+      Math.abs(outsideSum - groupSum) < 0.015,
+      'Collectors add up to the group: ' + outsideSum + ' vs ' + groupSum,
+    );
+    const registrySum = (await items().allInnerTexts()).reduce(
+      (sum, text) => sum + money(/Расход за 30 дней[\s\S]*?(\$[\d.,]+)/.exec(text)?.[1] ?? ''),
+      0,
+    );
+    const costKpi = money(
+      await main().getByText('Расход за 30 дней, $', { exact: true }).first().locator('xpath=..').innerText(),
+    );
+    ensure(Math.abs(costKpi - (registrySum + groupSum)) < 0.03, 'KPI cost = rows + outside: ' + costKpi);
+    const volumeBlock = main().locator('section.sources-volume');
+    await volumeBlock.getByRole('heading', { level: 2, name: /^Из чего состоит объём/ }).waitFor();
+    const partNames = await volumeBlock.locator('article h3').allInnerTexts();
+    ensure(
+      partNames.join() === 'Картинки и арты,База каталога,Данные API',
+      'Volume parts: ' + partNames.join(),
+    );
+    ensure((await volumeBlock.getByText('Арты карт', { exact: true }).count()) === 1, 'Pictures by group');
+    ensure(
+      (await volumeBlock.getByText('Локализации', { exact: true }).count()) === 1,
+      'Database by section',
+    );
+    ensure(
+      (await volumeBlock.getByText('Разобранные матчи', { exact: true }).count()) === 1,
+      'API data by store',
+    );
+    const text = locator => locator.innerText();
+    const kpiText = async label =>
+      (await text(main().getByText(label, { exact: true }).first().locator('xpath=..')))
+        .split('\n')
+        .pop()
+        .trim();
+    const sourcesItem = await text(volumeBlock.locator('li', { hasText: 'Данные источников' }));
+    ensure(
+      sourcesItem.includes(await kpiText('Объём данных')),
+      'The sources item is the KPI «Объём данных»: ' + sourcesItem,
+    );
+    ensure(
+      (await volumeBlock.locator('h2 small').innerText()).includes(await kpiText('Всего занято')),
+      'The volume total is the KPI «Всего занято»',
+    );
+    ensure(
+      (await text(
+        volumeBlock.locator('article', { hasText: 'Картинки и арты' }).locator('header strong'),
+      )) === (await kpiText('Картинки и арты')),
+      'The pictures part is the KPI',
+    );
+    checks.fullCosts = true;
 
     // 2. The words of the page: no raw ids, no English statuses.
     const visible = await main().innerText();
@@ -128,7 +193,7 @@ export default async function verify(page, root, output, fixture) {
     ensure(page.url().includes('site=hsreplay'), 'Site in the address: ' + page.url());
     ensure(
       (await main().getByRole('heading', { level: 2 }).allInnerTexts())
-        .filter(name => !name.startsWith('Итоги'))
+        .filter(name => !name.startsWith('Итоги') && !name.startsWith('Из чего'))
         .join() === 'HSReplay',
       'One site',
     );
@@ -193,6 +258,33 @@ export default async function verify(page, root, output, fixture) {
     await page.getByRole('heading', { level: 1, name: 'Расходы', exact: true }).waitFor();
     checks.drawer = true;
 
+    // 7b. `source=<id>`: an exact filter (the search `rows_q` matches substrings). One row, its details open at once,
+    // no raw id in the visible text; it is cleared like the other filters.
+    await open('&source=fixture_source_03&rows_q=Герои');
+    const only = page.getByRole('dialog', { name: title });
+    await only.waitFor();
+    ensure((await items().count()) === 1, 'One source for source=: ' + (await items().count()));
+    ensure(
+      (await main()
+        .getByText(/Показано 1 из 14 источников/)
+        .count()) === 1,
+      'The count names the filter',
+    );
+    const shownText = (await main().innerText()) + (await only.innerText());
+    ensure(!/fixture_source_03|\b[a-z]+_[a-z0-9_]+\b/.test(shownText), 'A raw id for source=');
+    ensure(page.url().includes('source=fixture_source_03'), 'The address keeps source=');
+    await page.keyboard.press('Escape');
+    await only.waitFor({ state: 'hidden' });
+    ensure((await items().count()) === 1, 'Closing the details keeps the filter');
+    await main().getByRole('button', { name: 'Сбросить' }).click();
+    ensure(
+      (await items().count()) === 14 && !page.url().includes('source='),
+      'Reset clears source=: ' + page.url(),
+    );
+    await open('&source=no_such_source');
+    await main().getByText('Ничего не найдено').waitFor();
+    checks.sourceFilter = true;
+
     // 8. One heading per tab, the name of the tab.
     for (const [tab, name] of [
       ['costs', 'Расходы'],
@@ -202,6 +294,18 @@ export default async function verify(page, root, output, fixture) {
       await page.getByRole('heading', { level: 1, name, exact: true }).waitFor();
       ensure((await page.getByRole('heading', { level: 1 }).count()) === 1, 'One h1 in ' + tab);
     }
+    await page.goto(root + '/?action=sources&tab=costs');
+    const costsOutside = page.getByRole('main').locator('section.sources-outside');
+    await costsOutside.getByRole('heading', { level: 2, name: 'Сборщики вне реестра' }).waitFor();
+    ensure(
+      (await costsOutside.getByText('Радар баланса', { exact: true }).count()) === 1,
+      'Costs tab names the collectors outside the registry',
+    );
+    const costsText = await page.getByRole('main').innerText();
+    ensure(
+      !/\b[a-z]+_[a-z0-9_]+\b/.test(costsText),
+      'A raw id on the costs tab: ' + costsText.match(/\b[a-z]+_[a-z0-9_]+\b/),
+    );
     checks.tabs = true;
 
     // 9. A failing module is a message with a way to ask again; the menu stays.
@@ -219,15 +323,61 @@ export default async function verify(page, root, output, fixture) {
       checks.failure = true;
     }
 
-    // 10. 1440 and 390: no horizontal scroll; the rows are cards on a phone.
-    for (const width of [1440, 390]) {
+    // 10. 1280, 1440 and 390: nothing scrolls sideways — not the page, not the list, not a table; the rows are cards on a phone.
+    // The widths of the page and of every scroll container inside it, as the owner sees them.
+    const sideways = () =>
+      page.evaluate(() => {
+        const wide = [...document.querySelectorAll('main *, #panel-main *')]
+          .filter(
+            node =>
+              !node.closest('.sr-only, .sources-cell__label, .ui-segmented-control__viewport') &&
+              getComputedStyle(node).overflowX !== 'visible' &&
+              node.scrollWidth > node.clientWidth + 1,
+          )
+          .map(node => node.tagName + '.' + node.className + ' +' + (node.scrollWidth - node.clientWidth));
+        const root = document.documentElement;
+        return {
+          page: root.scrollWidth - root.clientWidth,
+          wide,
+          tables: document.querySelectorAll('.table-scroll').length,
+        };
+      });
+    const noSideways = async where => {
+      const now = await sideways();
+      ensure(
+        now.page <= 0 && now.wide.length === 0,
+        'Scrolls sideways ' + where + ': ' + JSON.stringify(now),
+      );
+    };
+    for (const width of [1280, 1440, 390]) {
       await open('', width);
-      ensure((await overflow()) <= 0, 'Horizontal scroll at ' + width + ': ' + (await overflow()));
+      await noSideways('on the list at ' + width);
       const box = await items().first().boundingBox();
       ensure(box.x >= 0 && box.x + box.width <= width, 'Row is inside the screen at ' + width);
       await page.screenshot({ path: output + '/sources-' + width + '.png' });
       await page.screenshot({ path: output + '/sources-' + width + '-full.png', fullPage: true });
+      await page.goto(root + '/?action=sources&tab=costs');
+      await page.getByRole('heading', { level: 1, name: 'Расходы', exact: true }).waitFor();
+      // A real ledger has ids like `hsguru_meta_matrix:standard|diamond|black_empire_ban|on_coin`: the widest case.
+      await page.evaluate(() => {
+        for (const details of document.querySelectorAll('.provider-breakdowns details')) details.open = true;
+        for (const code of document.querySelectorAll('.provider-breakdowns code'))
+          code.textContent =
+            'hsguru_meta_matrix:standard|diamond|black_empire_ban|on_coin|going_first|past_week';
+      });
+      await noSideways('on the costs tab at ' + width);
+      await page.screenshot({ path: output + '/sources-costs-' + width + '-full.png', fullPage: true });
+      await page.goto(root + '/?action=sources&tab=runs');
+      await page.getByRole('heading', { level: 1, name: 'Запуски', exact: true }).waitFor();
+      await noSideways('on the runs tab at ' + width);
     }
+    // The old table of the module (13 columns) is gone: its address opens the list.
+    await page.goto(root + '/?action=analytics&stats=sources');
+    await page.getByRole('search', { name: 'Фильтры источников' }).waitFor();
+    ensure(
+      page.url().includes('action=sources') && !page.url().includes('stats='),
+      'Old address: ' + page.url(),
+    );
     await open('&rows=attention', 390);
     ensure((await overflow()) <= 0, 'Horizontal scroll with the filter at 390');
     checks.noScroll = true;

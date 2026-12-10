@@ -378,3 +378,96 @@ def test_by_source_partition_property(items) -> None:
     assert all(
         (row["source_id"] in {"a", "b", "c"}) == row["registered"] for row in out
     )
+
+
+def test_unregistered_splits_outside_registry_by_collector_prefix(ledger) -> None:
+    registry = _registry_ids()
+    record("decodo", status=200, content="x" * 10, cost=2, source_id=registry[0])
+    for variant in ("wild_all", "standard_all_patch_37.0.2"):
+        record(
+            "scrape_do",
+            status=200,
+            content="d" * 100,
+            cost=5,
+            source_id=f"hsguru_deck_catalog_{variant}",
+        )
+    record("decodo", status=403, cost=0, source_id="hsguru_deck_catalog_wild_all")
+    record("decodo", status=200, content="b" * 7, cost=1, source_id="balance_radar")
+    record("decodo", status=200, content="m" * 3, cost=1, source_id="mystery_job:page")
+    record("decodo", status=200, content="n" * 5, cost=1)  # no attribution
+
+    result = provider_usage.summary(days=7)
+    items = {item["prefix"]: item for item in result["unregistered"]}
+    assert set(items) == {"hsguru_deck_catalog", "balance_radar", "mystery_job", ""}
+    catalog = items["hsguru_deck_catalog"]
+    assert catalog["label_ru"] == "HSGuru: каталог колод"
+    assert (catalog["total"], catalog["failed"], catalog["bytes"]) == (3, 1, 200)
+    assert catalog["sources"] == 2
+    assert catalog["cost_units"] == 10
+    assert items["balance_radar"]["label_ru"] == "Радар баланса"
+    assert items["mystery_job"]["label_ru"] == "Прочие сборщики"
+    assert items[""]["label_ru"] == "Вызовы без указания источника"
+    outside = {i["source_id"]: i for i in result["by_source"]}[
+        provider_usage.OUTSIDE_REGISTRY
+    ]
+    for field in ("total", "success", "failed", "bytes", "cost_units"):
+        assert sum(i[field] for i in result["unregistered"]) == outside[field]
+    assert sum(i["cost_usd"] for i in result["unregistered"]) == pytest.approx(
+        outside["cost_usd"], abs=1e-3
+    )
+    assert [i["cost_usd"] for i in result["unregistered"]] == sorted(
+        (i["cost_usd"] for i in result["unregistered"]), reverse=True
+    )
+
+
+def test_unregistered_is_empty_when_everything_is_registered(ledger) -> None:
+    record("decodo", status=200, content="x", cost=1, source_id=_registry_ids()[0])
+    assert provider_usage.summary(days=7)["unregistered"] == []
+
+
+@settings(max_examples=60, deadline=None)
+@given(
+    st.lists(
+        st.tuples(
+            st.sampled_from(
+                [
+                    "a",
+                    "zzz",
+                    "",
+                    "hsguru_deck_catalog_wild_all",
+                    "hsguru_deck_catalog_standard_fallback",
+                    "balance_radar",
+                    "hsreplay_arena_class_pages_firecrawl_mage",
+                    "q:page",
+                ]
+            ),
+            st.sampled_from(["success", "failed"]),
+            st.integers(0, 10_000),
+            st.floats(0, 50, allow_nan=False),
+        ),
+        max_size=40,
+    )
+)
+def test_unregistered_sums_to_outside_registry_property(items) -> None:
+    prices = {"decodo": {"unit": "gb", "usd_per_unit": 0.5, "basis": "default"}}
+    data = [
+        {
+            "provider": "decodo",
+            "source_id": sid or None,
+            "outcome": outcome,
+            "duration_ms": 10,
+            "bytes": size,
+            "cost": cost,
+        }
+        for sid, outcome, size, cost in items
+    ]
+    out = provider_usage._unregistered(data, prices, {"a"})
+    outside = [r for r in data if r["source_id"] not in (None, "a")]
+    outside += [r for r in data if r["source_id"] is None]
+    assert len({row["prefix"] for row in out}) == len(out)
+    assert sum(row["total"] for row in out) == len(outside)
+    assert sum(row["bytes"] for row in out) == sum(r["bytes"] for r in outside)
+    assert sum(row["failed"] for row in out) == sum(
+        r["outcome"] == "failed" for r in outside
+    )
+    assert all(row["label_ru"] for row in out)

@@ -401,6 +401,57 @@ def _by_source(
     )
 
 
+# Collectors that spend provider budget but are not in ``SOURCES``: the longest
+# matching prefix of the ledger id names the collector in the panel.
+UNREGISTERED_LABELS_RU: dict[str, str] = {
+    "hsguru_deck_catalog": "HSGuru: каталог колод",
+    "balance_radar": "Радар баланса",
+    "hsreplay_arena_class_pages": "HSReplay: арена по классам",
+    "hsreplay_battlegrounds_comps": "HSReplay: составы Полей сражений",
+    "hsreplay_archetypes": "HSReplay: архетипы",
+    "hsreplay_sitemap": "HSReplay: карта сайта",
+}
+UNREGISTERED_OTHER_LABEL_RU = "Прочие сборщики"
+UNREGISTERED_NO_SOURCE_LABEL_RU = "Вызовы без указания источника"
+
+
+def _collector_prefix(source_id: str | None) -> str:
+    """Base id of an unregistered collector; ``""`` for calls without attribution."""
+    if not source_id:
+        return ""
+    base = source_id.split(":", 1)[0]
+    known = [p for p in UNREGISTERED_LABELS_RU if base.startswith(p)]
+    return max(known, key=len) if known else base
+
+
+def _collector_label(prefix: str) -> str:
+    if not prefix:
+        return UNREGISTERED_NO_SOURCE_LABEL_RU
+    return UNREGISTERED_LABELS_RU.get(prefix, UNREGISTERED_OTHER_LABEL_RU)
+
+
+def _unregistered(
+    rows: list[sqlite3.Row], prices: dict[str, dict[str, Any]], registry: set[str]
+) -> list[dict[str, Any]]:
+    """``_outside_registry`` split by collector prefix; rows add up to that line."""
+    groups: dict[str, list[sqlite3.Row]] = {}
+    for row in rows:
+        if _base_source_id(row["source_id"], registry) == OUTSIDE_REGISTRY:
+            groups.setdefault(_collector_prefix(row["source_id"]), []).append(row)
+    return sorted(
+        (
+            {
+                "prefix": prefix,
+                "label_ru": _collector_label(prefix),
+                "sources": len({row["source_id"] for row in group}),
+                **_aggregate(group, prices, with_unit=True),
+            }
+            for prefix, group in groups.items()
+        ),
+        key=lambda item: (-item["cost_usd"], -item["total"], item["prefix"]),
+    )
+
+
 def summary(
     *,
     days: int = 30,
@@ -416,6 +467,7 @@ def summary(
     if provider is not None and provider not in PROVIDERS:
         raise ValueError("unknown provider")
     prices = unit_prices()
+    registry = _registry_source_ids()
     clauses = ["day >= ?", "day <= ?"]
     params: list[Any] = [first_day.isoformat(), last_day.isoformat()]
     if provider:
@@ -492,6 +544,7 @@ def summary(
         "providers": providers,
         "daily": daily,
         "sources": sources,
-        "by_source": _by_source(rows, prices, _registry_source_ids()),
+        "by_source": _by_source(rows, prices, registry),
+        "unregistered": _unregistered(rows, prices, registry),
         "failure_reasons": failure_reasons,
     }
