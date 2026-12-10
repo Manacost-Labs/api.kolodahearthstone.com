@@ -83,7 +83,7 @@ function Head({ title, note, asOf }: { title: string; note?: ReactNode; asOf?: s
         {asOf ? (
           <>
             {note ? ' · ' : ''}
-            Данные на <Time value={asOf} />
+            Данные: <Time value={asOf} />
           </>
         ) : null}
       </span>

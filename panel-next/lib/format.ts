@@ -55,7 +55,10 @@ export function parseDate(value: unknown): Date | null {
   if (typeof value !== 'string' || !value.trim()) return null;
   const raw = value.trim();
   // MariaDB "YYYY-MM-DD HH:MM:SS" carries no zone; the stack stores UTC.
-  const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(raw) ? `${raw.replace(' ', 'T')}Z` : raw;
+  // The API also sends «YYYY-MM-DDTHH:MM:SS» without a zone (published_at): the same UTC, never the browser's zone.
+  const iso = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(raw)
+    ? `${raw.replace(' ', 'T')}Z`
+    : raw;
   const date = new Date(iso);
   return Number.isFinite(date.getTime()) ? date : null;
 }
@@ -63,6 +66,91 @@ export function parseDate(value: unknown): Date | null {
 export function formatDateTime(value: unknown): string {
   const date = parseDate(value);
   return date ? `${dateTimeFormatter.format(date)} UTC` : '—';
+}
+
+/** Calendar day (as a day number) of a moment in a zone: the base of «вчера» and «N дн. назад». */
+function dayNumber(date: Date, timeZone: string): number {
+  const parts = zoneFormatter(`ymd|${timeZone}`, {
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    timeZone,
+  }).formatToParts(date);
+  const part = (type: string) => Number(parts.find(item => item.type === type)?.value);
+  return Date.UTC(part('year'), part('month') - 1, part('day')) / 86400000;
+}
+
+/**
+ * Age of a moment for the panel: «только что», «5 мин назад», «2 ч назад», «вчера, 14:05», «3 дн. назад».
+ * With `timeZone` the days are calendar days of that zone (what the clock next to the age shows) and «вчера»
+ * carries the clock. Without it (server render, the zone is unknown) no calendar words are used: «1 дн. назад».
+ */
+export function formatAge(value: unknown, now: number = Date.now(), timeZone?: string): string {
+  return formatAgeParts(value, now, timeZone).text;
+}
+
+/** The age text and whether it already carries the clock («вчера, 11:45»), so a caller never guesses from the text. */
+export function formatAgeParts(
+  value: unknown,
+  now: number = Date.now(),
+  timeZone?: string,
+): { text: string; hasClock: boolean } {
+  const plain = (text: string) => ({ text, hasClock: false });
+  const date = parseDate(value);
+  if (!date) return plain('—');
+  const seconds = (now - date.getTime()) / 1000;
+  const distance = Math.abs(seconds);
+  if (distance < 45) return plain('только что');
+  const past = seconds > 0;
+  const wrap = (unit: string) => plain(past ? `${unit} назад` : `через ${unit}`);
+  // Whole units, rounded down: 59 min 30 s is «59 мин», never «60 мин»; 23 h 30 min is «23 ч».
+  if (distance < 3600) return wrap(`${Math.max(1, Math.floor(distance / 60))} мин`);
+  if (distance < 86400) return wrap(`${Math.floor(distance / 3600)} ч`);
+  const days = timeZone
+    ? Math.abs(dayNumber(new Date(now), timeZone) - dayNumber(date, timeZone))
+    : Math.floor(distance / 86400);
+  if (days === 1 && timeZone) {
+    const clock = clockFormatter(timeZone).format(date);
+    return { text: past ? `вчера, ${clock}` : `завтра, ${clock}`, hasClock: true };
+  }
+  if (days < 30) return wrap(`${Math.max(1, days)} дн.`);
+  const exactDays = Math.floor(distance / 86400);
+  if (exactDays < 360) return wrap(`${Math.max(1, Math.floor(exactDays / 30))} мес.`);
+  return wrap(`${Math.max(1, Math.floor(exactDays / 365))} г.`);
+}
+
+const zoneFormatters = new Map<string, Intl.DateTimeFormat>();
+function zoneFormatter(key: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  let formatter = zoneFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, options);
+    zoneFormatters.set(key, formatter);
+  }
+  return formatter;
+}
+const clockFormatter = (timeZone: string) =>
+  zoneFormatter(`clock|${timeZone}`, { hour: '2-digit', minute: '2-digit', hour12: false, timeZone });
+
+/** «09 дек., 14:00» in the given zone (the viewer's by default); the year appears only when it is not the current one. */
+export function formatLocalDateTime(
+  value: unknown,
+  timeZone?: string,
+  now: number = Date.now(),
+  withClock = true,
+): string {
+  const date = parseDate(value);
+  if (!date) return '—';
+  const zone = timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const yearOf = (moment: Date) =>
+    zoneFormatter(`year|${zone}`, { year: 'numeric', timeZone: zone }).format(moment);
+  const withYear = yearOf(date) !== yearOf(new Date(now));
+  return zoneFormatter(`dt|${withYear}|${withClock}|${zone}`, {
+    day: '2-digit',
+    month: 'short',
+    ...(withYear ? { year: 'numeric' } : {}),
+    ...(withClock ? { hour: '2-digit', minute: '2-digit', hour12: false } : {}),
+    timeZone: zone,
+  }).format(date);
 }
 
 export function formatDay(value: unknown): string {

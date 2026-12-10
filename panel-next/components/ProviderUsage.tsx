@@ -226,7 +226,7 @@ export function ProviderUsage({ data }: { data: unknown }) {
         <span>Сутки в UTC</span>
         {Boolean(usage.first_recorded_at) && (
           <span>
-            Учёт ведётся с <Time value={usage.first_recorded_at} />
+            Учёт начат: <Time value={usage.first_recorded_at} />
           </span>
         )}
         {Boolean(usage.retention_days) && <span>Хранение {text(usage.retention_days)} дней</span>}
