@@ -301,24 +301,33 @@ These three PHP adapters are reachable only through the private
   PHP applies `offset` there and the real total exceeds the `limit` maximum):
   25 rows a page (the table's own page size), a Valyro `Pagination`
   («1–25 из 812»), the `page` URL parameter turned into `limit` and `offset`.
-  Every other module asks for its largest `limit`, never for `offset` (PHP
-  ignores it for `bg_minions` and `bg_heroes`), and the table pages on the
-  client; when the total is larger than the rows, a note says «Показаны первые
-  N из T». «Сбросить» shows only when a filter or the page differs from the
+  Every other module asks for its largest `limit`, never for `offset`, and the table pages on the
+  client (`bg_minions` and `bg_heroes` do apply `offset` in PHP, the panel just
+  does not send it); when the total is larger than the rows, a note says «Показаны первые
+  N из T». `bg_minions` and `bg_heroes` (solo) count `total` and the KPI after the
+  search `q` and before `limit`, so a search for «Imp» shows 3, not the size of
+  the catalog (they now also apply `offset`, but the panel still does not send it). «Сбросить» shows only when a filter or the page differs from the
   defaults. A module with a required filter and no value («Статистика карты»)
   shows the field and a «Выберите карту» hint instead of the KPI and table.
   `components/stats/ModuleView.tsx` is the empty slot for a module's own view.
 - «Колоды» (`decks`, `analytics_deck_rows`): the deck libraries
   (`hearthstone_decks`, `metastats_decks`, `vicious_syndicate_radars`) carry no
   games, and only some have a win rate, a format or a link, so the columns are Колода, Класс
-  (Russian), Формат (Стандарт / Вольный), Результат (`score`), Винрейт, Источник
+  (Russian), Формат (Стандарт / Вольный), «Победы–поражения» (`score`), Винрейт, Источник
   (the site: `site_name` from `/v1/sources`, cached 60 s; without it the
   dictionary of 8 sites by the id prefix), Добавлена, Ссылка and Код. The code
   is a `deck_code` column: a «Скопировать» button (`CopyButton` with `text`)
   that announces «Скопировано» and never prints the base64. The set of columns
-  is decided by the server from the library filter (`analytics_deck_columns`,
-  `ANALYTICS_DECK_SOURCE_NO_FIELDS`), never by the rows of the loaded page, so
-  it does not jump while paging; `DataTable` hides nothing (a dash in the
+  is decided by the server for the WHOLE filtered result (library, class, format
+  and search; `limit` and `offset` ignored), never by the rows of one page, so it
+  does not change while paging (E25): a column is shown iff some row of the result
+  can have a value for it (`analytics_deck_visible_columns`). Fast path: the
+  library rule (`analytics_deck_columns`, `ANALYTICS_DECK_SOURCE_NO_FIELDS`) for the
+  chosen library, or for the libraries that have rows in the filter (a one-row
+  `limit=1` request per library, `meta.count`). The win rate is checked on the
+  data with `min_win_rate=0&limit=1`. A failed check keeps the column, an empty
+  result keeps the header. A column that is «—» on a page while a later page has a
+  value is fine. `DataTable` hides nothing (a dash in the
   spend/volume columns of «Источники» is an answer). «Открыть» never breaks into
   letters and a date breaks only between the day and the time. The filter
   «Источник» is an `enum` of the three libraries with site names
