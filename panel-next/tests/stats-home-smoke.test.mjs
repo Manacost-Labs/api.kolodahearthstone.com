@@ -34,7 +34,8 @@ test('without `stats` the summary opens: four cards with a date, three rows and 
   assert.equal(status, 200);
   assert.ok(html.includes('<h1>Обзор</h1>'), 'heading');
   const cards = cardsOf(html);
-  assert.deepEqual(Object.keys(cards), ['standard', 'wild', 'bg', 'arena']);
+  // The HTML is streamed block by block: the source order is the order in which the modules answered; the browser puts them back in place.
+  assert.deepEqual(Object.keys(cards).sort(), ['arena', 'bg', 'standard', 'wild']);
   assert.equal(cards.standard.href, '/?action=analytics&stats=meta&format=standard');
   assert.equal(cards.wild.href, '/?action=analytics&stats=meta&format=wild');
   assert.equal(cards.bg.href, '/?action=analytics&stats=bg_heroes');
