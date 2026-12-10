@@ -68,14 +68,15 @@ export const sourceTabHref = (tab: SourceTab): string =>
 
 /**
  * The three old addresses of the source pages and where they live now (every other parameter stays):
- * `action=parsers` → `sources&tab=runs`; `analytics&stats=overview` → `sources`;
+ * `action=parsers` → `sources&tab=runs`; `analytics&stats=overview` and `analytics&stats=sources` → `sources`;
  * `analytics&stats=providers` → `sources&tab=costs`. Anything else: `null`, the address is current.
  */
 export function legacySourcesRedirect(query: URLSearchParams): string | null {
   const action = query.get('action');
   const next = new URLSearchParams(query);
   if (action === 'parsers') next.set('tab', 'runs');
-  else if (action === 'analytics' && query.get('stats') === 'overview') next.delete('tab');
+  else if (action === 'analytics' && ['overview', 'sources'].includes(query.get('stats') ?? ''))
+    next.delete('tab');
   else if (action === 'analytics' && query.get('stats') === 'providers') next.set('tab', 'costs');
   else return null;
   next.delete('stats');

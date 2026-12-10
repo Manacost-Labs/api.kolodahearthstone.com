@@ -294,6 +294,195 @@ export default async function verify(page, root, output) {
     await dialog.waitFor({ state: 'detached' });
   }
   checks.cardInspectorGroups = true;
+  // ---- card gallery (E25 S8): all versions of a card, lazily, with a keyboard -----------------------------
+  const until = async (label, fn, arg) => {
+    try {
+      await page.waitForFunction(fn, arg, { timeout: 10000 });
+    } catch {
+      throw Error('Timed out waiting for: ' + label);
+    }
+  };
+  const uploads = [];
+  page.on('request', request => {
+    if (request.url().startsWith('https://api.kolodahearthstone.com/uploads/'))
+      uploads.push(request.url().split('/uploads/')[1]);
+  });
+  await page.route('https://api.kolodahearthstone.com/**', route => {
+    const url = route.request().url();
+    if (/\.(webm|mp4)(\?|$)/.test(url)) return route.fulfill({ status: 404, body: '' });
+    return route.fulfill({
+      status: 200,
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="560"><rect width="400" height="560" rx="28" fill="#5b6fb0"/></svg>',
+    });
+  });
+  // Opening a card fetches no clip at all, whatever tab is shown (the «Изображения» tab used to preload them).
+  const clips = [];
+  page.on('request', request => {
+    if (/\.(webm|mp4)(\?|$)/.test(request.url())) clips.push(request.url());
+  });
+  const kinds = [
+    'Обычная',
+    'Полный арт',
+    'Горизонтальный арт',
+    'Золотая',
+    'Сигнатурная',
+    'Бриллиантовая',
+    'Золотая · анимация',
+    'Бриллиантовая · анимация',
+  ];
+  for (const [width, height] of [
+    [1440, 900],
+    [390, 844],
+  ]) {
+    await page.setViewportSize({ width, height });
+    uploads.length = 0;
+    clips.length = 0;
+    await load('card_type=constructed&view=grid&card=CORE_EX1_012');
+    const dialog = page.getByRole('dialog');
+    await dialog.waitFor();
+    const group = dialog.getByRole('radiogroup', { name: 'Арты карты' });
+    const options = group.getByRole('radio');
+    ensure((await options.count()) === kinds.length, 'Gallery thumbnails at ' + width);
+    ensure(
+      (await options.allInnerTexts()).map(text => text.trim()).join('|') === kinds.join('|'),
+      'Gallery captions: ' + (await options.allInnerTexts()).join('|'),
+    );
+    ensure(
+      (await options.first().getAttribute('aria-checked')) === 'true',
+      'The first picture is not chosen at ' + width,
+    );
+    const stage = dialog.locator('.inspector-art');
+    const stageSrc = () => stage.locator('img').first().getAttribute('src');
+    await stage.locator('img').first().waitFor();
+    ensure((await stageSrc()).endsWith('/cards/BG26_146.png'), 'Stage shows ' + (await stageSrc()));
+    // Lazy: the gallery has no clip until one is chosen, and no picture is requested twice.
+    ensure(clips.length === 0, 'Opening the card requested clips: ' + clips.join(', '));
+    ensure((await stage.locator('video').count()) === 0, 'A clip is in the stage before it was chosen');
+    const pictures = uploads.filter(name => !/\.(webm|mp4)/.test(name));
+    ensure(
+      new Set(pictures).size === pictures.length,
+      'A picture was requested twice: ' + pictures.join(', '),
+    );
+    ensure(!(await stage.evaluate(node => node.hasAttribute('data-golden'))), 'Golden background on plain');
+    for (const [name, file] of [
+      ['Золотая', 'CORE_EX1_012_gold.png'],
+      ['Сигнатурная', 'CORE_EX1_012_signature.png'],
+      ['Бриллиантовая', 'CORE_EX1_012_diamond.png'],
+      ['Горизонтальный арт', 'crop/CORE_EX1_012.jpg'],
+    ]) {
+      await group.getByRole('radio', { name, exact: true }).click();
+      await until(
+        'art in the stage after a click',
+        file => document.querySelector('.inspector-art img')?.getAttribute('src')?.endsWith(file),
+        file,
+      );
+    }
+    await group.getByRole('radio', { name: 'Золотая', exact: true }).click();
+    ensure(await stage.evaluate(node => node.hasAttribute('data-golden')), 'Golden has no golden background');
+    // A clip: still frame as poster, no autoplay, sound off.
+    await group.getByRole('radio', { name: 'Бриллиантовая · анимация', exact: true }).click();
+    const video = stage.locator('video');
+    await video.waitFor();
+    const clip = await video.evaluate(node => ({
+      poster: node.getAttribute('poster'),
+      src: node.getAttribute('src'),
+      muted: node.muted,
+      paused: node.paused,
+      autoplay: node.autoplay,
+      preload: node.preload,
+      label: node.getAttribute('aria-label'),
+    }));
+    ensure(clip.poster.endsWith('CORE_EX1_012_diamond.png'), 'Clip poster: ' + clip.poster);
+    ensure(clip.src.endsWith('CORE_EX1_012_diamond.webm'), 'Clip source: ' + clip.src);
+    ensure(
+      clip.muted && clip.paused && !clip.autoplay && clip.preload === 'none',
+      'Clip autoplays or has sound',
+    );
+    ensure(clip.label.includes('Бриллиантовая · анимация'), 'Clip has no name: ' + clip.label);
+    // Arrows inside the strip page through the arts and leave the card list alone ...
+    await group.getByRole('radio', { name: 'Обычная', exact: true }).focus();
+    await page.keyboard.press('ArrowRight');
+    ensure(
+      (await group.getByRole('radio', { name: 'Полный арт', exact: true }).getAttribute('aria-checked')) ===
+        'true',
+      'ArrowRight in the strip does not choose the next art',
+    );
+    ensure(
+      await page.evaluate(() => document.activeElement?.textContent?.includes('Полный арт')),
+      'Focus did not follow the chosen art',
+    );
+    await page.keyboard.press('End');
+    ensure(
+      (await options.last().getAttribute('aria-checked')) === 'true',
+      'End in the strip does not choose the last art',
+    );
+    await page.keyboard.press('ArrowRight');
+    ensure((await options.first().getAttribute('aria-checked')) === 'true', 'The strip does not wrap around');
+    ensure(query(page.url()).get('card') === 'CORE_EX1_012', 'Arrows in the strip changed the card');
+    ensure(
+      (await group.locator('[role=radio][tabindex="0"]').count()) === 1,
+      'The strip has not exactly one tab stop',
+    );
+    // ... and outside the strip they still page through the cards.
+    await dialog.getByRole('heading', { name: 'Параметры', exact: true }).click();
+    await page.keyboard.press('ArrowRight');
+    await until(
+      'next card after ArrowRight',
+      () =>
+        new URLSearchParams(location.search).get('card') !== 'CORE_EX1_012' &&
+        document.querySelector('dialog[open]')?.getAttribute('aria-label') !== 'Маг крови Талнос',
+    );
+    await page.keyboard.press('ArrowLeft');
+    await until(
+      'back to the card after ArrowLeft',
+      () => new URLSearchParams(location.search).get('card') === 'CORE_EX1_012',
+    );
+    // Large view: a second dialog; arrows page through the arts only; Escape closes just that dialog.
+    await dialog
+      .last()
+      .getByRole('button', { name: /^Открыть крупно/ })
+      .click();
+    await until('large view opened', () => document.querySelectorAll('dialog[open]').length === 2);
+    const zoomed = page.locator('dialog[open]').last();
+    const zoomLabel = () => zoomed.getAttribute('aria-label');
+    const first = await zoomLabel();
+    ensure(first.includes('Обычная'), 'Large view caption: ' + first);
+    ensure(await zoomed.locator('img.card-media__full').isVisible(), 'Large view has no picture');
+    await page.keyboard.press('ArrowRight');
+    ensure((await zoomLabel()).includes('Полный арт'), 'Arrow in the large view: ' + (await zoomLabel()));
+    ensure(query(page.url()).get('card') === 'CORE_EX1_012', 'Arrow in the large view moved the card');
+    if (width === 1440) await page.screenshot({ path: output + '/gallery-large-' + width + '.png' });
+    await page.keyboard.press('Escape');
+    await until('only the large view closed', () => document.querySelectorAll('dialog[open]').length === 1);
+    ensure(
+      !(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)),
+      'Gallery: horizontal scroll at ' + width,
+    );
+    ensure(
+      await group.evaluate(node => node.scrollWidth <= node.clientWidth),
+      'The strip overflows sideways at ' + width,
+    );
+    await group.getByRole('radio', { name: 'Бриллиантовая', exact: true }).click();
+    await until('diamond in the stage', () =>
+      document.querySelector('.inspector-art img')?.getAttribute('src')?.endsWith('_diamond.png'),
+    );
+    await page.screenshot({ path: output + '/gallery-' + width + '.png' });
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+  }
+  // A card with one picture: the picture alone, no empty thumbnails.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await load('card_type=constructed&view=grid&q=PLAIN&card=CORE_PLAIN_001');
+  const plain = page.getByRole('dialog');
+  await plain.waitFor();
+  await plain.locator('.inspector-art img').first().waitFor();
+  ensure((await plain.getByRole('radiogroup', { name: 'Арты карты' }).count()) === 0, 'One art has a strip');
+  ensure((await plain.locator('.card-media__option').count()) === 0, 'One art has thumbnails');
+  ensure((await plain.locator('.inspector-art img').count()) === 1, 'One art shows several pictures');
+  await page.keyboard.press('Escape');
+  await plain.waitFor({ state: 'detached' });
+  checks.cardGallery = true;
   await page.goto(root + '/?view=tiles&q=__fixture_error__');
   await page.getByRole('heading', { name: 'Не удалось загрузить панель' }).waitFor();
   ensure(

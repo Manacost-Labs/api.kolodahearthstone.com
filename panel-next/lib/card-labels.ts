@@ -1,7 +1,7 @@
 // Russian wording for HearthstoneJSON / Blizzard codes shown on a card: sets, keywords, spell schools.
 // One dictionary per kind; a code that is not here never reaches a badge (see `classifyMechanics`).
 // Every name is official ru-ru wording; tests/fixtures/card-labels-official.json keeps the source of each.
-// No official name (EXPERT1, WONDERS, KABAL, ...): the code stays out on purpose and shows as «(код)».
+// No official name (EXPERT1, KABAL, ...): the code stays out on purpose and shows as «(код)».
 
 const key = (value: unknown) =>
   String(value ?? '')
@@ -54,6 +54,7 @@ export const setLabels: Record<string, string> = {
   PATH_OF_ARTHAS: 'Путь Артаса',
   BE: 'Власть Темной Империи',
   ESCAPEFROM_VIOLET_HOLD: 'Побег из Аметистовой крепости',
+  WONDERS: 'Пещеры Времени',
 };
 
 /** Russian name of a set, or null for a code the dictionary does not know. */

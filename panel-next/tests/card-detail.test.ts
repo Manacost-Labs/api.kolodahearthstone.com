@@ -68,8 +68,7 @@ test('a battlegrounds minion becomes a curated detail', () => {
     detail.ids.map(id => id.value),
     ['BG_1', '101', 'BG_1_G', '201'],
   );
-  assert.deepEqual(detail.images.normal, ['/uploads/cards/BG_1.png', '/uploads/art/BG_1.jpg']);
-  assert.deepEqual(detail.images.golden, ['/uploads/golden/BG_1_G.png']);
+  assert.equal('images' in detail, false); // the pictures belong to lib/card-media.ts
 });
 
 test('constructed cards use their own text, mechanics and formats', () => {

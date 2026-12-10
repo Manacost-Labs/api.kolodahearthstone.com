@@ -361,3 +361,163 @@
     gap: var(--space-0-5);
   }
 }
+
+/* Collectors outside the registry (E25 S17): a group like the sites above, a row per collector. */
+.sources-outside {
+  margin-top: var(--space-4);
+}
+.sources-outside__hint,
+.sources-outside__empty {
+  margin: 0;
+  padding: var(--space-3) var(--space-4) 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.sources-outside__empty {
+  padding-bottom: var(--space-3);
+}
+.sources-outside__row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--line);
+  font-size: var(--text-sm);
+}
+.sources-outside__row:first-child {
+  border-top: 0;
+}
+.sources-outside__name {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--space-0-5);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sources-outside__name strong {
+  font-size: var(--text-md);
+}
+.sources-outside__name span,
+.sources-outside__load,
+.sources-outside__cost span:not(.sources-outside__bar) {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.sources-outside__load {
+  display: grid;
+  gap: var(--space-0-5);
+  font-variant-numeric: tabular-nums;
+}
+.sources-outside__cost {
+  display: grid;
+  gap: var(--space-0-5);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sources-outside__cost strong {
+  font-size: var(--text-md);
+}
+.sources-outside__bar,
+.sources-volume__bar {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+@container sources (min-width: 720px) {
+  .sources-outside__row {
+    grid-template-columns: 3fr 2fr 1.4fr;
+    align-items: start;
+  }
+  .sources-outside__name {
+    grid-column: auto;
+  }
+}
+
+/* «Из чего состоит объём» */
+.sources-volume {
+  margin-bottom: var(--space-4);
+}
+.sources-volume__parts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+.sources-volume__part {
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+.sources-volume__part header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+}
+.sources-volume__part h3 {
+  flex: 1 1 100%;
+  margin: 0;
+  font-size: var(--text-md);
+}
+.sources-volume__part header strong {
+  font-size: var(--text-lg);
+  font-variant-numeric: tabular-nums;
+}
+.sources-volume__part header span,
+.sources-volume__when {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.sources-volume__when {
+  margin: var(--space-1) 0 0;
+}
+.sources-volume__part ul {
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.sources-volume__part li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-0-5) var(--space-3);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.sources-volume__size {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sources-volume__bar {
+  grid-column: 1 / -1;
+  min-width: 2px;
+  opacity: 0.55;
+}
+@container sources (max-width: 960px) {
+  .sources-volume__parts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.sources-costs-outside {
+  container-type: inline-size;
+  container-name: sources;
+  margin-top: var(--space-6);
+}
+.sources-costs-outside .sources-outside {
+  margin-top: 0;
+}
+
+/* «Расходы»: a long source id in the breakdown table wraps instead of widening the page. */
+.sources-page__embedded .provider-breakdowns {
+  min-width: 0;
+}
+.sources-page__embedded .provider-breakdowns th,
+.sources-page__embedded .provider-breakdowns td,
+.sources-page__embedded .provider-breakdowns code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}

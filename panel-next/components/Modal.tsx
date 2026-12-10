@@ -50,8 +50,14 @@ export function Modal({
       className={wide ? 'modal modal--wide' : 'modal'}
       data-closing={closing || undefined}
       aria-label={title}
-      onClose={onClose}
+      // React bubbles the events of a dialog nested in this one (a large view of a picture) through the component
+      // tree: without stopPropagation closing the inner dialog would close this one too.
+      onClose={event => {
+        event.stopPropagation();
+        onClose();
+      }}
       onCancel={event => {
+        event.stopPropagation();
         event.preventDefault();
         close();
       }}

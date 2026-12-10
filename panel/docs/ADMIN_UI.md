@@ -112,6 +112,19 @@ These three PHP adapters are reachable only through the private
   column with a Russian label and a value without tags or markers; JSON blobs
   and service columns (`local_*`, `*_hash`, `referenced_tags_json`) stay in the
   “JSON API” tab.
+- Card gallery (card inspector, `lib/card-media.ts` + `components/CardMedia.tsx`):
+  the picture of a card is a big stage plus a strip of thumbnails, one per art
+  the record has: the render in the chosen language (“Рендер · EN”, first), “Обычная”,
+  “Полный арт”, “Горизонтальный арт”, “Золотая”, “Сигнатурная”, “Бриллиантовая”
+  and the animated ones (“… · анимация”). A link that several columns hold is
+  shown once; a card with a single picture has no strip. Only the chosen art
+  and the thumbnails are loaded (thumbnails are lazy); a clip is a `<video
+  controls muted preload="none">` with the still frame of its version as
+  `poster` and never autoplays. The strip is a radio group (`role=radio`): arrows,
+  Home and End choose an art and keep the focus in the strip, while the same arrows
+  outside it still page through the cards. “Открыть крупно” opens the chosen art
+  in a second dialog where the arrows page through the arts and Escape closes only
+  that dialog. The chosen version is kept while paging through cards.
 - Card language (catalogue and inspector): the “Язык карт” switch (RU · EN · PL
   · ES; accessible names “Русский”, “Английский”, “Польский”, “Испанский”)
   changes only card data: name, text, flavor and the render. The choice is
@@ -190,7 +203,9 @@ These three PHP adapters are reachable only through the private
   work in the browser and live in the address: `rows_q` (search over title,
   site, section, description, schedule; `q` is read too), `rows=attention`
   («Требуют внимания» = neither «Работает» nor «Отключён», the same number as
-  the KPI) or `status=<key>`, `site=<id or name>`, `sort=cost|storage|fresh`
+  the KPI) or `status=<key>`, `site=<id or name>`, `source=<source_id>` (exact
+  filter by id: one row and its details open at once, the id is never shown;
+  cleared with «Сбросить»), `sort=cost|storage|fresh`
   (default: worst status first). Under the filters «Показано N из M» names the
   rows and, while filtered, their cost and volume. Sources are grouped by site
   (count, cost and volume of the group); a row shows the title, what is
@@ -349,7 +364,45 @@ without data the value is «нет замера» and nothing is added to `warni
 The module answer has a top-level `storage_breakdown: [{label, bytes,
 measured_at}]` — pictures by folder («Картинки: …»), then the database by
 section («База каталога: …»: история карт, локализации, Поля сражений,
-конструкт, прочее) — empty when nothing is measured.
+конструкт, прочее) — empty when nothing is measured. It stays as it was;
+the page reads the grouped `volume` below.
+
+Full spend and volume (S17 #220). Three more top-level fields of the module:
+
+- `outside_registry: {requests, failed, traffic_bytes, cost_usd, items}` —
+  collectors that spend provider budget but are not in the registry
+  (`/ops/provider-usage` `by_source._outside_registry`), by name. `items` come
+  from the API field `unregistered` (`label_ru`; the same label merges), the
+  biggest spender first: `{label, sources, requests, failed, traffic_bytes,
+  cost_usd, share}` (`share` — part of `usage_totals.cost_usd`, 0..1). An old
+  API without `unregistered` gives one line «Сборщики вне реестра». `null`
+  when provider usage is unavailable. Not filtered by rows.
+- `usage_totals: {requests, failed, traffic_bytes, cost_usd}` — `totals` of the
+  provider API for the 30 days.
+- `volume: {total_bytes, complete, parts, missing}` — `parts` are `media`
+  («Картинки и арты», by group), `catalog` («База каталога», by section) and
+  `data` («Данные API»: «Данные источников» = sum of `by_source`, then the
+  shared stores of `/ops/storage-usage` by size). The items of a part add up to
+  its `bytes`; `total_bytes` is the sum of the parts, `null` (and the part in
+  `missing`) while one of them is not measured.
+
+On an unfiltered view the KPI requests, traffic and cost add the
+outside-registry line, so the cost KPI equals `usage_totals.cost_usd`
+(rounding apart); with a filter the KPI count the shown rows only. New KPI
+`storage_total` («Всего занято») = `volume.total_bytes` = `media` + `catalog_db`
++ the `/ops/storage-usage` total.
+
+Page (`panel-next/components/sources/SourcesOutside.tsx`, `SourcesVolume.tsx`):
+«Из чего состоит объём» (three parts, six biggest lines and «Ещё N» with the
+sum of the rest) between the KPI and the filters; the group «Сборщики вне
+реестра» after the site groups (hidden while filters are on) and the same block
+under the tab «Расходы». The old generic table of the module (`?action=analytics&stats=sources`, 13
+columns, scrolled sideways) is gone: that address redirects to the list, like
+`overview` and `providers`. A long source id in the breakdown table of «Расходы»
+wraps. `sources-browser.mjs` checks that neither the page nor a scroll
+container is wider than the screen at 1280, 1440 and 390 on all three tabs.
+`tests/sources-fixture-proxy.mjs` adds these fields to
+the shared fixture server for `sources-browser.mjs`.
 
 Row: `source_id` (links and filters only, never shown), `title`, `site`,
 `site_name`, `site_url`, `url`, `group`, `description`, `schedule`,
