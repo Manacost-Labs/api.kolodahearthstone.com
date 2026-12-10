@@ -254,7 +254,7 @@ function Card({ card }: { card: HomeCard }) {
       ) : card.status === 'empty' ? (
         <p className="stats-home__state">Нет данных за выбранный период</p>
       ) : (
-        <ol className="stats-home__top" aria-label={`Лидеры: ${card.columns[0]} и ${card.columns[1]}`}>
+        <ol className="stats-home__top">
           <li className="stats-home__cols" aria-hidden="true">
             <span>{card.columns[0]}</span>
             <span>{card.columns[1]}</span>

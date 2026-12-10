@@ -41,6 +41,13 @@ export default async function verify(page, root, fixture) {
     ensure(!/Доля · винрейт|Выбор · среднее место/.test(text), key + ': the old legend is back');
   }
   checks.sliceAndColumns = true;
+  // The tile link's accessible name keeps the leaders: an aria-label on the list used to replace them (#245 review).
+  for (const key of ['standard', 'wild', 'bg', 'arena']) {
+    const leader = (await card(key).locator('.stats-home__name b').first().innerText()).trim();
+    const named = card(key).and(page.getByRole('link', { name: leader }));
+    ensure((await named.count()) === 1, key + ': leader «' + leader + '» is missing from the tile link name');
+  }
+  checks.tileLinkName = true;
   const boxes = await page
     .locator('.stats-home__card')
     .evaluateAll(items =>
