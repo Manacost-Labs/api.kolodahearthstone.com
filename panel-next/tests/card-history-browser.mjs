@@ -206,6 +206,20 @@ export default async function verify(page, root, output, fixtures) {
     await page.goBack();
     await page.getByRole('dialog').waitFor({ state: 'detached' });
     equal(param(await search(), 'tab'), '', 'Back leaves no tab in the address');
+    // A card opened by a deep link: closing the window takes `tab` out of the address, by button and by Escape.
+    for (const how of ['button', 'escape']) {
+      await page.goto(root + '/?view=grid&card=BG_FIXTURE_1&tab=history');
+      await page.getByRole('dialog').waitFor();
+      await page.locator('.history-feed').waitFor();
+      if (how === 'button') await page.getByRole('button', { name: 'Закрыть' }).first().click();
+      else await page.keyboard.press('Escape');
+      await page.getByRole('dialog').waitFor({ state: 'detached' });
+      // The address is rewritten when React unmounts the window, a moment after the dialog is gone.
+      await page.waitForFunction(() => !location.search.includes('card='));
+      await page.waitForTimeout(300);
+      equal(param(await search(), 'tab'), '', 'tab left in the address after closing by ' + how);
+      equal(param(await search(), 'card'), '', 'card left in the address after closing by ' + how);
+    }
     checks.tabInAddress = true;
 
     // ---- the window keeps its height on both tabs --------------------------------------------------

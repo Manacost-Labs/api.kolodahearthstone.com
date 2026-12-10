@@ -110,8 +110,15 @@ export function CardHistory({
       Показать ещё
     </button>
   );
+  // Two versions of one minute would read alike: those get a version number.
+  const minutes = versions.map(version => formatLocalDateTime(version.observed_at));
   const versionLabel = (version: (typeof versions)[number]) =>
-    formatLocalDateTime(version.observed_at) + ' · ' + (eventNames[version.event] || version.event);
+    minutes[versions.indexOf(version)] +
+    ' · ' +
+    (eventNames[version.event] || version.event) +
+    (minutes.filter(minute => minute === minutes[versions.indexOf(version)]).length > 1
+      ? ` · №${version.version_id}`
+      : '');
   const select = (label: string, value: number, update: (value: number) => void) => (
     <label>
       <span>{label}</span>
