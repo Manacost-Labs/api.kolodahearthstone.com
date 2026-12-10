@@ -8,7 +8,8 @@ import {
   dataDate,
   homeCards,
   readNumber,
-  staleAfterMs,
+  cardSlice,
+  sourceNorm,
   topRows,
   type HomeCardDefinition,
 } from '../lib/stats-home.ts';
@@ -173,7 +174,7 @@ test('Arena: classes by pick rate with the win rate; without a pick rate only th
     ]),
     message: '',
   });
-  assert.equal(onlyWins.legend, 'Винрейт');
+  assert.deepEqual(onlyWins.columns, ['Выбор', 'Винрейт']);
   assert.deepEqual(
     onlyWins.rows.map(row => row.title),
     ['Маг', 'Охотник'],
@@ -197,20 +198,61 @@ test('a card with data: status, date, no stale flag for fresh data', () => {
   assert.equal(built.href, '/?action=analytics&stats=meta&format=standard');
 });
 
-test('data older than three days is marked stale; exactly three days is not', () => {
-  const at = (ms: number) =>
+test('the freshness note uses the norm of the source of the data, not a constant of the tile', () => {
+  const at = (ageHours: number, extra: Record<string, unknown> = {}, norm: number | null = 30) =>
     buildCard(
       card('arena'),
       {
         data: answer([{ class_name: 'Mage', win_rate: 50 }], {
-          meta: { updated_at: new Date(now - ms).toISOString() },
+          meta: { updated_at: new Date(now - ageHours * 3600_000).toISOString(), ...extra },
         }),
         message: '',
       },
       now,
-    ).stale;
-  assert.equal(at(staleAfterMs), false);
-  assert.equal(at(staleAfterMs + 1000), true);
+      { staleAfterHours: norm },
+    );
+  assert.equal(at(30).stale, false);
+  assert.equal(at(30).freshness?.label, 'данные свежие');
+  const old = at(48);
+  assert.equal(old.stale, true);
+  assert.equal(old.freshness?.label, 'данные 2-дневной давности');
+  assert.equal(at(48, { stale: true }).freshness?.label, 'данные 2-дневной давности · источник на резерве');
+  assert.equal(at(1, { stale_cache: true }).freshness?.label, 'источник на резерве');
+  // No norm for the source: the tile does not make one up, only the reserve flag warns.
+  assert.equal(at(24 * 30, {}, null).stale, false);
+  assert.equal(at(24 * 30, { stale: true }, null).freshness?.label, 'источник на резерве');
+});
+
+test('the norm comes from the row of the source named in meta.source_id', () => {
+  const rows = [
+    { source_id: 'a', stale_after_hours: 24 },
+    { source_id: 'b', stale_after_hours: 30 },
+    { source_id: 'c', stale_after_hours: null },
+  ];
+  const data = (id: unknown) => answer([], { meta: { source_id: id } });
+  assert.equal(sourceNorm(data('b'), rows), 30);
+  for (const id of ['c', 'zzz', '', undefined, 5]) assert.equal(sourceNorm(data(id), rows), null);
+  assert.equal(sourceNorm(null, rows), null);
+  assert.equal(sourceNorm(data('a'), undefined), null);
+});
+
+test('the slice of a tile is the request filters and the module defaults, nothing invented', () => {
+  const module = (key: string) => registry[key];
+  assert.equal(cardSlice(card('standard'), module('meta')), 'Легенда · 24 часа · от 100 игр');
+  assert.equal(cardSlice(card('wild'), module('meta')), 'Легенда · 24 часа · от 100 игр');
+  assert.equal(cardSlice(card('bg'), module('bg_heroes')), 'Соло · Лучшие 50 %');
+  assert.equal(cardSlice(card('arena'), module('arena')), 'классы по частоте выбора');
+  // A module the registry does not describe: no filters to name.
+  assert.equal(cardSlice(card('standard'), undefined), '');
+  assert.deepEqual(
+    homeCards.map(item => item.columns),
+    [
+      ['Доля', 'Винрейт'],
+      ['Доля', 'Винрейт'],
+      ['Выбор', 'Ср. место'],
+      ['Выбор', 'Винрейт'],
+    ],
+  );
 });
 
 test('a failed module becomes an error card with its message and keeps its link; the others are untouched', () => {
@@ -268,6 +310,7 @@ test('sources: the four numbers are the KPI of the module as written', () => {
     message: '',
   });
   assert.equal(block.status, 'ok');
+  assert.ok(block.kpis.every(item => item.known && !item.note));
   assert.deepEqual(
     block.kpis.map(item => [item.label, item.value, item.tone]),
     [
@@ -280,11 +323,55 @@ test('sources: the four numbers are the KPI of the module as written', () => {
   assert.equal(block.href, '/?action=sources');
 });
 
-test('sources: a KPI the module did not send is a dash, never 0', () => {
+test('sources: an unknown cost or volume is «нет данных» with a reason and a link, never 0 (R2)', () => {
+  for (const unknown of [
+    { value: '—', raw: null },
+    { value: '', raw: null },
+    { value: 'нет замера' },
+    { value: '$0.00', raw: null },
+  ]) {
+    const block = buildSources({
+      data: answer([], {
+        summary: [
+          kpi('working', 2),
+          { ...kpi('cost_30d', ''), ...unknown },
+          { ...kpi('storage', ''), ...unknown },
+        ],
+      }),
+      message: '',
+    });
+    const [cost, storage] = block.kpis.slice(2);
+    assert.deepEqual(
+      [cost.value, cost.known, cost.note, cost.linkLabel, cost.href],
+      ['нет данных', false, 'учёт расходов не подключён', 'Расходы', '/?action=sources&tab=costs'],
+    );
+    assert.deepEqual(
+      [storage.value, storage.known, storage.note, storage.linkLabel, storage.href],
+      ['нет данных', false, 'объём ещё не измерен', 'Источники', '/?action=sources'],
+    );
+  }
+});
+
+test('sources: a KPI the module did not send is not a number: «нет данных», and the known ones stay as written', () => {
   const block = buildSources({ data: answer([], { summary: [kpi('working', 2)] }), message: '' });
   assert.deepEqual(
     block.kpis.map(item => item.value),
-    ['2', '—', '—', '—'],
+    ['2', 'нет данных', 'нет данных', 'нет данных'],
+  );
+  assert.deepEqual(
+    block.kpis.map(item => item.known),
+    [true, false, false, false],
+  );
+  const known = buildSources({
+    data: answer([], { summary: [{ ...kpi('cost_30d', '$0.00'), raw: 0 } as never, kpi('storage', '0 Б')] }),
+    message: '',
+  });
+  assert.deepEqual(
+    known.kpis.slice(2).map(item => [item.value, item.known, item.note]),
+    [
+      ['$0.00', true, ''],
+      ['0 Б', true, ''],
+    ],
   );
 });
 
@@ -306,7 +393,10 @@ test('sources: «требуют внимания» are all rows except working a
     ['f', 'e', 'h', 'd', 'i'],
   );
   assert.equal(block.attentionTotal, 7);
+  assert.equal(block.attentionMore, 2);
   assert.equal(block.attention[0].statusLabel, 'Статус missing');
+  assert.equal(block.attention[0].reason, 'данных ещё нет');
+  assert.equal(block.runsHref, '/?action=sources&tab=runs');
   assert.equal(block.attention[0].site, 'Сайт f');
   assert.equal(block.attention[0].href, '/?action=sources&source=f');
   assert.equal(block.attentionHref, '/?action=sources&rows=attention');
@@ -344,4 +434,68 @@ test("catalogue block: the sections of the menu with the same addresses, the own
   );
   assert.equal(links.length, 14);
   assert.equal(new Set(links.map(item => item.key)).size, 14);
+});
+
+const hours = (value: number) => new Date(now - value * 3600_000).toISOString();
+
+test('sources: each line says why and how long ago; the oldest of the same status comes first', () => {
+  const block = buildSources(
+    {
+      data: answer([
+        source('new', 'stale', { last_success_at: hours(40), stale_after_hours: 30 }),
+        source('old', 'stale', { last_success_at: hours(24 * 9), stale_after_hours: 30 }),
+        source('err', 'degraded', { last_success_at: hours(3) }),
+      ]),
+      message: '',
+    },
+    now,
+  );
+  assert.deepEqual(
+    block.attention.map(item => [item.id, item.reason]),
+    [
+      ['old', 'не обновлялось 9 дн. · норма — раз в 30 ч'],
+      ['new', 'не обновлялось 40 ч · норма — раз в 30 ч'],
+      ['err', 'последний запуск с ошибкой · успешный сбор 3 ч назад'],
+    ],
+  );
+});
+
+test('sources: more than three sources of one site become one line with the count and the oldest age', () => {
+  const stale = (id: string, site: string, age: number) =>
+    source(id, 'stale', {
+      site,
+      site_name: site === 'hsreplay' ? 'HSReplay' : 'HSGuru',
+      last_success_at: hours(age),
+    });
+  const rows = [
+    ...Array.from({ length: 17 }, (_, index) => stale('r' + index, 'hsreplay', 40 + index * 12)),
+    stale('g1', 'hsguru', 50),
+    source('m', 'missing', { site: 'hsguru', site_name: 'HSGuru' }),
+  ];
+  const block = buildSources({ data: answer(rows), message: '' }, now);
+  assert.equal(block.attentionTotal, 19);
+  assert.deepEqual(
+    block.attention.map(item => [item.kind, item.title, item.reason]),
+    [
+      ['source', 'Источник m', 'данных ещё нет'],
+      ['group', 'HSReplay — 17 источников', 'самый давний 10 дн. назад'],
+      ['source', 'Источник g1', 'не обновлялось 2 дн.'],
+    ],
+  );
+  const group = block.attention[1];
+  assert.equal(group.href, '/?action=sources&rows=attention&site=hsreplay');
+  assert.equal(group.count, 17);
+  assert.equal(group.statusLabel, '');
+  assert.equal(block.attentionMore, 0);
+  // Three or fewer stay as separate lines.
+  const few = buildSources({ data: answer(rows.slice(0, 3)), message: '' }, now);
+  assert.deepEqual(
+    few.attention.map(item => item.kind),
+    ['source', 'source', 'source'],
+  );
+});
+
+test('sources: the links of the block — the list, «Запуски», and a group line to the site filter', () => {
+  const block = buildSources({ data: answer([]), message: '' });
+  assert.deepEqual([block.href, block.runsHref], ['/?action=sources', '/?action=sources&tab=runs']);
 });

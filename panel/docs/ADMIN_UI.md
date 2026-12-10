@@ -197,7 +197,12 @@ These three PHP adapters are reachable only through the private
   with `action=list` (canonical form `/?action=list…`) or with one of its
   parameters (`card_type`, `q`, `card`, `view`, `page`, `per_page`, `tier`,
   `creature_type`, `pool`, `duos`, `constructed_format`, `rarity`, `media`); the
-  `hs_catalog_view` redirect applies to the catalogue only. The brand in the
+  `hs_catalog_view` redirect applies to the catalogue only.
+  On the overview every line of «Требуют внимания» carries the reason and the age of the failure
+  (`panel-next/lib/source-reason.ts`); more than three such sources of one site collapse into one group line;
+  a link «Запуски» sits beside «Все источники». Mode tiles name their slice and columns and warn about stale data
+  or the reserve (`panel-next/lib/freshness.ts`, threshold `stale_after_hours` of the source). An unknown cost or
+  volume reads «нет данных» with a reason and a link, never `0`. The brand in the
   header leads to the overview.
 - The sidebar has four groups, all in Russian: **Статистика** (Обзор,
   «Стандарт и Вольный», «Поля сражений», «Арена», «Карты», «Патчи»), **Каталог

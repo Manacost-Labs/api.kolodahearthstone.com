@@ -311,6 +311,28 @@ const sourceDefs = [
     null,
   ],
 ];
+// Variants of the module `sources` for the Overview (#234), chosen when the fixture server starts:
+//   PANEL_FIXTURE_SOURCES=hsreplay-17  17 HSReplay sources need attention (the real shape of the 2026-12-10 audit);
+//   PANEL_FIXTURE_SOURCES=usage-off    no accounting: cost and stored volume are unknown, as without the panel token.
+const sourcesVariant = process.env.PANEL_FIXTURE_SOURCES || '';
+if (sourcesVariant === 'hsreplay-17')
+  for (let i = 0; i < 15; i++)
+    sourceDefs.push([
+      'stale',
+      'hsreplay',
+      'Колоды',
+      `Страница HSReplay ${i + 1}`,
+      'Премиум-статистика HSReplay.',
+      'Ежедневно в 07:00',
+      216 + i * 3,
+      null,
+      30,
+      0,
+      0,
+      0,
+      0,
+      null,
+    ]);
 const sourceRows = () =>
   sourceDefs.map((d, i) => {
     const [
@@ -580,8 +602,16 @@ const sourcesAnswer = search => {
   };
 };
 
+// Without accounting the module sends «—» and a null `raw` (panel/lib/source_inventory.php).
+const withoutUsage = answer => ({
+  ...answer,
+  summary: answer.summary.map(item =>
+    ['cost_30d', 'storage'].includes(item.key) ? { ...item, value: '—', raw: null } : item,
+  ),
+});
 const modules = {
-  sources: sourcesAnswer,
+  sources: search =>
+    sourcesVariant === 'usage-off' ? withoutUsage(sourcesAnswer(search)) : sourcesAnswer(search),
   meta: () => {
     const rows = make(53, 11, (i, r) => ({
       // Row 2 has a name without a class word: its icon must come from `class_name` (#107).
