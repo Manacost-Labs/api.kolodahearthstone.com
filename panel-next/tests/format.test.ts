@@ -377,7 +377,7 @@ test('age reads as «2 ч назад» and keeps the clock only when a zone is k
   assert.equal(formatAge('2026-10-08T11:55:00Z', now), '5 мин назад');
   assert.equal(formatAge('2026-10-08T10:00:00Z', now), '2 ч назад');
   assert.equal(formatAge('2026-10-07T10:00:00Z', now, 'Europe/Moscow'), 'вчера, 13:00');
-  assert.equal(formatAge('2026-10-07T10:00:00Z', now), 'вчера');
+  assert.equal(formatAge('2026-10-07T10:00:00Z', now), '1 дн. назад');
   assert.equal(formatAge('2026-10-04T12:00:00Z', now), '4 дн. назад');
   assert.equal(formatAge('2026-08-08T12:00:00Z', now), '2 мес. назад');
   assert.equal(formatAge('2026-10-08T15:00:00Z', now), 'через 3 ч');
@@ -396,4 +396,37 @@ test('local time follows the given zone, without «мск» or UTC, and shows th
   );
   assert.doesNotMatch(formatLocalDateTime(moment, 'Europe/Moscow', december), /мск|UTC/iu);
   assert.equal(formatLocalDateTime('broken', 'UTC'), '—');
+});
+
+test('«вчера» and «завтра» follow the calendar day of the zone, not a 24–48 h window', () => {
+  const moscow = 'Europe/Moscow';
+  const afternoon = Date.parse('2026-12-10T11:00:00Z'); // 10 Dec 14:00 MSK
+  assert.equal(formatAge('2026-12-09T05:00:00Z', afternoon, moscow), 'вчера, 08:00');
+  assert.equal(formatAge('2026-12-08T17:00:00Z', afternoon, moscow), '2 дн. назад'); // 8 Dec 20:00, 42 h
+  // 10 Dec 01:00 MSK against 8 Dec 23:00 MSK: 26 h, but two calendar days
+  const night = Date.parse('2026-12-09T22:00:00Z');
+  assert.equal(formatAge('2026-12-08T20:00:00Z', night, moscow), '2 дн. назад');
+  assert.equal(formatAge('2026-12-09T20:00:00Z', night, moscow), '2 ч назад');
+  assert.equal(formatAge('2026-12-08T21:00:00Z', night, moscow), 'вчера, 00:00'); // 9 Dec 00:00 MSK, 25 h
+  // the same instants in Vladivostok (+10) fall on other days
+  assert.equal(formatAge('2026-12-08T20:00:00Z', night, 'Asia/Vladivostok'), 'вчера, 06:00'); // 9 Dec 06:00 vs now 10 Dec 08:00
+  assert.equal(formatAge('2026-12-09T05:00:00Z', night, 'Asia/Vladivostok'), '17 ч назад');
+  // future: tomorrow only by the calendar
+  assert.equal(formatAge('2026-12-11T12:00:00Z', afternoon, moscow), 'завтра, 15:00');
+  assert.equal(formatAge('2026-12-12T20:00:00Z', afternoon, moscow), 'через 2 дн.'); // 12 Dec 23:00 MSK, two calendar days ahead
+  // without a zone nothing calendar is claimed
+  assert.equal(formatAge('2026-12-09T05:00:00Z', afternoon), '1 дн. назад');
+});
+
+test('age units are rounded down: no «60 мин», «24 ч» or «12 мес.» at the edges', () => {
+  const at = (seconds: number) => new Date(now - seconds * 1000).toISOString();
+  assert.equal(formatAge(at(59 * 60 + 30), now), '59 мин назад');
+  assert.equal(formatAge(at(3600), now), '1 ч назад');
+  assert.equal(formatAge(at(23 * 3600 + 30 * 60), now), '23 ч назад');
+  assert.equal(formatAge(at(86400), now), '1 дн. назад');
+  assert.equal(formatAge(at(29 * 86400 + 3600), now), '29 дн. назад');
+  assert.equal(formatAge(at(30 * 86400), now), '1 мес. назад');
+  assert.equal(formatAge(at(359 * 86400), now), '11 мес. назад');
+  assert.equal(formatAge(at(364 * 86400), now), '1 г. назад');
+  assert.equal(formatAge(at(365 * 86400), now), '1 г. назад');
 });

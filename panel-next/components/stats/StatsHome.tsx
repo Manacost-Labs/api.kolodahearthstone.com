@@ -217,7 +217,7 @@ function Card({ card }: { card: HomeCard }) {
         {card.slice ? <span className="stats-home__slice">{card.slice}</span> : null}
         {card.asOf ? (
           <span className="stats-home__asof">
-            Данные на <Time value={card.asOf} />
+            Данные: <Time value={card.asOf} />
           </span>
         ) : (
           <span className="stats-home__asof">Дата данных не указана</span>

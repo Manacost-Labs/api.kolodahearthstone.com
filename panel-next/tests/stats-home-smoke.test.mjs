@@ -42,7 +42,8 @@ test('without `stats` the summary opens: four cards with a date, three rows and 
   for (const card of Object.values(cards)) {
     assert.equal(card.status, 'ok');
     assert.equal(card.rows, 3);
-    assert.match(card.text, /Данные на (только что|вчера|\d+ (мин|ч|дн\.|мес\.|г\.) назад)/);
+    assert.match(card.text, /Данные: (только что|\d+ (мин|ч|дн\.|мес\.|г\.) назад|вчера)/);
+    assert.match(card.block, /title="19 нояб\. 2026 г\., 11:00 UTC"/); // the fixture date, pinned in UTC
     assert.ok(!/NaN|undefined|\[object/.test(card.text), card.text);
   }
   assert.match(cards.arena.text, /Рыцарь смерти|Маг|Воин|Охотник/);

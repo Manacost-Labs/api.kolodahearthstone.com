@@ -214,7 +214,7 @@ export default async function verify(page, root) {
     'BG hero placeholder',
   );
   ensure(
-    /Данные на/.test(await page.locator('.bg-view--heroes').first().innerText()),
+    /Данные(:| на)/.test(await page.locator('.bg-view--heroes').first().innerText()),
     'BG heroes: no data date',
   );
   await open('bg_minions');

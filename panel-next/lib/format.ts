@@ -65,9 +65,22 @@ export function formatDateTime(value: unknown): string {
   return date ? `${dateTimeFormatter.format(date)} UTC` : '—';
 }
 
+/** Calendar day (as a day number) of a moment in a zone: the base of «вчера» and «N дн. назад». */
+function dayNumber(date: Date, timeZone: string): number {
+  const parts = zoneFormatter(`ymd|${timeZone}`, {
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    timeZone,
+  }).formatToParts(date);
+  const part = (type: string) => Number(parts.find(item => item.type === type)?.value);
+  return Date.UTC(part('year'), part('month') - 1, part('day')) / 86400000;
+}
+
 /**
  * Age of a moment for the panel: «только что», «5 мин назад», «2 ч назад», «вчера, 14:05», «3 дн. назад».
- * `timeZone` only decides the clock in «вчера, 14:05»; without it (server render) the clock is left out.
+ * With `timeZone` the days are calendar days of that zone (what the clock next to the age shows) and «вчера»
+ * carries the clock. Without it (server render, the zone is unknown) no calendar words are used: «1 дн. назад».
  */
 export function formatAge(value: unknown, now: number = Date.now(), timeZone?: string): string {
   const date = parseDate(value);
@@ -77,17 +90,20 @@ export function formatAge(value: unknown, now: number = Date.now(), timeZone?: s
   if (distance < 45) return 'только что';
   const past = seconds > 0;
   const wrap = (unit: string) => (past ? `${unit} назад` : `через ${unit}`);
-  if (distance < 3600) return wrap(`${Math.max(1, Math.round(distance / 60))} мин`);
-  if (distance < 86400) return wrap(`${Math.round(distance / 3600)} ч`);
-  const days = Math.floor(distance / 86400);
-  if (days === 1) {
-    if (!past) return 'завтра';
-    const clock = timeZone ? clockFormatter(timeZone).format(date) : '';
-    return clock ? `вчера, ${clock}` : 'вчера';
+  // Whole units, rounded down: 59 min 30 s is «59 мин», never «60 мин»; 23 h 30 min is «23 ч».
+  if (distance < 3600) return wrap(`${Math.max(1, Math.floor(distance / 60))} мин`);
+  if (distance < 86400) return wrap(`${Math.floor(distance / 3600)} ч`);
+  const days = timeZone
+    ? Math.abs(dayNumber(new Date(now), timeZone) - dayNumber(date, timeZone))
+    : Math.floor(distance / 86400);
+  if (days === 1 && timeZone) {
+    const clock = clockFormatter(timeZone).format(date);
+    return past ? `вчера, ${clock}` : `завтра, ${clock}`;
   }
-  if (days < 30) return wrap(`${days} дн.`);
-  if (days < 365) return wrap(`${Math.floor(days / 30)} мес.`);
-  return wrap(`${Math.floor(days / 365)} г.`);
+  if (days < 30) return wrap(`${Math.max(1, days)} дн.`);
+  const exactDays = Math.floor(distance / 86400);
+  if (exactDays < 360) return wrap(`${Math.max(1, Math.floor(exactDays / 30))} мес.`);
+  return wrap(`${Math.max(1, Math.floor(exactDays / 365))} г.`);
 }
 
 const zoneFormatters = new Map<string, Intl.DateTimeFormat>();
