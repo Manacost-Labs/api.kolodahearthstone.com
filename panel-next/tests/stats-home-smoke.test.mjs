@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-// «Сводка»: `/?action=analytics` without `stats` shows four mode cards from the existing modules.
+// «Обзор»: `/?action=analytics` without `stats` shows four mode cards from the existing modules.
 const origin = process.env.PANEL_TEST_ORIGIN || 'http://127.0.0.1:4180';
 const fixture = process.env.PANEL_FIXTURE_ORIGIN || 'http://127.0.0.1:18768';
 const cookie = 'koloda_admin=fixture-session';
@@ -32,7 +32,7 @@ const cardsOf = html =>
 test('without `stats` the summary opens: four cards with a date, three rows and a link into the mode', async () => {
   const { status, html } = await get('');
   assert.equal(status, 200);
-  assert.ok(html.includes('<h1>Статистика · Сводка</h1>'), 'heading');
+  assert.ok(html.includes('<h1>Обзор</h1>'), 'heading');
   const cards = cardsOf(html);
   assert.deepEqual(Object.keys(cards), ['standard', 'wild', 'bg', 'arena']);
   assert.equal(cards.standard.href, '/?action=analytics&stats=meta&format=standard');
@@ -50,10 +50,41 @@ test('without `stats` the summary opens: four cards with a date, three rows and 
   assert.match(cards.standard.text, /%/);
 });
 
+// The server may stream a long block in a separate chunk (the markup is the same, but not in one piece),
+// so the blocks are read from the whole page: the texts and addresses are unique to them.
+const blockOf = html => html;
+const plain = block => block.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+
+test('«Сбор данных»: the KPI of the module `sources`, the sources that need attention, a link to all of them', async () => {
+  const { html } = await get('');
+  const block = blockOf(html);
+  const text = plain(block);
+  assert.match(text, /Работают 4/);
+  assert.match(text, /Требуют внимания 8/);
+  assert.match(text, /Расход за 30 дней \$\d+\.\d\d/);
+  assert.match(text, /Объём данных 873,3 МБ/);
+  const rows = [...block.matchAll(/data-source="([^"]+)"/g)].map(item => item[1]);
+  assert.equal(rows.length, 5);
+  assert.match(text, /И ещё 3 в списке источников/);
+  assert.match(block, /href="\/\?action=sources&amp;source=fixture_source_\d+"/);
+  assert.match(block, /href="\/\?action=sources&amp;rows=attention"[^>]*>И ещё/);
+  assert.match(block, /<a[^>]*href="\/\?action=sources"[^>]*>Источники данных/);
+});
+
+test('«Каталог карт»: sections, a search that opens the catalogue with `q`', async () => {
+  const { html } = await get('');
+  const block = blockOf(html);
+  for (const name of ['Поля сражений', 'Стандарт / Вольный', 'Герои', 'Скины героев'])
+    assert.ok(plain(block).includes(name), name);
+  assert.match(block, /href="\/\?card_type=hero_skin"/);
+  assert.match(block, /<form[^>]*action="\/"[^>]*method="get"/);
+  assert.match(block, /type="search"[^>]*name="q"|name="q"[^>]*type="search"/);
+});
+
 test('`stats=summary` and an empty `stats=` open the summary too; the menu names it first', async () => {
   for (const search of ['&stats=summary', '&stats=']) {
     const { html } = await get(search);
-    assert.ok(html.includes('<h1>Статистика · Сводка</h1>'), search);
+    assert.ok(html.includes('<h1>Обзор</h1>'), search);
   }
 });
 
@@ -66,11 +97,11 @@ test('old links keep their module: `stats=meta` is «Мета», an unknown key 
   }
 });
 
-test('the summary asks only the four modules, in the modes it names, once each', async () => {
+test('the page asks the four modes and the sources, in the modes it names, once each', async () => {
   const before = (await log()).length;
   await get('');
   const asked = (await log()).slice(before);
-  assert.deepEqual(asked.map(item => item.module).sort(), ['arena', 'bg_heroes', 'meta', 'meta']);
+  assert.deepEqual(asked.map(item => item.module).sort(), ['arena', 'bg_heroes', 'meta', 'meta', 'sources']);
   const queries = asked.map(item => item.query);
   assert.ok(queries.some(query => query.includes('format=standard')));
   assert.ok(queries.some(query => query.includes('format=wild')));
@@ -102,12 +133,40 @@ test('a failing module shows on its own card; the other three keep working', asy
   }
 });
 
+test('`sources` answering 502 breaks only «Сбор данных»: the modes and the catalogue stay', async () => {
+  await failing(['sources']);
+  try {
+    const { status, html } = await get('');
+    assert.equal(status, 200);
+    assert.match(plain(blockOf(html)), /Не удалось загрузить: Не удалось загрузить статистику/);
+    assert.ok(!blockOf(html).includes('data-source='));
+    assert.deepEqual(
+      Object.values(cardsOf(html)).map(card => card.status),
+      ['ok', 'ok', 'ok', 'ok'],
+    );
+    assert.ok(plain(blockOf(html)).includes('Скины героев'));
+    assert.ok(!html.includes('role="alert"'));
+  } finally {
+    await failing([]);
+  }
+});
+
+test('the modes failing does not touch «Сбор данных»', async () => {
+  await failing(['meta', 'bg_heroes', 'arena']);
+  try {
+    const { html } = await get('');
+    assert.match(plain(blockOf(html)), /Работают 4/);
+  } finally {
+    await failing([]);
+  }
+});
+
 test('all four modules failing still renders the page with four error cards', async () => {
   await failing(['meta', 'bg_heroes', 'arena']);
   try {
     const { status, html } = await get('');
     assert.equal(status, 200);
-    assert.ok(html.includes('<h1>Статистика · Сводка</h1>'));
+    assert.ok(html.includes('<h1>Обзор</h1>'));
     assert.deepEqual(
       Object.values(cardsOf(html)).map(card => card.status),
       ['error', 'error', 'error', 'error'],

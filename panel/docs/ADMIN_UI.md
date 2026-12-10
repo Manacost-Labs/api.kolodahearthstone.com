@@ -171,7 +171,7 @@ These three PHP adapters are reachable only through the private
 ## Navigation and page states
 
 - `/` without `action` and without catalogue parameters opens the overview
-  («Статистика · Сводка»), not the card catalogue. The catalogue is any link
+  («Обзор»: four mode cards, «Сбор данных» and «Каталог карт»), not the card catalogue. The catalogue is any link
   with `action=list` (canonical form `/?action=list…`) or with one of its
   parameters (`card_type`, `q`, `card`, `view`, `page`, `per_page`, `tier`,
   `creature_type`, `pool`, `duos`, `constructed_format`, `rarity`, `media`); the

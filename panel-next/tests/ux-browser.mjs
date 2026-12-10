@@ -18,7 +18,7 @@ export default async function verify(page, root, output) {
 
   // Home: `/` is the overview with data, not the card editor of Battlegrounds.
   await page.goto(root + '/');
-  await page.getByRole('heading', { level: 1, name: 'Статистика · Сводка' }).waitFor();
+  await page.getByRole('heading', { level: 1, name: 'Обзор' }).waitFor();
   ensure(page.url() === root + '/', 'The overview must stay on `/`: ' + page.url());
   ensure((await crumbText()) === 'Статистика Обзор', 'Crumbs of the overview: ' + (await crumbText()));
   ensure((await page.getByRole('searchbox', { name: 'Поиск карт' }).count()) === 0, 'Home is the catalogue');
@@ -53,7 +53,7 @@ export default async function verify(page, root, output) {
   // At most two clicks from `/`: the mode meta, the catalogue, «Источники данных», settings.
   const clicksTo = async (name, hrefPart) => {
     await page.goto(root + '/');
-    await page.getByRole('heading', { level: 1, name: 'Статистика · Сводка' }).waitFor();
+    await page.getByRole('heading', { level: 1, name: 'Обзор' }).waitFor();
     let clicks = 0;
     const link = sidebar.getByRole('link', { name, exact: true }).first();
     if (!(await link.isVisible())) {
@@ -135,7 +135,7 @@ export default async function verify(page, root, output) {
   // The brand leads to the overview; Ctrl+K knows «Обзор», «Источники данных» and the categories.
   await page.goto(root + '/?action=api_tokens');
   await page.locator('.panel-sidebar .brand').click();
-  await page.getByRole('heading', { level: 1, name: 'Статистика · Сводка' }).waitFor();
+  await page.getByRole('heading', { level: 1, name: 'Обзор' }).waitFor();
   ensure(page.url() === root + '/', 'The brand led to ' + page.url());
   await page.keyboard.press('Control+k');
   const palette = page.getByRole('dialog', { name: 'Быстрый переход' });
@@ -169,7 +169,7 @@ export default async function verify(page, root, output) {
     .first()
     .waitFor();
   ensure(
-    !(await page.getByRole('heading', { name: 'Статистика · Сводка' }).count()),
+    !(await page.getByRole('heading', { name: 'Обзор' }).count()),
     'A cleared search left the catalogue',
   );
   checks.catalogueAddresses = true;
@@ -197,7 +197,7 @@ export default async function verify(page, root, output) {
   // Statistics: five groups; «Мета» is two clicks away and the tabs hold only the modules of the group.
   const groups = ['Стандарт и Вольный', 'Поля сражений', 'Арена', 'Карты', 'Патчи'];
   await page.goto(root + '/');
-  await page.getByRole('heading', { level: 1, name: 'Статистика · Сводка' }).waitFor();
+  await page.getByRole('heading', { level: 1, name: 'Обзор' }).waitFor();
   for (const name of ['Обзор', ...groups])
     await sidebar.getByRole('link', { name, exact: true }).waitFor({ state: 'visible' });
   await sidebar.getByRole('link', { name: 'Стандарт и Вольный', exact: true }).click();
@@ -219,7 +219,7 @@ export default async function verify(page, root, output) {
 
   // `/?action=analytics` without `stats` opens the summary (#110); the old `stats=<key>` links keep working.
   await page.goto(root + '/?action=analytics');
-  await page.getByRole('heading', { level: 1, name: 'Статистика · Сводка' }).waitFor();
+  await page.getByRole('heading', { level: 1, name: 'Обзор' }).waitFor();
   ensure(
     (await crumbs.innerText()).replace(/\s+/g, ' ').trim() === 'Статистика Обзор',
     'Crumbs of the summary: ' + (await crumbs.innerText()),
