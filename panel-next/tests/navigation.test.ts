@@ -84,7 +84,7 @@ test('the tabs of «Источники данных»: three, unknown means the 
   assert.equal(sourceTabHref('list'), '/?action=sources');
   assert.equal(sourceTabHref('costs'), '/?action=sources&tab=costs');
   assert.equal(sourceTabHref('runs'), '/?action=sources&tab=runs');
-  assert.deepEqual(['list', 'costs', 'runs'].map(sourceTabLabel), ['Все источники', 'Расходы', 'Запуски']);
+  assert.deepEqual(['list', 'costs', 'runs'].map(sourceTabLabel), ['Источники', 'Расходы', 'Запуски']);
   // The tab and the crumb after «Источники данных» do not repeat the page's name.
   assert.deepEqual(['list', 'costs', 'runs', 'x', null].map(sourceTabName), [
     'Список',

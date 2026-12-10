@@ -337,9 +337,13 @@ export default async function verify(page, root, output, options) {
     checks.pages = covered.length;
 
     // ---- 3. every source line has its seven facts ----------------------------------------------
-    await goto('/?action=sources', 1440);
+    // E26 #237: the page opens on «Требуют внимания» with folded groups; every source is `rows=all` with groups open.
+    await goto('/?action=sources&rows=all', 1440);
+    const folded = page.getByRole('main').locator('button.sources-group__head[aria-expanded="false"]');
+    while ((await folded.count()) > 0) await folded.first().click();
     const rows = page.getByRole('main').locator('li.sources-row');
     const rowTexts = await rows.allInnerTexts();
+    const noAccounting = (await page.getByRole('main').locator('.sources-cell--cost').count()) === 0;
     ensure(rowTexts.length >= 10, 'Source rows: ' + rowTexts.length);
     const incomplete = rowTexts.filter(
       text =>
@@ -348,8 +352,11 @@ export default async function verify(page, root, output, options) {
           /Следующий запуск: .+/.test(text) &&
           /Раздел: \S+/.test(text) &&
           // A source with no spend or no stored data says «—», but the two facts are always on the line.
-          /Расход за 30 дней\s+(\$\d|—)/.test(text) &&
-          /Объём данных\s+(\d+(,\d+)? (Б|КБ|МБ|ГБ|ТБ)|—)/.test(text)
+          // Without accounting the cost and volume columns are not drawn (one banner says so); with it an unknown or
+          // empty value reads «нет данных» / «нет запросов» / «без расхода» / «—», never a zero.
+          (noAccounting ||
+            (/Расход за 30 дней\s+(\$\d|нет данных|нет запросов|без расхода)/.test(text) &&
+              /Объём данных\s+(\d+(,\d+)? (Б|КБ|МБ|ГБ|ТБ)|—)/.test(text)))
         ),
     );
     ensure(incomplete.length === 0, incomplete.length + ' rows lack a fact: ' + incomplete[0]);
@@ -373,7 +380,7 @@ export default async function verify(page, root, output, options) {
     const noToken =
       (await page
         .getByRole('main')
-        .getByText(/Данные о расходе провайдеров недоступны/)
+        .getByText(/Расходы и объём пока не считаются/)
         .count()) > 0;
     if (noToken)
       unverified.push('расход, объём хранения и длительность прогонов: нет служебного токена панели');

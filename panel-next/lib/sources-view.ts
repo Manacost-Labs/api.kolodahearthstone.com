@@ -1,6 +1,8 @@
 // Pure rules of the list «Все источники» (E25 S10): rows of the module `sources`, filters in the address,
 // sorting, grouping by site and the texts that depend on the clock. No React, so tests run without a browser.
 import { countLabel, toneOf, type Tone } from './format.ts';
+import { formatBytes, formatUsd } from './provider-usage.ts';
+import { sourceReason } from './source-reason.ts';
 
 /** One row of the module `sources` (panel/lib/source_inventory.php); a missing number is `null`, never 0. */
 export interface SourceRow {
@@ -93,36 +95,61 @@ export interface SourcesState {
   sort: SortKey;
 }
 
-export const defaultState: SourcesState = { q: '', status: '', site: '', source: '', sort: 'attention' };
+/** Narrowing by text, site or one source: the owner looks for something specific, so the default is «all statuses». */
+const narrows = (state: Pick<SourcesState, 'q' | 'site' | 'source'>): boolean =>
+  Boolean(state.q || state.site || state.source);
 
-/** The state an address stands for. `q` and `status` are the backend's names and are read too (old links). */
+/** The status a view starts with: «Требуют внимания», unless the address already narrows the list to something. */
+export const defaultStatus = (state: Pick<SourcesState, 'q' | 'site' | 'source'>): string =>
+  narrows(state) ? '' : 'attention';
+
+export const defaultState: SourcesState = {
+  q: '',
+  status: 'attention',
+  site: '',
+  source: '',
+  sort: 'attention',
+};
+
+/**
+ * The state an address stands for. `q` and `status` are the backend's names and are read too (old links).
+ * No status in the address means the default one; `rows=all` / `status=all` is the explicit «all statuses».
+ */
 export function readState(params: URLSearchParams): SourcesState {
   const sort = params.get('sort');
-  const status = params.get('rows') === 'attention' ? 'attention' : params.get('status') || '';
-  return {
+  const base = {
     q: (params.get('rows_q') ?? params.get('q') ?? '').trim(),
-    status: status === 'all' ? '' : status,
     site: (params.get('site') || '').trim(),
     source: (params.get('source') || '').trim(),
-    sort: sortKeys.find(key => key === sort) ?? 'attention',
   };
+  const rows = params.get('rows');
+  const named = rows === 'attention' || rows === 'all' ? rows : params.get('status') || '';
+  const status = named === 'all' ? '' : named || defaultStatus(base);
+  return { ...base, status, sort: sortKeys.find(key => key === sort) ?? 'attention' };
 }
 
-/** The address of a state: the other parameters stay, defaults are left out, the list is on its first view. */
+/** The address of a state: the other parameters stay, a status the view starts with is left out. */
 export function writeState(current: URLSearchParams, state: SourcesState): URLSearchParams {
   const next = new URLSearchParams(current);
   for (const name of ['rows_q', 'q', 'rows', 'status', 'site', 'source', 'sort']) next.delete(name);
   if (state.q) next.set('rows_q', state.q);
-  if (state.status === 'attention') next.set('rows', 'attention');
-  else if (state.status) next.set('status', state.status);
+  if (state.status !== defaultStatus(state)) {
+    if (state.status === 'attention') next.set('rows', 'attention');
+    else if (state.status) next.set('status', state.status);
+    else next.set('rows', 'all');
+  }
   if (state.site) next.set('site', state.site);
   if (state.source) next.set('source', state.source);
   if (state.sort !== defaultState.sort) next.set('sort', state.sort);
   return next;
 }
 
-export const isFiltered = (state: SourcesState): boolean =>
-  Boolean(state.q || state.status || state.site || state.source);
+/** The view a fresh visit starts with; «Сбросить» comes back to it. */
+export const isDefaultState = (state: SourcesState): boolean =>
+  (Object.keys(defaultState) as (keyof SourcesState)[]).every(key => state[key] === defaultState[key]);
+
+/** Anything narrower than «all sources» is chosen: a status, a text, a site or one source. */
+export const isFiltered = (state: SourcesState): boolean => Boolean(state.status) || narrows(state);
 
 const lower = (value: string) => value.toLocaleLowerCase('ru-RU');
 
@@ -184,32 +211,134 @@ export interface SiteGroup {
   key: string;
   name: string;
   url: string;
+  /** The rows to show (after the filters). */
   rows: SourceRow[];
+  /** All sources of the site in the registry, whatever the filters: the line of the group describes the site. */
+  total: number;
   attention: number;
+  /** The oldest last success among the site's sources; `null` when none has succeeded yet. */
+  oldestSuccessAt: string | null;
+  /** Sources of the site that never succeeded. */
+  neverSucceeded: number;
   requests: number | null;
   costUsd: number | null;
   trafficBytes: number | null;
   storageBytes: number | null;
 }
 
-/** Rows grouped by site, in the order the first row of each site appears (so the sort decides the groups too). */
-export function groupBySite(rows: SourceRow[]): SiteGroup[] {
+const siteKey = (row: SourceRow): string => row.site || row.siteName;
+
+/**
+ * Rows grouped by site, in the order the first row of each site appears (so the sort decides the groups too).
+ * The numbers of a group come from `registry` (every source of the site), the rows from `visible`.
+ */
+export function groupBySite(visible: SourceRow[], registry: SourceRow[] = visible): SiteGroup[] {
   const groups = new Map<string, SourceRow[]>();
-  for (const row of rows) {
-    const key = row.site || row.siteName;
-    groups.set(key, [...(groups.get(key) ?? []), row]);
-  }
-  return [...groups.entries()].map(([key, items]) => ({
-    key,
-    name: items[0].siteName || 'Другой сайт',
-    url: items.find(item => item.siteUrl)?.siteUrl ?? '',
-    rows: items,
-    attention: items.filter(isAttention).length,
-    requests: sumKnown(items.map(item => item.requests)),
-    costUsd: sumKnown(items.map(item => item.costUsd)),
-    trafficBytes: sumKnown(items.map(item => item.trafficBytes)),
-    storageBytes: sumKnown(items.map(item => item.storageBytes)),
-  }));
+  for (const row of visible) groups.set(siteKey(row), [...(groups.get(siteKey(row)) ?? []), row]);
+  const all = new Map<string, SourceRow[]>();
+  for (const row of registry) all.set(siteKey(row), [...(all.get(siteKey(row)) ?? []), row]);
+  return [...groups.entries()].map(([key, items]) => {
+    const whole = all.get(key) ?? items;
+    const times = whole
+      .map(item => timeOf(item.lastSuccessAt))
+      .filter((time): time is number => time !== null);
+    const oldest = times.length ? Math.min(...times) : null;
+    return {
+      key,
+      name: items[0].siteName || 'Другой сайт',
+      url: items.find(item => item.siteUrl)?.siteUrl ?? '',
+      rows: items,
+      total: whole.length,
+      attention: whole.filter(isAttention).length,
+      oldestSuccessAt:
+        oldest === null
+          ? null
+          : (whole.find(item => timeOf(item.lastSuccessAt) === oldest)?.lastSuccessAt ?? null),
+      neverSucceeded: whole.filter(item => timeOf(item.lastSuccessAt) === null).length,
+      requests: sumKnown(whole.map(item => item.requests)),
+      costUsd: sumKnown(whole.map(item => item.costUsd)),
+      trafficBytes: sumKnown(whole.map(item => item.trafficBytes)),
+      storageBytes: sumKnown(whole.map(item => item.storageBytes)),
+    };
+  });
+}
+
+/** Why a row needs attention, in the words of the Overview (`lib/source-reason.ts`); `null` for working or disabled rows. */
+export function rowReason(row: SourceRow, now: number): string | null {
+  if (!isAttention(row)) return null;
+  return sourceReason(
+    { status: row.status, last_success_at: row.lastSuccessAt, stale_after_hours: row.staleAfterHours },
+    now,
+  ).text;
+}
+
+/** What the registry knows about accounting: a column nobody has a number for is not drawn as a column of zeros. */
+export function accounting(rows: SourceRow[]): { cost: boolean; storage: boolean } {
+  return {
+    cost: rows.some(row => row.costUsd !== null || row.requests !== null || row.trafficBytes !== null),
+    storage: rows.some(row => row.storageBytes !== null),
+  };
+}
+
+/** A source that really did nothing in the period: no requests, no traffic, no cost. */
+const isIdle = (row: SourceRow): boolean => row.requests === 0 && !row.trafficBytes && !row.costUsd;
+
+/** The cost of a row: «нет данных» for an unknown one, words for a source that did nothing or cost nothing, never `$0.00`. */
+export function costLabel(row: SourceRow): string {
+  if (row.costUsd === null) return 'нет данных';
+  return isIdle(row) ? 'нет запросов' : spendLabel(row.costUsd);
+}
+
+/** The line under the cost: how many requests; empty when unknown or when the cost already says «нет запросов». */
+export function usageLine(row: SourceRow): string {
+  if (row.requests === null || isIdle(row)) return '';
+  return countLabel(row.requests, { one: 'запрос', few: 'запроса', many: 'запросов' });
+}
+
+/** A sum of costs for a group or a selection: unknown → «нет данных», nothing spent → «без расхода». */
+export const spendLabel = (cost: number | null): string =>
+  cost === null ? 'нет данных' : cost === 0 ? 'без расхода' : formatUsd(cost);
+
+/** Stored bytes: unknown and empty are both «—», never `0 Б`. */
+export const storageLabel = (bytes: number | null): string => (bytes ? formatBytes(bytes) : '—');
+
+/**
+ * One banner for everything the page cannot count (cost, traffic, stored volume, run time): the module sends one
+ * warning per missing part and the volume block lists what is not measured. `null` when nothing is missing.
+ */
+export function accountingNotice(
+  warnings: string[],
+  missing: string[],
+): { what: string; reason: string; todo: string } | null {
+  const reasons = [
+    ...new Set(
+      warnings
+        .map(item =>
+          item
+            .slice(item.indexOf(': ') + 2)
+            .trim()
+            .replace(/\.$/, ''),
+        )
+        .map(item =>
+          /токен/i.test(item) ? 'учёт расходов не включён на сервере' : 'учёт расходов сейчас недоступен',
+        ),
+    ),
+  ];
+  if (warnings.length === 0 && missing.length === 0) return null;
+  if (warnings.length === 0)
+    return {
+      what: 'Объём данных измерен не полностью',
+      reason: `нет замера: ${missing.join(', ').toLocaleLowerCase('ru-RU')}`,
+      todo: 'подождите очередного замера, он появится сам',
+    };
+  const token = reasons.includes('учёт расходов не включён на сервере');
+  return {
+    what: 'Расходы и объём пока не считаются',
+    reason: reasons.join('; '),
+    todo: token
+      ? 'попросить команду включить учёт расходов на сервере'
+      : 'нажать «Обновить» через минуту; если не помогло — написать команде',
+  };
 }
 
 /** Sites for the filter: id → name, in the alphabetical order of the names. */

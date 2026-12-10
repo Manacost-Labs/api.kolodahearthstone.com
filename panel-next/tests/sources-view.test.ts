@@ -2,8 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fc from 'fast-check';
 import {
+  accountingNotice,
+  accounting,
+  costLabel,
+  spendLabel,
+  storageLabel,
   defaultState,
+  isDefaultState,
   isFiltered,
+  rowReason,
+  usageLine,
   expiryLabel,
   filterRows,
   groupBySite,
@@ -336,13 +344,145 @@ test('`source=<id>` is an exact filter: one row, whatever the search would match
   );
   assert.deepEqual(filterRows(rows, { ...state, source: 'zzz' }), []);
   assert.equal(isFiltered(state), true);
-  assert.equal(isFiltered({ ...defaultState, source: 'a' }), true);
+  assert.equal(isFiltered({ ...defaultState, status: '', source: 'a' }), true);
   assert.equal(
-    writeState(new URLSearchParams('action=sources'), { ...defaultState, source: 'a' }).toString(),
+    writeState(new URLSearchParams('action=sources'), {
+      ...defaultState,
+      status: '',
+      source: 'a',
+    }).toString(),
     'action=sources&source=a',
   );
   assert.equal(
     writeState(new URLSearchParams('action=sources&source=a'), defaultState).toString(),
     'action=sources',
   );
+});
+
+test('a fresh visit starts with «Требуют внимания»; «все» is explicit and lives in the address', () => {
+  const fresh = readState(new URLSearchParams('action=sources'));
+  assert.equal(fresh.status, 'attention');
+  assert.equal(isDefaultState(fresh), true);
+  assert.equal(writeState(new URLSearchParams('action=sources'), fresh).toString(), 'action=sources');
+  // «Показать все»: the address says so, and reads back as «все».
+  const everything = { ...fresh, status: '' };
+  const address = writeState(new URLSearchParams('action=sources'), everything);
+  assert.equal(address.toString(), 'action=sources&rows=all');
+  assert.equal(readState(address).status, '');
+  assert.equal(isDefaultState(readState(address)), false);
+  // The older addresses keep their meaning.
+  assert.equal(readState(new URLSearchParams('action=sources&rows=attention')).status, 'attention');
+  assert.equal(readState(new URLSearchParams('action=sources&status=stale')).status, 'stale');
+  assert.equal(readState(new URLSearchParams('action=sources&status=all')).status, '');
+});
+
+test('a link to something specific (a source, a text, a site) lists all statuses, not only the problems', () => {
+  for (const query of ['source=a', 'rows_q=мета', 'q=мета', 'site=hsguru'])
+    assert.equal(readState(new URLSearchParams('action=sources&' + query)).status, '', query);
+  // A search typed on the default view keeps «Требуют внимания» and says so in the address.
+  const typed = { ...defaultState, q: 'мета' };
+  assert.equal(
+    writeState(new URLSearchParams('action=sources'), typed).toString(),
+    'action=sources&rows_q=%D0%BC%D0%B5%D1%82%D0%B0&rows=attention',
+  );
+  assert.equal(readState(writeState(new URLSearchParams('action=sources'), typed)).status, 'attention');
+});
+
+test('«Требуют внимания» is the module’s own count: the same rows as the KPI', () => {
+  const list = rows();
+  const shown = filterRows(list, defaultState);
+  assert.equal(shown.length, list.filter(isAttention).length);
+  assert.ok(shown.every(row => row.status !== 'ok' && row.status !== 'disabled'));
+});
+
+test('a group line describes the whole site while the rows are the visible ones', () => {
+  const list = rows();
+  const visible = filterRows(list, defaultState);
+  const [first] = groupBySite(sortRows(visible, 'attention'), list);
+  const site = list.filter(row => row.site === 'hsreplay');
+  assert.equal(first.total, site.length);
+  assert.equal(first.attention, site.filter(isAttention).length);
+  assert.ok(first.rows.length <= first.total);
+  // The oldest success of the site, and sources that never succeeded are counted apart.
+  const all = toSourceRows([
+    raw('x', { status: 'stale', last_success_at: '2026-11-01T10:00:00+00:00' }),
+    raw('y', { status: 'ok', last_success_at: '2026-11-18T10:00:00+00:00' }),
+    raw('z', { status: 'missing', last_success_at: null }),
+  ]);
+  const [group] = groupBySite(all.filter(isAttention), all);
+  assert.equal(group.oldestSuccessAt, '2026-11-01T10:00:00+00:00');
+  assert.equal(group.neverSucceeded, 1);
+  assert.equal(group.total, 3);
+  assert.equal(group.rows.length, 2);
+});
+
+test('the reason of a row is the Overview’s sentence; a working row has none', () => {
+  const now = Date.parse('2026-11-19T10:00:00+00:00');
+  const [ok, stale] = toSourceRows([
+    raw('a', { status: 'ok' }),
+    raw('b', {
+      status: 'stale',
+      last_success_at: '2026-11-10T10:00:00+00:00',
+      stale_after_hours: 30,
+    }),
+  ]);
+  assert.equal(rowReason(ok, now), null);
+  assert.equal(rowReason(stale, now), 'не обновлялось 9 дн. · норма — раз в 30 ч');
+});
+
+test('unknown cost and volume are never drawn as zeros', () => {
+  const unknown = toSourceRows([
+    raw('a', {
+      requests_30d: null,
+      failed_30d: null,
+      traffic_bytes_30d: null,
+      cost_usd_30d: null,
+      storage_bytes: null,
+    }),
+  ]);
+  assert.deepEqual(accounting(unknown), { cost: false, storage: false });
+  assert.equal(usageLine(unknown[0]), '');
+  const counted = toSourceRows([raw('a'), raw('b', { storage_bytes: null })]);
+  assert.deepEqual(accounting(counted), { cost: true, storage: true });
+  // A source that really did nothing says so in words instead of «0 запросов · 0 Б».
+  const idle = toSourceRows([raw('a', { requests_30d: 0, traffic_bytes_30d: 0, cost_usd_30d: 0 })]);
+  assert.equal(costLabel(idle[0]), 'нет запросов');
+  assert.equal(usageLine(idle[0]), '');
+  assert.equal(costLabel(unknown[0]), 'нет данных');
+  assert.equal(costLabel(counted[0]), '$1.00');
+  // Requests that cost nothing (failed ones) are «без расхода», not `$0.00`.
+  assert.equal(costLabel(toSourceRows([raw('a', { requests_30d: 49, cost_usd_30d: 0 })])[0]), 'без расхода');
+  assert.equal(spendLabel(null), 'нет данных');
+  assert.equal(spendLabel(0), 'без расхода');
+  assert.equal(storageLabel(0), '—');
+  assert.equal(storageLabel(null), '—');
+  assert.equal(storageLabel(2048), '2 КБ');
+  assert.equal(usageLine(counted[0]), '100 запросов');
+});
+
+test('one banner for all the missing accounting, in Russian, with one thing to do', () => {
+  const token = 'Служебный токен панели не настроен.';
+  const notice = accountingNotice(
+    [
+      'Данные о расходе провайдеров недоступны: ' + token,
+      'Данные об объёме хранения недоступны: ' + token,
+      'Данные о длительности последних прогонов недоступны: ' + token,
+    ],
+    ['Картинки и арты', 'База каталога', 'Данные API'],
+  );
+  assert.equal(notice?.what, 'Расходы и объём пока не считаются');
+  assert.equal(notice?.reason, 'учёт расходов не включён на сервере');
+  assert.doesNotMatch(`${notice?.reason} ${notice?.todo}`, /токен/i);
+  // Another reason is not repeated three times and an English message is not shown to the owner.
+  const other = accountingNotice(
+    [
+      'Данные о расходе провайдеров недоступны: cURL error 7',
+      'Данные об объёме хранения недоступны: cURL error 7',
+    ],
+    [],
+  );
+  assert.equal(other?.reason, 'учёт расходов сейчас недоступен');
+  assert.equal(accountingNotice([], []), null);
+  // Only the volume is missing: still one note, no cost claim.
+  assert.match(accountingNotice([], ['База каталога'])?.reason ?? '', /база каталога/);
 });

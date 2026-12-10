@@ -222,8 +222,8 @@ These three PHP adapters are reachable only through the private
   `?action=sources&tab=costs…` (`lib/navigation.ts`, `legacySourcesRedirect`).
   The page is the async server component `components/sources/SourcesPage.tsx`
   (takes the query string, loads its own data); `app/page.tsx` only calls it.
-  The one `h1` is the name of the tab («Все источники», «Расходы», «Запуски»),
-  the same words as the menu and the breadcrumb; the older pages inside the
+  The one `h1` of the list is «Источники» (E26 #237); on the other tabs it is
+  the name of the tab («Расходы», «Запуски»); the older pages inside the
   tabs keep their description and «Обновить»; they render no heading of their
   own (`Analytics` gets `embedded`, `Parsers` has none).
 - «Расходы» (E26 S4 #238, `components/ProviderUsage.tsx`): without usage the
@@ -242,26 +242,47 @@ These three PHP adapters are reachable only through the private
   the initiator reads «Автоматически» / «Вручную» / the user's name
   (`lib/run-initiator.ts`); the raw values stay in «Детали». The check is
   `tests/costs-browser.mjs` (fixture modes `/test/usage?mode=on|off|sparse`).
-- «Все источники» (`components/sources/SourcesList.tsx`, rules in
-  `lib/sources-view.ts`) shows the module `sources` unfiltered: the KPI row is
-  captioned «по всем N источникам, фильтры ниже на них не влияют»; the filters
-  work in the browser and live in the address: `rows_q` (search over title,
-  site, section, description, schedule; `q` is read too), `rows=attention`
-  («Требуют внимания» = neither «Работает» nor «Отключён», the same number as
-  the KPI) or `status=<key>`, `site=<id or name>`, `source=<source_id>` (exact
-  filter by id: one row and its details open at once, the id is never shown;
-  cleared with «Сбросить»), `sort=cost|storage|fresh`
-  (default: worst status first). Under the filters «Показано N из M» names the
-  rows and, while filtered, their cost and volume. Sources are grouped by site
-  (count, cost and volume of the group); a row shows the title, what is
-  collected, the schedule, last success, next run, the status badge (words
-  `status_label`, colour only `tone` of the module), 30-day cost (cost,
-  requests, traffic, failed) and stored volume. The title opens a drawer with
-  the site and page links, freshness («Устареет через…»), last run duration,
+  The one `h1` of the list is «Источники» (E26 #237); on the other tabs it is
+  the name of the tab («Расходы», «Запуски»), the same words as the menu and the
+  breadcrumb; the older pages inside the tabs keep their description and
+  «Обновить», their own heading is hidden.
+- The list «Источники» (`components/sources/SourcesList.tsx`, `SourcesGroup.tsx`,
+  rules in `lib/sources-view.ts`) answers «что сломалось и насколько давно»
+  (E26 #237). It shows the module `sources` and starts with **only the sources
+  that need attention** (neither «Работает» nor «Отключён», the same number as
+  the KPI «Требуют внимания»): the button «Показать все N» (N is the module's
+  count) opens the rest. The address keeps the view: no status = the default
+  view; `rows=all` (or `status=all`) = all sources; `rows=attention` and
+  `status=<key>` still work; «Назад» returns from «все» to the problems. A link
+  to something specific (`source=<id>`, `rows_q`/`q`, `site`) without a status
+  lists all statuses, so a working source found by search or Ctrl+K is not
+  hidden. Other filters live in the address too: `rows_q` (search over title,
+  site, section, description, schedule), `site=<id or name>`, `source=<source_id>`
+  (exact filter: one row and its details open at once, the id is never shown),
+  `sort=cost|storage|fresh` (default: worst status first); «Сбросить» returns to
+  the default view. The totals row has the four counts (they are filters too);
+  money and volume KPI, the volume parts and the collectors outside the registry
+  are in the folded block «Расход и объём данных», shown only when accounting
+  works. Sources are grouped by site; the header of a group is a button
+  (`aria-expanded`) with the number of the site's sources, how many need
+  attention, the oldest last success, cost and volume of the site; groups with a
+  problem are open, the others folded. A row shows the title, the section, the
+  status badge (words `status_label`, colour only `tone` of the module) with the
+  **reason** from `lib/source-reason.ts` («не обновлялось 9 дн. · норма — раз в
+  30 ч», the same text as the Overview), the last success (`<Time>`), the
+  schedule and, when counted, 30-day cost and stored volume. Unknown numbers are
+  «нет данных» / «—», never `$0.00`, `0` or `0 Б`; a source that did nothing reads
+  «нет запросов», one with requests that cost nothing «без расхода». A column
+  nobody has a number for (no accounting) is not drawn. When accounting is
+  missing the page has **one** banner built from `warnings` and the unmeasured
+  volume parts: «Расходы и объём пока не считаются: <причина>. Что сделать: …».
+  On a phone (390 px) the four counts are one row, the filters fold behind
+  «Фильтры» and the list starts on the first screen. The title opens a drawer
+  with the site and page links, freshness («Устареет через…»), last run duration,
   all numbers and the links «Расходы по источнику» (`tab=costs&source_id=…`) and
-  «Запуски». Every KPI and `warnings` of the module is shown as it comes, so
-  new KPI of the module appear without a change here. Raw ids and status keys
-  are never visible text. Browser scenario: `panel-next/tests/sources-browser.mjs`.
+  «Запуски». Raw ids and status keys are never visible text. Browser scenario:
+  `panel-next/tests/sources-browser.mjs` (fixtures `PANEL_FIXTURE_SOURCES=audit-219`
+  and `audit-219,usage-off`, or `PANEL_FIXTURE_ANALYTICS=live`).
 - Statistics modules are placed by `panel-next/lib/stats-sections.ts`: group,
   order and short tab names. A group page shows Valyro `Tabs` with only the
   modules of that group (groups with one module have no tabs). The modules

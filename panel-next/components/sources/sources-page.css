@@ -35,11 +35,22 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   margin-bottom: var(--space-4);
 }
+.sources-kpis--money {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-bottom: var(--space-3);
+}
+/* One banner for everything the page cannot count; it must not push the list off the first screen. */
+.sources-notice {
+  margin-bottom: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
 
 /* Filters */
 .sources-filters {
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(0, 1fr)) minmax(0, 1.7fr) auto;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1.5fr) auto;
   gap: var(--space-3) var(--space-4);
   align-items: end;
   margin-bottom: var(--space-3);
@@ -75,10 +86,17 @@
 .sources-field .ui-select {
   min-width: 0;
 }
+.sources-filters__toggle {
+  display: none;
+}
 .sources-field[hidden] {
   display: none;
 }
 .sources-found {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
   margin: 0 0 var(--space-3);
   color: var(--muted);
   font-size: var(--text-md);
@@ -110,6 +128,10 @@
   background: var(--surface);
   overflow: hidden;
 }
+.sources-group__title {
+  margin: 0;
+  font-size: inherit;
+}
 .sources-group__head {
   display: flex;
   flex-wrap: wrap;
@@ -125,6 +147,35 @@
   margin: 0;
   color: var(--text);
   font-size: var(--text-lg);
+}
+/* The header of a site is a button that folds its rows. */
+.sources-group__toggle {
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.sources-group[data-expanded='false'] .sources-group__toggle {
+  border-bottom: 0;
+}
+.sources-group__toggle:hover {
+  background: var(--accent-soft);
+}
+.sources-group__caret {
+  align-self: center;
+  flex: none;
+  color: var(--muted);
+}
+.sources-group[data-expanded='false'] .sources-group__caret {
+  transform: rotate(-90deg);
+}
+.sources-group__name {
+  color: var(--text);
+  font-size: var(--text-lg);
+  font-weight: 600;
 }
 .sources-group__head [data-warn] {
   color: var(--warn);
@@ -144,10 +195,10 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-template-areas:
     'title title'
-    'when status'
-    'times times'
+    'status status'
+    'times when'
     'cost storage';
-  gap: var(--space-3);
+  gap: var(--space-2) var(--space-3);
   padding: var(--space-3) var(--space-4);
   position: relative;
   border-top: 1px solid var(--line);
@@ -223,16 +274,23 @@
 .sources-row__open:hover {
   text-decoration: underline;
 }
-.sources-row__what {
-  color: var(--text);
-}
 .sources-row__group,
 .sources-cell--times span:not(.sources-cell__label) {
   color: var(--muted);
   font-size: var(--text-xs);
 }
-.sources-cell--times [data-overdue] {
+.sources-cell--times .schedule-overdue {
   color: var(--warn);
+}
+/* Rows and group lines show the age only; the local clock time is in the tooltip and in the details (a row must stay one line). */
+.sources-row .local-time-abs,
+.sources-group__head .local-time-abs {
+  display: none;
+}
+.sources-row__reason {
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: 1.35;
 }
 .sources-cell--cost strong {
   font-size: var(--text-md);
@@ -262,13 +320,22 @@
   line-height: 1.25;
 }
 
-/* A wide list: one line per source with column headings. */
+/* A wide list: one line per source with column headings. Columns nobody has a number for are not drawn. */
 @container sources (min-width: 940px) {
   .sources-head,
   .sources-row {
-    grid-template-columns: 2.6fr 1.1fr 1.5fr 1.3fr 1.5fr 0.8fr;
+    grid-template-columns: 2.1fr 2.6fr 1.9fr 1.3fr 1.1fr 0.7fr;
     gap: var(--space-4);
     align-items: start;
+  }
+  .sources-list[data-cost='false'] :is(.sources-head, .sources-row) {
+    grid-template-columns: 2.1fr 2.6fr 1.9fr 1.3fr 0.7fr;
+  }
+  .sources-list[data-storage='false'] :is(.sources-head, .sources-row) {
+    grid-template-columns: 2.1fr 2.6fr 1.9fr 1.3fr 1.1fr;
+  }
+  .sources-list[data-cost='false'][data-storage='false'] :is(.sources-head, .sources-row) {
+    grid-template-columns: 2.1fr 2.6fr 1.9fr 1.3fr;
   }
   .sources-head {
     display: grid;
@@ -279,6 +346,7 @@
   }
   .sources-row {
     grid-template-areas: none;
+    padding-block: var(--space-1-5);
   }
   .sources-cell {
     grid-area: auto;
@@ -293,24 +361,112 @@
     white-space: nowrap;
   }
 }
-@container sources (max-width: 720px) {
-  .sources-kpis {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+/* Not enough room for four fields in a row (the status says «Требуют внимания» in full): search on its own line. */
+@container sources (max-width: 1060px) {
   .sources-filters {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
   }
   .sources-field--search {
     grid-column: 1 / -1;
   }
 }
-@container sources (max-width: 480px) {
+@container sources (max-width: 720px) {
+  .sources-kpis,
+  .sources-kpis--money {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  /* Search and «Фильтры» on one line; the other fields open on demand. */
   .sources-filters {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .sources-field--search {
+    grid-column: span 3;
+  }
+  .sources-filters__toggle {
+    display: inline-flex;
+    align-self: end;
+    justify-content: center;
+    min-height: 44px;
+  }
+  .sources-field--more {
+    grid-column: span 2;
+  }
+  .sources-filters:not([data-open='true']) .sources-field--more {
+    display: none;
+  }
+  .sources-cell--times .sources-cell__label,
+  .sources-cell--when .sources-cell__label,
+  .sources-cell--cost .sources-cell__label,
+  .sources-cell--storage .sources-cell__label {
+    font-size: var(--text-xs);
+  }
+}
+@container sources (max-width: 480px) {
+  /* A phone: the four counts in a row, no explanation under the heading, the list right after the filters. */
+  .sources-page .sources-list .page-head > div {
+    display: none;
+  }
+  .sources-section-title,
+  .sources-section-title small {
+    height: 0;
+    margin: 0;
+    font-size: 0;
+    line-height: 0;
+  }
+  .sources-kpis {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--space-2);
+    margin-bottom: var(--space-3);
+  }
+  .sources-kpis--money {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sources-kpis .kpi {
+    padding: var(--space-2);
+    gap: var(--space-0-5);
+  }
+  .sources-kpis .kpi span {
+    font-size: var(--text-xs);
+    line-height: 1.2;
+  }
+  .sources-kpis .kpi strong {
+    font-size: var(--text-lg);
+  }
+  .sources-filters {
+    grid-template-columns: minmax(0, 1fr) auto;
     padding: var(--space-3);
+  }
+  .sources-field--search {
+    grid-column: 1;
+  }
+  .sources-field--more {
+    grid-column: 1 / -1;
   }
   .sources-row {
     padding: var(--space-3);
+    grid-template-areas:
+      'title title'
+      'status status'
+      'times times'
+      'cost storage';
+  }
+  /* The schedule and the next run are in the details of the source; the row keeps what the owner scans for. */
+  .sources-cell--when,
+  .sources-cell__next {
+    display: none;
+  }
+  .sources-cell--status > .sources-cell__label,
+  .sources-cell--times > .sources-cell__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .sources-group__head {
+    padding: var(--space-2) var(--space-3);
   }
   .sources-group__sum {
     margin-left: 0;
@@ -318,6 +474,33 @@
   }
 }
 
+/* Cost and volume totals, folded: they do not answer «что сломалось». */
+.sources-money {
+  margin-top: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+.sources-money > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--text-lg);
+  font-weight: 600;
+  cursor: pointer;
+}
+.sources-money > summary small {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 400;
+}
+.sources-money__body {
+  display: grid;
+  gap: var(--space-4);
+  padding: 0 var(--space-4) var(--space-4);
+}
 /* Drawer */
 .sources-details {
   display: grid;
