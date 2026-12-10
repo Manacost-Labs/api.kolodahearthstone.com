@@ -216,11 +216,14 @@ test('the freshness note uses the norm of the source of the data, not a constant
   const old = at(48);
   assert.equal(old.stale, true);
   assert.equal(old.freshness?.label, 'данные 2-дневной давности');
-  assert.equal(at(48, { stale: true }).freshness?.label, 'данные 2-дневной давности · источник на резерве');
+  // `meta.stale` is «older than the API's threshold», not a fallback: it never reads «источник на резерве».
+  assert.equal(at(48, { stale: true }).freshness?.label, 'данные 2-дневной давности');
+  assert.equal(at(1, { stale: true }).freshness?.label, 'данные устарели');
   assert.equal(at(1, { stale_cache: true }).freshness?.label, 'источник на резерве');
-  // No norm for the source: the tile does not make one up, only the reserve flag warns.
+  // No norm for the source: the tile does not make one up, only the flags of the answer warn.
   assert.equal(at(24 * 30, {}, null).stale, false);
-  assert.equal(at(24 * 30, { stale: true }, null).freshness?.label, 'источник на резерве');
+  assert.equal(at(24 * 30, { stale: true }, null).freshness?.label, 'данные устарели');
+  assert.equal(at(24 * 30, { stale_cache: true }, null).freshness?.label, 'источник на резерве');
 });
 
 test('the norm comes from the row of the source named in meta.source_id', () => {

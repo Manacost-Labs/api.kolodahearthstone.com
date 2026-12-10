@@ -12,7 +12,7 @@ import {
   parseDate,
 } from './format.ts';
 import { catalogHref } from './catalog-state.ts';
-import { freshnessNote, type Freshness } from './freshness.ts';
+import { freshnessFlags, freshnessNote, type Freshness } from './freshness.ts';
 import { bgCatalogLabel, categories, sourceTabHref, sourcesHref } from './navigation.ts';
 import { durationLabel, sourceAge, sourceReason, sourcesCount } from './source-reason.ts';
 import type { AnalyticsData, AnalyticsModule, Row } from './types.ts';
@@ -282,7 +282,7 @@ export function buildCard(
   const freshness = freshnessNote({
     asOf,
     staleAfterHours: context.staleAfterHours,
-    fallback: Boolean(result.data.meta?.stale || result.data.meta?.stale_cache),
+    ...freshnessFlags(result.data.meta),
     now,
   });
   const rows = topRows(definition.key, result.data.rows);

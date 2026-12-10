@@ -76,8 +76,13 @@ test('stats=card&q=Матриарх (inspector button) loads that card', async (
 test('a module that answers 502 keeps its page, the message and the menu', async () => {
   const { status, html } = await page('&stats=arena&fixture_fail=1');
   assert.equal(status, 200);
-  assert.ok(has(html, /Не удалось загрузить статистику\./), 'message');
+  assert.ok(
+    has(html, /Не удалось загрузить: сервис статистики недоступен \(код 502\)/),
+    'message with a reason',
+  );
   assert.ok(/role="alert"/.test(html), 'alert');
+  assert.ok(has(html, /Повторить/), 'retry button');
+  assert.ok(!has(html, /Актуальный набор|Измените фильтры|данных нет/), 'a failure is not «no data»');
   assert.ok(html.includes('<h1>Арена</h1>'), 'module heading');
   assert.ok(has(html, /Статистика карты/), 'module menu stays');
   assert.ok(!crashed(html), 'crash screen');

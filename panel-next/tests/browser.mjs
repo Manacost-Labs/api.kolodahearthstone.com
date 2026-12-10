@@ -461,7 +461,7 @@ assert.equal(checks.revoke, true);
 assert.equal(checks.save, true);
 assert.equal(checks.terms, true);
 assert.deepEqual(checks.moduleError, {
-  alert: 'Не удалось загрузить статистику.',
+  alert: 'Не удалось загрузить: сервис статистики недоступен (код 502)',
   heading: 'Арена',
   crash: false,
 });

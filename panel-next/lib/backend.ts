@@ -19,7 +19,10 @@ export async function backendFetch(path: string, cookie: string, init: RequestIn
     headers,
     cache: 'no-store',
     redirect: 'manual',
-    signal: AbortSignal.timeout(20_000),
+    // A caller's own signal (a shorter limit) never lifts the 20 s cap.
+    signal: init.signal
+      ? AbortSignal.any([init.signal, AbortSignal.timeout(20_000)])
+      : AbortSignal.timeout(20_000),
   });
 }
 function toLogin(): never {
@@ -34,12 +37,18 @@ function toLogin(): never {
 export async function serverResult<T>(
   view: string,
   query: URLSearchParams,
+  /** A shorter limit than the default 20 s, for a request the page can do without. */
+  timeoutMs?: number,
 ): Promise<{ ok: boolean; status: number; message: string; data: T | null }> {
   const jar = await cookies();
   const cookie = jar.get('koloda_admin');
   let response: Response;
   try {
-    response = await backendFetch(bridgeTarget(view, query), cookie ? `koloda_admin=${cookie.value}` : '');
+    response = await backendFetch(
+      bridgeTarget(view, query),
+      cookie ? `koloda_admin=${cookie.value}` : '',
+      timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {},
+    );
   } catch {
     return { ok: false, status: 0, message: 'Сервер статистики не ответил. Обновите страницу.', data: null };
   }

@@ -22,10 +22,13 @@ export function DataTable({
   rows,
   columns,
   onDetail,
+  hideCount = false,
 }: {
   rows: Row[];
   columns: { key: string; label: string; type?: string }[];
   onDetail?: (row: Row) => void;
+  /** The page already says «1–25 из 3 082»: no second count while nothing is filtered locally. */
+  hideCount?: boolean;
 }) {
   const [sort, setSort] = useState<{ key: string; desc: boolean } | null>(null);
   const [page, setPage] = useState(1);
@@ -111,11 +114,13 @@ export function DataTable({
             ]}
           />
         )}
-        <span className="table-count" role="status">
-          {filtered.length === rows.length
-            ? countLabel(rows.length, { one: 'запись', few: 'записи', many: 'записей' })
-            : `${filtered.length} из ${rows.length}`}
-        </span>
+        {!(hideCount && filtered.length === rows.length) && (
+          <span className="table-count" role="status">
+            {filtered.length === rows.length
+              ? countLabel(rows.length, { one: 'запись', few: 'записи', many: 'записей' })
+              : `${filtered.length} из ${rows.length}`}
+          </span>
+        )}
         {columns.length > 1 && (
           <DropdownMenu
             placement="bottom-end"
