@@ -352,7 +352,6 @@ function providerUsageAnswer(search) {
     columns: [
       { key: 'day', label: 'День (UTC)' },
       { key: 'provider', label: 'Провайдер' },
-      { key: 'total', label: 'Всего', type: 'number' },
       { key: 'traffic', label: 'Трафик' },
       { key: 'cost_usd', label: 'Расход, $' },
     ],
@@ -412,11 +411,10 @@ function providerUsageAnswer(search) {
     cost_unit: unit,
     usd_per_1k_success: sparse && provider === 'decodo' ? null : (1000 * cost) / success,
   });
-  const rows = days.flatMap((day, i) =>
-    providers.map(([provider, total]) => ({
+  const rows = days.flatMap(day =>
+    providers.map(([provider]) => ({
       day,
       provider: provider === 'decodo' ? 'Decodo' : 'Scrape.do',
-      total: Math.round((total / 7 + (i % 3) * 6) * scale),
       traffic: sparse ? (provider === 'decodo' ? '—' : '0 Б') : '8,6 МБ',
       cost_usd: sparse ? (provider === 'decodo' ? '—' : '$0.00') : '$0.09',
     })),

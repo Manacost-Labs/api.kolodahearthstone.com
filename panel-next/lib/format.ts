@@ -635,7 +635,7 @@ const optionLabels: Record<string, Record<string, string>> = {
 /** A hint under a typed filter and the example in its field: the format of a value the owner types in. */
 const paramHints: Record<string, { hint: string; placeholder: string }> = {
   source_id: {
-    hint: 'id источника из списка, например hsreplay_meta_archetypes',
+    hint: 'id источника из списка, например hsreplay_…',
     placeholder: 'id источника',
   },
 };

@@ -238,7 +238,7 @@ These three PHP adapters are reachable only through the private
   zero stays `0` / `0 Б` / `$0.00` (`analytics_provider_figures`; the source
   list keeps the zero defaults of `analytics_provider_stats`). The filter
   «Источник» is labelled, has the hint «id источника из списка, например
-  hsreplay_meta_archetypes» and completes the ids of the ledger. In «Запуски»
+  hsreplay_…» and completes the ids of the ledger. In «Запуски»
   the initiator reads «Автоматически» / «Вручную» / the user's name
   (`lib/run-initiator.ts`); the raw values stay in «Детали». The check is
   `tests/costs-browser.mjs` (fixture modes `/test/usage?mode=on|off|sparse`).

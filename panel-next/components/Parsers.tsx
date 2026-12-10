@@ -15,6 +15,7 @@ import { MagnifyingGlassIcon } from '@phosphor-icons/react/dist/ssr/MagnifyingGl
 import { ArrowClockwiseIcon } from '@phosphor-icons/react/dist/ssr/ArrowClockwise';
 import { Select } from './varylo-ui/forms/Select';
 import { Tabs } from './varylo-ui/navigation/Tabs';
+import './parsers.css';
 export function Parsers({ initial, csrf }: { initial: Row; csrf: string }) {
   const [snapshot, setSnapshot] = useState(initial);
   // Filters live in the address bar: a link to "sources on fallback" opens exactly that list.
