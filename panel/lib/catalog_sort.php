@@ -160,3 +160,23 @@ function catalog_order_by(?array $spec, string $default, string $emptyAs = '', s
     return ($emptyAs !== '' ? $emptyAs : $spec['empty']) . ' ASC, '
         . ($valueAs !== '' ? $valueAs : $spec['value']) . ' ' . $spec['dir'] . ', ' . $default;
 }
+
+/**
+ * The section's own order (no `sort`). Each ends in the table's primary key, so the whole order is unique and
+ * pages never repeat or skip a row. `constructed_outer` is the same order over the page subquery alias.
+ */
+function catalog_default_order(string $group): string
+{
+    $orders = [
+        'battleground' => 'in_pool DESC, tavern_tier IS NULL, tavern_tier ASC, name ASC, id ASC',
+        'hero' => 'name_en ASC, card_id ASC',
+        'hero_skin' => 'class_name_en IS NULL, class_name_en ASC, name_en ASC, card_id ASC',
+        'pet' => 'pet_id ASC, level IS NULL, level ASC, variant_id ASC',
+        'coin' => 'cosmetic_sort_order IS NULL, cosmetic_sort_order ASC, coin_name_en ASC, card_id ASC',
+        'timewarped' => 'tavern_tier IS NULL, tavern_tier ASC, card_type ASC, name_en ASC, card_id ASC',
+        'constructed' => 'c.name_ru IS NULL, c.name_ru ASC, c.name_en ASC, c.card_id ASC',
+        'constructed_outer' => 'page.name_ru IS NULL, page.name_ru ASC, page.name_en ASC, page.card_id ASC',
+        'library' => 'in_pool DESC, sort_order IS NULL, sort_order ASC, name_ru ASC, library ASC, card_id ASC',
+    ];
+    return $orders[$group];
+}

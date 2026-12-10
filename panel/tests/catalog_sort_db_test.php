@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 // Runs the constructed ordering on a real MariaDB. Skipped unless CATALOG_SORT_DSN (and _USER/_PASS) point at a
-// throwaway database, e.g. a local mariadb:10.11 container; it only creates and drops a TEMPORARY table.
+// throwaway database with panel/sql/schema.mysql.sql loaded, e.g. a local mariadb:10.11 container; it only creates and drops a TEMPORARY table.
 require __DIR__ . '/../lib/catalog_sort.php';
 
 $dsn = getenv('CATALOG_SORT_DSN');
@@ -35,4 +35,63 @@ $descending = $order('desc');
 if (array_slice($descending, 0, 6) !== array_reverse($expected) || !in_array($descending[6], ['D_NONE', 'E_BLANK'], true)) {
     throw new RuntimeException('Rarity descending: ' . implode(',', $descending));
 }
-echo "OK: catalog sort on MariaDB, rarity by the shown slug with empty last\n";
+
+
+// Pages: with every sort key (and the default order) over rows that tie on every visible value, consecutive pages
+// of two rows hold each row exactly once, because each order ends in the table's primary key.
+$tables = [
+    'battleground' => 'battlegrounds_cards', 'hero' => 'battlegrounds_heroes', 'hero_skin' => 'hero_skins',
+    'pet' => 'hearthstone_pets', 'coin' => 'hearthstone_coins', 'timewarped' => 'battlegrounds_timewarped_cards',
+    'library' => 'battlegrounds_library_cards',
+];
+$pdo->exec("SET SESSION sql_mode=''");
+$checked = 0;
+foreach ($tables as $group => $table) {
+    $meta = $pdo->query("SHOW COLUMNS FROM $table")->fetchAll(PDO::FETCH_ASSOC);
+    $pdo->exec("DELETE FROM $table");
+    for ($i = 1; $i <= 9; $i++) {
+        $row = [];
+        foreach ($meta as $column) {
+            $name = $column['Field'];
+            $type = $column['Type'];
+            $unique = preg_match('/(^|_)(dbf|id)$/', $name) === 1 && str_contains($type, 'int');
+            if (str_ends_with($name, '_json')) {
+                $row[$name] = '{}';
+            } elseif ($name === 'card_id') {
+                $row[$name] = "C$i";
+            } elseif ($name === 'library') {
+                $row[$name] = 'quest';
+            } elseif ($name === 'status') {
+                $row[$name] = 'ok';
+            } elseif ($unique) {
+                $row[$name] = $i * 1000 + crc32($name) % 900;
+            } elseif (preg_match('/int|decimal/', $type)) {
+                $row[$name] = 1; // every visible number ties
+            } elseif (preg_match('/date|timestamp/', $type)) {
+                $row[$name] = '2026-01-01 00:00:00';
+            } else {
+                $row[$name] = 'same'; // every visible text ties
+            }
+        }
+        $names = implode(',', array_map(static fn(string $c): string => "`$c`", array_keys($row)));
+        $pdo->prepare("INSERT INTO $table ($names) VALUES (" . implode(',', array_fill(0, count($row), '?')) . ')')->execute(array_values($row));
+    }
+    $primary = array_column(array_filter($meta, static fn(array $c): bool => $c['Key'] === 'PRI'), 'Field');
+    $keyList = implode(', ', $primary);
+    foreach (array_merge([null], array_keys(catalog_sort_columns($group))) as $key) {
+        foreach (['asc', 'desc'] as $dir) {
+            $spec = $key === null ? null : catalog_sort_spec($group, $key, $dir);
+            $order = catalog_order_by($spec, catalog_default_order($group));
+            $seen = [];
+            for ($offset = 0; $offset < 10; $offset += 2) {
+                $rows = $pdo->query("SELECT CONCAT_WS('|', $keyList) FROM $table ORDER BY $order LIMIT 2 OFFSET $offset")->fetchAll(PDO::FETCH_COLUMN);
+                array_push($seen, ...$rows);
+            }
+            if (count($seen) !== 9 || count(array_unique($seen)) !== 9) {
+                throw new RuntimeException("$group/" . ($key ?? 'default') . "/$dir: pages repeat or skip rows: " . implode(',', $seen));
+            }
+            $checked++;
+        }
+    }
+}
+echo "OK: catalog sort on MariaDB, rarity by the shown slug with empty last; $checked tied orders page without repeats or gaps\n";

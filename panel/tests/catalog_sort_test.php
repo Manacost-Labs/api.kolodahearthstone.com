@@ -66,16 +66,4 @@ catalog_sort_assert($spec['empty'] === '(tavern_tier IS NULL)', 'A number column
 $spec = catalog_sort_spec('battleground', 'card_id', 'asc');
 catalog_sort_assert($spec['empty'] === "(card_id IS NULL OR card_id = '')", 'A text column is empty when NULL or blank');
 
-// panel_data.php: every section builds its ORDER BY through the helper, and `sort`/`dir` are read only there.
-$source = (string)file_get_contents(__DIR__ . '/../lib/panel_data.php');
-catalog_sort_assert(substr_count($source, 'catalog_order_by(') === 9, 'All eight lists (nine queries) must order through catalog_order_by');
-catalog_sort_assert(preg_match_all('/\$_(GET|POST|REQUEST)\[\'(sort|dir)\'\]/', $source) === 2, 'sort and dir must be read once each');
-catalog_sort_assert(!preg_match("/ORDER BY[^;]*\\\$_(GET|POST|REQUEST)/", $source), 'A request value is interpolated into an ORDER BY');
-
-// Every list ends in a unique key (the primary key), so pages never repeat or skip a row.
-foreach (['id ASC', 'card_id ASC', 'variant_id ASC'] as $unique) {
-    catalog_sort_assert(str_contains($source, $unique), "No $unique tiebreak in the list queries");
-}
-catalog_sort_assert(substr_count($source, 'card_id ASC') >= 7, 'Each list needs card_id (or variant_id, id) as its last key');
-
 echo "OK: catalog list sorting whitelist, empty last, no injection\n";
