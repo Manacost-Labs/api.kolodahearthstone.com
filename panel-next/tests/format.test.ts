@@ -9,6 +9,7 @@ import {
   countLabel,
   fieldLabel,
   formatAge,
+  formatAgeParts,
   formatDateTime,
   formatLocalDateTime,
   formatNumber,
@@ -431,13 +432,43 @@ test('age units are rounded down: no «60 мин», «24 ч» or «12 мес.» 
   assert.equal(formatAge(at(365 * 86400), now), '1 г. назад');
 });
 
-test('a date-time without a zone is UTC, so every viewer zone gets the same moment', () => {
+test('a date-time without a zone is UTC whatever the zone of the machine', () => {
   const naive = '2026-11-03T21:30:16';
-  assert.equal(parseDate(naive)?.toISOString(), '2026-11-03T21:30:16.000Z');
-  assert.equal(parseDate('2026-11-03T21:30:16.250')?.toISOString(), '2026-11-03T21:30:16.250Z');
-  assert.equal(parseDate('2026-11-03T21:30:16+03:00')?.toISOString(), '2026-11-03T18:30:16.000Z');
   const later = Date.parse('2026-11-20T00:00:00Z');
+  const saved = process.env.TZ;
+  try {
+    for (const machine of ['Asia/Vladivostok', 'Europe/Moscow', 'America/New_York']) {
+      process.env.TZ = machine; // Node re-reads the zone on the fly: a local-time parse would shift the result
+      assert.equal(parseDate(naive)?.toISOString(), '2026-11-03T21:30:16.000Z', machine);
+      assert.equal(parseDate('2026-11-03T21:30:16.250')?.toISOString(), '2026-11-03T21:30:16.250Z', machine);
+      assert.equal(parseDate('2026-11-03 21:30:16')?.toISOString(), '2026-11-03T21:30:16.000Z', machine);
+      assert.equal(
+        parseDate('2026-11-03T21:30:16+03:00')?.toISOString(),
+        '2026-11-03T18:30:16.000Z',
+        machine,
+      );
+    }
+  } finally {
+    if (saved === undefined) delete process.env.TZ;
+    else process.env.TZ = saved;
+  }
   assert.equal(formatLocalDateTime(naive, 'Asia/Vladivostok', later), '04 нояб., 07:30');
   assert.equal(formatLocalDateTime(naive, 'Europe/Moscow', later), '04 нояб., 00:30');
   assert.equal(formatLocalDateTime(naive, 'Europe/Moscow', later, false), '04 нояб.');
+});
+
+test('the age says whether it already carries the clock', () => {
+  const afternoon = Date.parse('2026-12-10T11:00:00Z');
+  assert.deepEqual(formatAgeParts('2026-12-09T05:00:00Z', afternoon, 'Europe/Moscow'), {
+    text: 'вчера, 08:00',
+    hasClock: true,
+  });
+  assert.deepEqual(formatAgeParts('2026-12-10T09:00:00Z', afternoon, 'Europe/Moscow'), {
+    text: '2 ч назад',
+    hasClock: false,
+  });
+  assert.deepEqual(formatAgeParts('2026-12-09T05:00:00Z', afternoon), {
+    text: '1 дн. назад',
+    hasClock: false,
+  });
 });

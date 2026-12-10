@@ -86,13 +86,23 @@ function dayNumber(date: Date, timeZone: string): number {
  * carries the clock. Without it (server render, the zone is unknown) no calendar words are used: «1 дн. назад».
  */
 export function formatAge(value: unknown, now: number = Date.now(), timeZone?: string): string {
+  return formatAgeParts(value, now, timeZone).text;
+}
+
+/** The age text and whether it already carries the clock («вчера, 11:45»), so a caller never guesses from the text. */
+export function formatAgeParts(
+  value: unknown,
+  now: number = Date.now(),
+  timeZone?: string,
+): { text: string; hasClock: boolean } {
+  const plain = (text: string) => ({ text, hasClock: false });
   const date = parseDate(value);
-  if (!date) return '—';
+  if (!date) return plain('—');
   const seconds = (now - date.getTime()) / 1000;
   const distance = Math.abs(seconds);
-  if (distance < 45) return 'только что';
+  if (distance < 45) return plain('только что');
   const past = seconds > 0;
-  const wrap = (unit: string) => (past ? `${unit} назад` : `через ${unit}`);
+  const wrap = (unit: string) => plain(past ? `${unit} назад` : `через ${unit}`);
   // Whole units, rounded down: 59 min 30 s is «59 мин», never «60 мин»; 23 h 30 min is «23 ч».
   if (distance < 3600) return wrap(`${Math.max(1, Math.floor(distance / 60))} мин`);
   if (distance < 86400) return wrap(`${Math.floor(distance / 3600)} ч`);
@@ -101,7 +111,7 @@ export function formatAge(value: unknown, now: number = Date.now(), timeZone?: s
     : Math.floor(distance / 86400);
   if (days === 1 && timeZone) {
     const clock = clockFormatter(timeZone).format(date);
-    return past ? `вчера, ${clock}` : `завтра, ${clock}`;
+    return { text: past ? `вчера, ${clock}` : `завтра, ${clock}`, hasClock: true };
   }
   if (days < 30) return wrap(`${Math.max(1, days)} дн.`);
   const exactDays = Math.floor(distance / 86400);

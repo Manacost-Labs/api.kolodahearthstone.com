@@ -62,6 +62,27 @@ export default async function verify(page, root, output) {
               title: node.getAttribute('title') || '',
               overdue: node.classList.contains('schedule-overdue'),
               inCell: Boolean(node.closest('td')),
+              day: (() => {
+                const day = node.querySelector('.local-time-day');
+                if (!day) return null;
+                const style = getComputedStyle(day);
+                return { text: day.textContent.trim(), display: style.display, white: style.whiteSpace };
+              })(),
+              fullClipped: (() => {
+                const full = node.querySelector('.local-time-full');
+                if (!full) return null;
+                const box = full.getBoundingClientRect();
+                return { width: box.width, text: full.textContent.trim() };
+              })(),
+              ageLines: (() => {
+                const age = node.querySelector('.local-time-age');
+                return age
+                  ? Math.round(
+                      age.getBoundingClientRect().height / parseFloat(getComputedStyle(age).lineHeight),
+                    )
+                  : 0;
+              })(),
+              tip: node.querySelector('.local-time')?.getAttribute('title') || '',
               text: node.innerText.replace(/\s+/g, ' ').trim(),
               lines: Math.round(
                 node.getBoundingClientRect().height / parseFloat(getComputedStyle(node).lineHeight || '16'),
@@ -80,8 +101,29 @@ export default async function verify(page, root, output) {
             ensure(/UTC$/.test(item.title), 'Tooltip lacks UTC: ' + label);
             if (width === 390)
               ensure(item.lines <= 2, 'More than two lines at 390: ' + label + ' ' + item.lines);
-            if (item.overdue || (item.inCell && width <= 640)) continue; // a phone's table cell keeps the age only;
-            // an overdue plan shows only its warning; the moment is in the tooltip
+            if (item.overdue) continue; // an overdue plan shows only its warning; the moment is in the tooltip
+            ensure(
+              / UTC$/.test(item.tip) && /\d{2}:\d{2}/.test(item.tip),
+              'Tooltip lacks local time and UTC: ' + label,
+            );
+            if (item.inCell && width <= 640) {
+              // A phone's table cell: line 1 the age on one line, line 2 the date only, the hours stay for readers.
+              ensure(item.day && item.day.display === 'block', 'Date line is not shown: ' + label);
+              ensure(item.day.white === 'nowrap', 'Date line may wrap: ' + label);
+              ensure(
+                /^\d{2} [^\d\s,:]+\.?( \d{4}( г\.)?)?$/.test(item.day.text),
+                'Date line is not a date: ' + label + ' «' + item.day.text + '»',
+              );
+              ensure(item.ageLines <= 1, 'The age wraps: ' + label);
+              ensure(item.fullClipped && item.fullClipped.width <= 1, 'Full time is not clipped: ' + label);
+              ensure(
+                /\d{2}:\d{2}/.test(item.fullClipped.text) ||
+                  item.text.includes('вчера') ||
+                  item.text.includes('завтра'),
+                'Full time lost: ' + label,
+              );
+              continue;
+            }
             ensure(/\d{2}:\d{2}/.test(item.text), 'No local clock: ' + label);
             const moment = new Date(item.iso);
             const local = new Date(moment.getTime() + zone.offset * 3600000);

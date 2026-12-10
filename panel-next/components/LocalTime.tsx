@@ -1,7 +1,7 @@
 'use client';
 
 import { useSyncExternalStore } from 'react';
-import { formatAge, formatLocalDateTime, formatSchedule } from '@/lib/format';
+import { formatAgeParts, formatDateTime, formatLocalDateTime, formatSchedule } from '@/lib/format';
 import './local-time.css';
 
 const MINUTE = 60_000;
@@ -53,11 +53,15 @@ function snapshotOf(iso: string, schedule: boolean): string {
   if (known !== undefined) return known;
   const moment = now();
   const plan = schedule ? formatSchedule(iso, moment) : null;
-  const age = plan ? plan.label : formatAge(iso, moment, viewerZone());
-  // An overdue plan keeps its warning wording only: the missed moment is in the tooltip.
-  // «вчера, 11:45» already has the hours: the second part then adds only the date.
-  const clock = !/\d{2}:\d{2}/.test(age);
-  const value = `${age}\u0000${plan?.overdue ? '' : formatLocalDateTime(iso, viewerZone(), moment, clock)}`;
+  const parts = plan ? { text: plan.label, hasClock: false } : formatAgeParts(iso, moment, viewerZone());
+  // An overdue plan keeps its warning wording only. «вчера, 11:45» already has the hours: the full part then
+  // equals the date part. The tooltip gets the full local time and UTC.
+  const full = plan?.overdue ? '' : formatLocalDateTime(iso, viewerZone(), moment, !parts.hasClock);
+  const day = plan?.overdue ? '' : formatLocalDateTime(iso, viewerZone(), moment, false);
+  const tip = plan?.overdue
+    ? ''
+    : `${formatLocalDateTime(iso, viewerZone(), moment)} · ${formatDateTime(iso)}`;
+  const value = [parts.text, full, day, tip].join('\u0000');
   cache.set(key, value);
   return value;
 }
@@ -83,16 +87,21 @@ export function LocalTime({
         {fallback}
       </span>
     );
-  const [age, absolute] = snapshot.split('\u0000');
+  const [age, full, day, tip] = snapshot.split('\u0000');
   return (
-    <>
+    <span className="local-time" title={tip || undefined}>
       <span className="local-time-age">{age}</span>
-      {absolute ? (
+      {full ? (
         <>
           {' '}
-          <span className="local-time-abs">{absolute}</span>
+          <span className="local-time-abs">
+            <span className="local-time-full">{full}</span>
+            <span className="local-time-day" aria-hidden="true">
+              {day}
+            </span>
+          </span>
         </>
       ) : null}
-    </>
+    </span>
   );
 }
