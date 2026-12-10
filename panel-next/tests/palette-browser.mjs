@@ -17,6 +17,15 @@ export default async function verify(page, root, output) {
         body: '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#888"/></svg>',
       }),
     );
+    // `slow` delays every card_search by 1.5 s, `fail-first` answers 502 to the query «МАТРИ» only.
+    const behaviour = { mode: 'pass' };
+    await page.route(/action=card_search/, async route => {
+      const url = decodeURIComponent(route.request().url());
+      if (behaviour.mode === 'fail-first' && url.includes('q=МАТРИ&'))
+        return route.fulfill({ status: 502, contentType: 'application/json', body: '{"ok":false}' });
+      if (behaviour.mode === 'slow') await page.waitForTimeout(1500);
+      return route.continue();
+    });
     const dialog = () => page.getByRole('dialog', { name: 'Быстрый переход' });
     const field = () => dialog().getByRole('combobox');
     const options = () => dialog().getByRole('option');
@@ -135,6 +144,50 @@ export default async function verify(page, root, output) {
     await page.waitForTimeout(600);
     ensure(requests.length === 1, 'No request for two emoji: ' + requests.length);
     checks.emojiLength = true;
+
+    // 8. Enter before the answer, then the text is cleared: the old Enter must not fire later.
+    behaviour.mode = 'slow';
+    await open('/?action=sources&tab=runs');
+    const waiting = page.url();
+    await field().fill('МАТРИАРХ');
+    await field().press('Enter');
+    await page.waitForTimeout(100);
+    await field().fill('');
+    await page.waitForTimeout(2300);
+    ensure(page.url() === waiting, 'A stale Enter fired after the text was cleared: ' + page.url());
+    ensure((await dialog().count()) === 1, 'The palette closed after the text was cleared');
+    checks.staleEnterCleared = true;
+
+    // 9. A row chosen with the arrows before the answer is the row Enter opens.
+    await open('/?action=sources&tab=runs');
+    await field().fill('МАТРИАРХ');
+    await field().press('ArrowDown');
+    await field().press('ArrowDown');
+    const chosen = (await dialog().locator('[role=option][aria-selected=true]').getAttribute('href')) || '';
+    await field().press('Enter');
+    await page.waitForTimeout(2300);
+    ensure(
+      chosen !== '' && page.url().endsWith(chosen),
+      'Enter did not open the chosen row: ' + chosen + ' → ' + page.url(),
+    );
+    checks.arrowChoiceKept = true;
+
+    // 10. An error of an older text does not end the wait for the new one.
+    behaviour.mode = 'fail-first';
+    await open('/?action=sources&tab=runs');
+    await field().fill('МАТРИ');
+    await dialog().getByText('Не удалось выполнить поиск карт').waitFor();
+    await field().fill('МАТРИАРХ');
+    await field().press('Enter');
+    await page.waitForFunction(() => location.search.includes('card=BE_036'));
+    checks.staleErrorIgnored = true;
+    behaviour.mode = 'pass';
+
+    // 11. A paste over 100 characters is cut to 100: the wait ends.
+    await open();
+    await field().fill('я'.repeat(150));
+    ensure((await field().inputValue()).length === 100, 'The field is not cut to 100 characters');
+    checks.maxLength = true;
 
     // 7. 390 px: full width, no sideways scroll, no cut rows.
     await open('/', 390);

@@ -123,7 +123,7 @@ export function CommandPalette({
   // An answer to an older text is not shown (and Enter does not act on it) while the new one is awaited.
   const result: CardSearchResult | null =
     search.status === 'ready' && search.result.query === trimmed ? search.result : null;
-  const failed = enough && search.status === 'error';
+  const failed = enough && search.status === 'error' && search.query === trimmed;
   const pending = enough && !result && !failed;
   const withLang = (href: string) => withLangParam(href, lang);
   // Names in the chosen language once their translation is loaded (the same cache as the catalogue);
@@ -283,7 +283,8 @@ export function CommandPalette({
       event.preventDefault();
       // An empty palette opens nothing: its first row is a shortcut, not an answer.
       if (!trimmed) return;
-      if (pending) enterWhenReady.current = true;
+      // Waiting for the cards, the visitor's own choice by arrows opens at once; otherwise Enter waits.
+      if (pending && !moved.current) enterWhenReady.current = true;
       else open(decide());
     }
   };
@@ -347,10 +348,13 @@ export function CommandPalette({
             placeholder="Раздел, название карты или ID…"
             autoComplete="off"
             spellCheck={false}
+            // The server cuts the query at 100 characters; a longer one would wait for an answer to another text.
+            maxLength={100}
             value={query}
             onChange={event => {
               setQuery(event.target.value);
               moved.current = false;
+              enterWhenReady.current = false;
               setActive(0);
             }}
             onKeyDown={onKeyDown}

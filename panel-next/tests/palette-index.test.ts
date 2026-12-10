@@ -70,3 +70,32 @@ test('any case of a synonym gives the same first result as the synonym itself', 
     ),
   );
 });
+
+test('a word that matches nothing leaves no result, even next to a matching one', () => {
+  assert.deepEqual(matchEntries(index, 'расход zzz'), []);
+  assert.equal(first('расход'), 'Расходы');
+});
+
+test('rank decides before index position: an exact synonym of a later entry beats a prefix of an earlier one', () => {
+  const entry = (key: string, label: string, synonyms: string[] = []) => ({
+    key,
+    label,
+    href: '/' + key,
+    synonyms,
+  });
+  const custom = [
+    entry('a', 'Запуски источников'),
+    entry('b', 'Прочее', ['запуск']),
+    entry('c', 'Другое', ['сначала запуск']),
+  ];
+  // b: synonym equal to the query (rank 0); a: label starts with it (1); c: the word anywhere (2).
+  assert.deepEqual(
+    matchEntries(custom, 'запуск').map(row => row.key),
+    ['b', 'a', 'c'],
+  );
+  // Same rank: index order.
+  assert.deepEqual(
+    matchEntries([entry('x', 'Запуск 1'), entry('y', 'Запуск 2')], 'запуск').map(row => row.key),
+    ['x', 'y'],
+  );
+});
