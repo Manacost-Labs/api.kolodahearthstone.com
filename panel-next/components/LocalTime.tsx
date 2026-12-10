@@ -25,7 +25,12 @@ const tick = () => {
 };
 const subscribe = (notify: () => void) => {
   listeners.add(notify);
-  if (timer === undefined) timer = setTimeout(tick, MINUTE - (now() % MINUTE));
+  if (timer === undefined) {
+    // First subscriber: a «now» memoised by a render that never mounted must not outlive it.
+    current = Date.now();
+    cache = new Map();
+    timer = setTimeout(tick, MINUTE - (current % MINUTE));
+  }
   return () => {
     listeners.delete(notify);
     if (listeners.size === 0) {
