@@ -4,7 +4,7 @@ import { CaretDownIcon } from '@phosphor-icons/react/dist/ssr/CaretDown';
 import { ColumnsIcon } from '@phosphor-icons/react/dist/ssr/Columns';
 import { CaretUpIcon } from '@phosphor-icons/react/dist/ssr/CaretUp';
 import { MagnifyingGlassIcon } from '@phosphor-icons/react/dist/ssr/MagnifyingGlass';
-import { countLabel, inferKind, rowMatches, rowNeedsAttention } from '@/lib/format';
+import { columnLabel, countLabel, inferKind, rowMatches, rowNeedsAttention } from '@/lib/format';
 import { fixedWidths } from '@/lib/stats-view';
 import type { Row } from '@/lib/types';
 import { EmptyState, Value } from './ui';
@@ -169,7 +169,7 @@ export function DataTable({
                       setSort({ key: col.key, desc: sort?.key === col.key ? !sort.desc : false });
                     }}
                   >
-                    {col.label}
+                    {columnLabel(col.key, col.label)}
                     {sort?.key === col.key &&
                       (sort.desc ? (
                         <CaretDownIcon size={12} aria-hidden="true" />

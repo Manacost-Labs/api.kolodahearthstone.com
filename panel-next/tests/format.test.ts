@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fc from 'fast-check';
 import {
   cellKind,
+  columnLabel,
+  extraLabel,
   classLabel,
   countLabel,
   fieldLabel,
@@ -355,4 +357,15 @@ test('the table search finds a class by the name the reader sees (#223)', () => 
   const columns = [{ key: 'name' }, { key: 'cardClass', type: 'text' }];
   assert.equal(rowMatches({ name: 'Карта', cardClass: 'DRUID' }, columns, 'друид'), true);
   assert.equal(rowMatches({ name: 'Карта', cardClass: 'DRUID' }, columns, 'маг'), false);
+});
+
+test('column headers and extra blocks are Russian (#225, #226)', () => {
+  assert.equal(columnLabel('card_id', 'card_id'), 'ID карты');
+  assert.equal(columnLabel('card_id', 'Card ID'), 'ID карты');
+  assert.equal(columnLabel('dbfId', 'dbfId'), 'Код DBF');
+  assert.equal(columnLabel('dbf_id', 'dbfId'), 'Код DBF');
+  assert.equal(columnLabel('name', 'Карта'), 'Карта');
+  assert.equal(columnLabel('weird_key', 'weird_key'), 'weird_key');
+  assert.equal(extraLabel('warnings'), 'Предупреждения');
+  assert.equal(extraLabel('some_new_key'), 'Дополнительные данные');
 });

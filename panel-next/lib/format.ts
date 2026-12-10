@@ -308,9 +308,11 @@ const fieldLabels: Record<string, string> = {
   name_ru: 'Название RU',
   name_en: 'Название EN',
   name_russian: 'Название RU',
-  card_id: 'Card ID',
-  dbf: 'DBF',
-  dbf_id: 'DBF',
+  card_id: 'ID карты',
+  dbf: 'Код DBF',
+  dbf_id: 'Код DBF',
+  dbfid: 'Код DBF',
+  warnings: 'Предупреждения',
   tavern_tier: 'Уровень таверны',
   attack: 'Атака',
   health: 'Здоровье',
@@ -363,8 +365,29 @@ const fieldLabels: Record<string, string> = {
 
 export function fieldLabel(key: string): string {
   if (fieldLabels[key]) return fieldLabels[key];
+  if (fieldLabels[key.toLowerCase()]) return fieldLabels[key.toLowerCase()];
   const words = key.replace(/_/g, ' ').trim();
   return words ? words.charAt(0).toLocaleUpperCase(locale) + words.slice(1) : key;
+}
+
+/** Known Russian wording of a field, or null. */
+export function knownFieldLabel(key: string): string | null {
+  return fieldLabels[key] ?? fieldLabels[key.toLowerCase()] ?? null;
+}
+
+/**
+ * Column header: the backend's label, but a header without Russian (the field's own key `card_id`, `dbfId`, «Card ID»)
+ * of a key with a known name is replaced by that name; anything else stays as given (#225, #226).
+ */
+export function columnLabel(key: string, label: unknown): string {
+  const given = typeof label === 'string' ? label.trim() : '';
+  const known = knownFieldLabel(key);
+  return known && !/[а-яё]/i.test(given) ? known : given || key;
+}
+
+/** Heading of an extra block of a module answer: a known name, else a neutral Russian one (#226). */
+export function extraLabel(key: string): string {
+  return knownFieldLabel(key) ?? 'Дополнительные данные';
 }
 
 // Infers how to show a field when the backend gives no column type; mirrors panel/assets/analytics.js.

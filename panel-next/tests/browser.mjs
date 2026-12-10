@@ -253,7 +253,7 @@ checks.list = await evaluate('document.querySelectorAll("tbody tr").length===24'
 checks.tableColumns = await evaluate(
   '[...document.querySelectorAll(".catalog-table thead th")].map(th=>th.textContent).join("|")',
 );
-assert.equal(checks.tableColumns, 'Запись|Card ID|Тип|Уровень|Атака|Здоровье|Пул|Режим|Золотая|Обновлено');
+assert.equal(checks.tableColumns, 'Запись|ID карты|Тип|Уровень|Атака|Здоровье|Пул|Режим|Золотая|Обновлено');
 // A click anywhere on a row opens the inspector and marks the row.
 await click('.catalog-table tbody tr:nth-child(2) td.num');
 await waitFor('new URLSearchParams(location.search).get("card")==="BG_FIXTURE_2"');

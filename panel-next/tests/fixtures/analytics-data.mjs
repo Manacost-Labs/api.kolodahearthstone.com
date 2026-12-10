@@ -829,7 +829,7 @@ const modules = {
       column('drawn_winrate', 'При доборе', 'percent'),
       column('mulligan_winrate', 'После муллигана', 'percent'),
       column('times_played', 'Игры', 'number'),
-      column('card_id', 'card_id', 'code'),
+      column('card_id', 'ID карты', 'code'),
     ],
     rows: make(1152, 17, (i, r) => ({
       image_url: `https://art.hearthstonejson.com/v1/render/latest/ruRU/256x/ARENA_FIXTURE_${i + 1}.png`,
@@ -860,7 +860,7 @@ const modules = {
       column('keep_percentage', 'Оставляют', 'percent'),
       column('winrate_when_drawn', 'При доборе', 'percent'),
       column('times_played', 'Игры', 'number'),
-      column('card_id', 'card_id', 'code'),
+      column('card_id', 'ID карты', 'code'),
     ],
     rows: make(1281, 18, (i, r) => ({
       image_url: `https://art.hearthstonejson.com/v1/render/latest/ruRU/256x/CONSTRUCTED_FIXTURE_${i + 1}.png`,
@@ -955,8 +955,8 @@ const modules = {
         column('avg_placement', 'Среднее место', 'number'),
         column('impact', 'Влияние', 'number'),
         column('games', 'Игры', 'number'),
-        column('card_id', 'card_id', 'code'),
-        column('dbf_id', 'dbfId', 'code'),
+        column('card_id', 'ID карты', 'code'),
+        column('dbf_id', 'Код DBF', 'code'),
       ],
       rows,
       total: rows.length,

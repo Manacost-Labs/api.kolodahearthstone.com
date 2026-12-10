@@ -1956,7 +1956,7 @@ function analytics_normalize(string $module, array $definition, array $fetch): a
             analytics_column('pick_rate_value', 'Выбор', 'percent'),
             analytics_column('avg_placement', 'Среднее место', 'number'),
             analytics_column('best_composition_name', 'Лучший состав'),
-            analytics_column('dbfId', 'dbfId', 'code'),
+            analytics_column('dbfId', 'Код DBF', 'code'),
         ], $rows);
     }
 
@@ -1974,8 +1974,8 @@ function analytics_normalize(string $module, array $definition, array $fetch): a
             analytics_column('impact', 'Влияние', 'number'),
             analytics_column('avg_placement_with', 'Среднее место', 'number'),
             analytics_column('games_with_minion', 'Игры', 'number'),
-            analytics_column('card_id', 'card_id', 'code'),
-            analytics_column('dbf_id', 'dbfId', 'code'),
+            analytics_column('card_id', 'ID карты', 'code'),
+            analytics_column('dbf_id', 'Код DBF', 'code'),
         ], $rows);
     }
 
@@ -2229,7 +2229,7 @@ function analytics_constructed_cards(array $definition, array $query): array
         analytics_column('keep_percentage', 'Оставляют', 'percent'),
         analytics_column('winrate_when_drawn', 'При доборе', 'percent'),
         analytics_column('times_played', 'Игры', 'number'),
-        analytics_column('card_id', 'card_id', 'code'),
+        analytics_column('card_id', 'ID карты', 'code'),
     ], $rows);
 }
 
@@ -2275,7 +2275,7 @@ function analytics_arena_cards(array $definition, array $query): array
         analytics_column('drawn_winrate', 'При доборе', 'percent'),
         analytics_column('mulligan_winrate', 'После муллигана', 'percent'),
         analytics_column('times_played', 'Игры', 'number'),
-        analytics_column('card_id', 'card_id', 'code'),
+        analytics_column('card_id', 'ID карты', 'code'),
     ], $rows);
 }
 
@@ -2319,7 +2319,7 @@ function analytics_bg_minions(array $definition, array $query): array
         analytics_column('impact', 'Влияние', 'number'),
         analytics_column('avg_placement_with', 'Среднее место', 'number'),
         analytics_column('games_with_minion', 'Игры', 'number'),
-        analytics_column('card_id', 'card_id', 'code'),
+        analytics_column('card_id', 'ID карты', 'code'),
     ], $rows);
 }
 
@@ -2443,7 +2443,7 @@ function analytics_bg_heroes_ratings(array $definition, array $query): array
         analytics_column('first_place', '1-е место', 'percent'),
         analytics_column('pick_rate_value', 'Выбор', 'percent'),
         analytics_column('games', 'Игры', 'number'),
-        analytics_column('card_id', 'card_id', 'code'),
+        analytics_column('card_id', 'ID карты', 'code'),
     ], $rows);
 }
 
@@ -2566,8 +2566,8 @@ function analytics_card_statistics(array $definition, array $query): array
             analytics_column('avg_placement', 'Среднее место', 'number'),
             analytics_column('impact', 'Влияние', 'number'),
             analytics_column('games', 'Игры', 'number'),
-            analytics_column('card_id', 'card_id', 'code'),
-            analytics_column('dbf_id', 'dbfId', 'code'),
+            analytics_column('card_id', 'ID карты', 'code'),
+            analytics_column('dbf_id', 'Код DBF', 'code'),
         ],
         'rows' => $rows,
         'warnings' => array_values(array_unique($warnings)),

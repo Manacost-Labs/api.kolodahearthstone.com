@@ -9,7 +9,7 @@ const cells = (cardType: string, row: Record<string, unknown>) =>
 
 test('every category gets its own columns', () => {
   assert.deepEqual(labels(''), [
-    'Card ID',
+    'ID карты',
     'Тип',
     'Уровень',
     'Атака',
@@ -19,7 +19,7 @@ test('every category gets its own columns', () => {
     'Золотая',
     'Обновлено',
   ]);
-  assert.deepEqual(labels('spell'), ['Card ID', 'Уровень', 'Пул', 'Режим', 'Золотая', 'Обновлено']);
+  assert.deepEqual(labels('spell'), ['ID карты', 'Уровень', 'Пул', 'Режим', 'Золотая', 'Обновлено']);
   assert.ok(labels('hero').includes('Сила героя'));
   assert.ok(labels('hero_skin').includes('Персонаж'));
   assert.ok(labels('pet').includes('Питомец'));
@@ -27,7 +27,7 @@ test('every category gets its own columns', () => {
   assert.ok(labels('timewarped').includes('Таверна'));
   assert.ok(labels('constructed').includes('Форматы'));
   for (const library of ['anomaly', 'quest', 'darkmoon_prize', 'reward', 'trinket'])
-    assert.deepEqual(labels(library), ['Card ID', 'Тир', 'Группа', 'Стоимость', 'Пул', 'Обновлено']);
+    assert.deepEqual(labels(library), ['ID карты', 'Тир', 'Группа', 'Стоимость', 'Пул', 'Обновлено']);
 });
 
 test('battlegrounds cells keep zero stats and read pool, duos and golden flags', () => {

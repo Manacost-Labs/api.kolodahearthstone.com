@@ -87,6 +87,17 @@ export default async function verify(page, root) {
       }),
     );
     ensure(raw.length === 0, `${key}: raw codes in cells: ${[...new Set(raw)].slice(0, 5).join(', ')}`);
+    // Column headers and extra blocks are Russian too: no field keys (card_id, dbfId) or English words (#225, #226).
+    const heads = await page
+      .locator('.analytics-main table thead th, .analytics-main .extra-data summary')
+      .evaluateAll(nodes => nodes.map(node => node.textContent.trim()));
+    const rawHeads = heads.filter(
+      head =>
+        /^[a-z][a-z0-9_]*$/.test(head) ||
+        /^[a-z]+[A-Z]/.test(head) ||
+        /^(Card ID|Warnings|dbfId)$/i.test(head),
+    );
+    ensure(rawHeads.length === 0, `${key}: raw column headers: ${rawHeads.join(', ')}`);
   }
   checks.thirteenModulesClean = true;
 
