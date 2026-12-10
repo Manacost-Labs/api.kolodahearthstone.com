@@ -131,3 +131,107 @@ export const groupLabelOf = (moduleKey: string, registry?: Record<string, { titl
   const place = placeOf(moduleKey, registry);
   return place.section === 'statistics' ? 'Статистика · ' + place.group.label : 'Источники данных';
 };
+
+// --- Filters that follow the user from tab to tab (E26 S6b) -------------------------------------------------------
+// The same question («Вольный, Легенда, от 500 игр») is asked in several modules, sometimes under another name:
+// `format` / `game_type`, `rank` / `card_rank` / `rank_range`. A tab link carries such a filter only when the target
+// module (by the registry) has it and accepts the value; everything else is left out and named, never put in the URL.
+
+type ParamRule = {
+  type?: string;
+  values?: string[];
+  min?: number;
+  max?: number;
+  default?: string | number;
+};
+export type StatsModuleRules = { params: Record<string, ParamRule> };
+
+/** A filter family: each module spells it under its own parameter name, `null` keeps the common value as is. */
+type Family = { names: Record<string, Record<string, string> | null> };
+
+/** Common values are the ones of the first name; the other names map them to their own spelling. */
+const families: Family[] = [
+  {
+    names: { format: null, game_type: { standard: 'RANKED_STANDARD', wild: 'RANKED_WILD' } },
+  },
+  {
+    names: {
+      rank: null,
+      card_rank: { legend: 'legend', diamond_4to1: 'diamond_4_1', diamond: 'diamond' },
+      rank_range: {
+        legend: 'LEGEND',
+        diamond_4to1: 'DIAMOND_FOUR_THROUGH_DIAMOND_ONE',
+        diamond: 'DIAMOND',
+      },
+    },
+  },
+  { names: { period: null } },
+  { names: { min_games: null } },
+];
+
+/** The value (as the target module spells it) the target accepts, or `null`. */
+function acceptable(rule: ParamRule, value: string): string | null {
+  if (!value.trim()) return null;
+  if (rule.type === 'enum') return rule.values?.includes(value) ? value : null;
+  if (rule.type === 'int') {
+    if (!/^\d+$/.test(value)) return null;
+    const number = Number(value);
+    if (typeof rule.min === 'number' && number < rule.min) return null;
+    if (typeof rule.max === 'number' && number > rule.max) return null;
+    return String(number);
+  }
+  return value;
+}
+
+export type CarriedFilters = {
+  /** Parameters for the target's address, in the target's own names and spelling. */
+  params: Record<string, string>;
+  /** Parameter names (of the source) that were set but do not apply to the target. */
+  dropped: string[];
+};
+
+/**
+ * The filters of `query` that the target module takes, and the set ones it does not (`dropped`).
+ * Only parameters the source module defines count, so a stray address parameter is neither carried nor mentioned.
+ */
+export function carryFilters(
+  query: URLSearchParams,
+  from: StatsModuleRules | undefined,
+  to: StatsModuleRules | undefined,
+): CarriedFilters {
+  const params: Record<string, string> = {};
+  const dropped: string[] = [];
+  for (const family of families) {
+    const source = Object.keys(family.names).find(name => from?.params[name] && query.has(name));
+    if (!source) continue;
+    const raw = (query.get(source) ?? '').trim();
+    if (!raw) continue;
+    // Back to the common value, then into the target's name and spelling.
+    const toCommon = family.names[source];
+    const common = toCommon ? Object.keys(toCommon).find(key => toCommon[key] === raw) : raw;
+    const target = Object.keys(family.names).find(name => to?.params[name]);
+    const rule = target ? to?.params[target] : undefined;
+    const toTarget = target ? family.names[target] : null;
+    const spelled = common === undefined ? undefined : toTarget ? toTarget[common] : common;
+    const accepted = rule && spelled !== undefined ? acceptable(rule, spelled) : null;
+    if (target && accepted !== null) params[target] = accepted;
+    // A value the user never changed (the source's own default) is not worth a note.
+    else if (String(from?.params[source].default ?? '') !== raw) dropped.push(source);
+  }
+  return { params, dropped };
+}
+
+/** The address of a statistics tab and what did not come along (`dropped`, parameter names of the current module). */
+export function tabLink(
+  key: string,
+  query: URLSearchParams,
+  registry: Record<string, StatsModuleRules>,
+  current: string,
+): { href: string; dropped: string[] } {
+  const base = statsHref(key);
+  // Only statistics modules take filters along: the home and the source pages have their own addresses.
+  if (key === statsHomeKey || sourceModuleHref[key]) return { href: base, dropped: [] };
+  const { params, dropped } = carryFilters(query, registry[current], registry[key]);
+  const extra = new URLSearchParams(params).toString();
+  return { href: extra ? base + '&' + extra : base, dropped };
+}

@@ -106,3 +106,107 @@
   color: var(--muted);
   font-size: var(--text-md);
 }
+/* Note under the statistics tabs: which filters a tab switch left out (E26 S6b). */
+.stats-carry-note {
+  margin: calc(-1 * var(--space-3)) 0 var(--space-4);
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+/* Search field with its own «Найти»: a phone has no Enter key. */
+.stats-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  align-items: start;
+}
+/* «Фильтры (N)» with the chips of the selected values: drawn on a phone only (≤ 600 px). */
+.stats-filters-toggle {
+  display: none;
+}
+@media (max-width: 600px) {
+  .stats-filters-block {
+    margin-bottom: var(--space-3);
+  }
+  .stats-filters-toggle {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-2);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+  }
+  .stats-filters-toggle__button {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 44px;
+    padding: 0 var(--space-3);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--soft);
+    color: var(--text);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .stats-filters-toggle__caret {
+    transition: transform 0.15s ease;
+  }
+  .stats-filters-block[data-open] .stats-filters-toggle__caret {
+    transform: rotate(180deg);
+  }
+  .stats-chips {
+    display: flex;
+    flex: 1 1 0;
+    flex-wrap: wrap;
+    gap: var(--space-1-5);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .stats-chips li {
+    padding: 2px var(--space-2);
+    border-radius: var(--radius-full);
+    background: var(--soft);
+    color: var(--muted);
+    font-size: var(--text-xs);
+    white-space: nowrap;
+  }
+  .stats-filters-block:not([data-open]) .stats-filters {
+    display: none;
+  }
+  .stats-filters-block[data-open] .stats-filters {
+    margin-top: var(--space-2);
+  }
+}
+/* A phone shows only a few tabs: an arrow at the edge says there are more to scroll to (the list fades there too). */
+@media (max-width: 600px) {
+  .stats-tabs {
+    position: relative;
+  }
+  .stats-tabs:has(.ui-tabs__list[data-fade-end])::after,
+  .stats-tabs:has(.ui-tabs__list[data-fade-start])::before {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: 1;
+    display: grid;
+    width: 28px;
+    place-items: center;
+    color: var(--text);
+    font-size: var(--text-lg);
+    font-weight: 600;
+    pointer-events: none;
+  }
+  .stats-tabs:has(.ui-tabs__list[data-fade-end])::after {
+    content: '›';
+    right: 0;
+  }
+  .stats-tabs:has(.ui-tabs__list[data-fade-start])::before {
+    content: '‹';
+    left: 0;
+  }
+}

@@ -1,8 +1,10 @@
 'use client';
-import { useId, useRef, type FocusEvent, type KeyboardEvent } from 'react';
+import { useId, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react';
+import { CaretDownIcon } from '@phosphor-icons/react/dist/ssr/CaretDown';
+import { FunnelSimpleIcon } from '@phosphor-icons/react/dist/ssr/FunnelSimple';
 import { MagnifyingGlassIcon } from '@phosphor-icons/react/dist/ssr/MagnifyingGlass';
 import { queryHref } from '@/lib/model';
-import { optionLabel, paramHint, paramLabel, paramPlaceholder } from '@/lib/format';
+import { formatNumber, optionLabel, paramHint, paramLabel, paramPlaceholder } from '@/lib/format';
 import { usageSourceIds } from '@/lib/provider-usage';
 import { defaultOf, isList, optionHints, optionValues, visibleParams, type Param } from '@/lib/stats-view';
 import type { AnalyticsData, AnalyticsModule } from '@/lib/types';
@@ -14,6 +16,13 @@ import './stats-filters.css';
 
 type Changes = Record<string, string | number | null>;
 const searchKeys = ['q', 'card_name'];
+/** What a chip of the collapsed phone filters says about one selected value. */
+function chipText(key: string, value: string): string {
+  if (key === 'min_games') return `от ${formatNumber(value)} игр`;
+  if (searchKeys.includes(key)) return `«${value}»`;
+  const label = optionLabel(key, value);
+  return /^\d+$/.test(label) || key === 'source_id' ? `${paramLabel(key)}: ${label}` : label;
+}
 // Shown on the empty «Статистика карты»: Russian names, as the statistics are stored under them.
 const cardExamples = ['Маг крови Талнос', 'Огненный шар', 'Король-лич', 'Ониксия'];
 
@@ -36,6 +45,8 @@ export function StatsFilters({
   const base = useId();
   // Enter and the blur that follows it must not ask twice for the same value.
   const sent = useRef<Record<string, string>>({});
+  // On a phone the fields hide behind «Фильтры (N)»; from 601 px the form is always open and this is not drawn.
+  const [open, setOpen] = useState(false);
   const fields = visibleParams(definition);
   if (!fields.length) return null;
   const current = (key: string, param: Param) => query.get(key) ?? defaultOf(param);
@@ -50,6 +61,11 @@ export function StatsFilters({
     sent.current[key] = value;
     onChange({ [key]: value || null, page: null });
   };
+  // What the filters read now (defaults included: they apply), one chip per value.
+  const chips = fields
+    .map(([key, param]) => [key, current(key, param).trim()] as const)
+    .filter(([, value]) => value)
+    .map(([key, value]) => ({ key, text: chipText(key, value) }));
   const typed = (key: string, param: Param, id: string) => {
     const search = searchKeys.includes(key);
     if (key === 'card_name')
@@ -101,70 +117,109 @@ export function StatsFilters({
       </>
     );
   };
+  const formId = `${base}-form`;
   return (
-    <form className="stats-filters" onSubmit={event => event.preventDefault()}>
-      {fields.map(([key, param]) => {
-        const id = `${base}-${key}`;
-        const list = isList(key, param, data);
-        const wide = searchKeys.includes(key);
-        return (
-          <div className="stats-field" data-wide={wide || undefined} key={key}>
-            <label id={`${id}-label`} htmlFor={id}>
-              {paramLabel(key)}
-            </label>
-            {list ? (
-              <Select
-                id={id}
-                size="lg"
-                aria-labelledby={`${id}-label`}
-                value={current(key, param)}
-                onValueChange={value => onChange({ [key]: value, page: null })}
-                placeholder="Все"
-                options={optionValues(key, param, data, current(key, param)).map(value => ({
-                  value,
-                  label: optionLabel(key, value),
-                  description: optionHints(key, data)[value],
-                }))}
-              />
-            ) : (
-              typed(key, param, id)
-            )}
-            {key === 'q' && <small>Enter — найти</small>}
-            {paramHint(key) && !list && <small>{paramHint(key)}</small>}
-            {key === 'card_name' && !current(key, param).trim() && (
-              <div className="stats-examples">
-                <small>Начните вводить название (от двух букв) или откройте пример:</small>
-                {cardExamples.map(name => (
-                  <a
-                    key={name}
-                    href={queryHref(query.toString(), { card_name: name, page: null })}
-                    onClick={event => {
-                      if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
-                      event.preventDefault();
-                      commit(key, param, name);
+    <div className="stats-filters-block" data-open={open || undefined}>
+      <div className="stats-filters-toggle">
+        <button
+          type="button"
+          className="stats-filters-toggle__button"
+          aria-expanded={open}
+          aria-controls={formId}
+          onClick={() => setOpen(value => !value)}
+        >
+          <FunnelSimpleIcon size={18} aria-hidden="true" />
+          <span>{chips.length ? `Фильтры (${chips.length})` : 'Фильтры'}</span>
+          <CaretDownIcon size={16} aria-hidden="true" className="stats-filters-toggle__caret" />
+        </button>
+        {!open && chips.length > 0 && (
+          <ul className="stats-chips" aria-label="Выбранные фильтры">
+            {chips.map(chip => (
+              <li key={chip.key} data-chip={chip.key}>
+                {chip.text}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <form id={formId} className="stats-filters" onSubmit={event => event.preventDefault()}>
+        {fields.map(([key, param]) => {
+          const id = `${base}-${key}`;
+          const list = isList(key, param, data);
+          const wide = searchKeys.includes(key);
+          return (
+            <div className="stats-field" data-wide={wide || undefined} key={key}>
+              <label id={`${id}-label`} htmlFor={id}>
+                {paramLabel(key)}
+              </label>
+              {list ? (
+                <Select
+                  id={id}
+                  size="lg"
+                  aria-labelledby={`${id}-label`}
+                  value={current(key, param)}
+                  onValueChange={value => onChange({ [key]: value, page: null })}
+                  placeholder="Все"
+                  options={optionValues(key, param, data, current(key, param)).map(value => ({
+                    value,
+                    label: optionLabel(key, value),
+                    description: optionHints(key, data)[value],
+                  }))}
+                />
+              ) : wide ? (
+                <div className="stats-search">
+                  {typed(key, param, id)}
+                  <Button
+                    type="button"
+                    size="lg"
+                    variant="secondary"
+                    onClick={() => {
+                      const input = document.getElementById(id) as HTMLInputElement | null;
+                      if (input) commit(key, param, input.value);
                     }}
                   >
-                    {name}
-                  </a>
-                ))}
-              </div>
-            )}
-          </div>
-        );
-      })}
-      <div className="stats-reset" hidden={!changed}>
-        <Button
-          type="button"
-          variant="ghost"
-          size="lg"
-          onClick={() => {
-            sent.current = {};
-            onReset();
-          }}
-        >
-          Сбросить
-        </Button>
-      </div>
-    </form>
+                    Найти
+                  </Button>
+                </div>
+              ) : (
+                typed(key, param, id)
+              )}
+              {paramHint(key) && !list && <small>{paramHint(key)}</small>}
+              {key === 'card_name' && !current(key, param).trim() && (
+                <div className="stats-examples">
+                  <small>Начните вводить название (от двух букв) или откройте пример:</small>
+                  {cardExamples.map(name => (
+                    <a
+                      key={name}
+                      href={queryHref(query.toString(), { card_name: name, page: null })}
+                      onClick={event => {
+                        if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+                        event.preventDefault();
+                        commit(key, param, name);
+                      }}
+                    >
+                      {name}
+                    </a>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+        <div className="stats-reset" hidden={!changed}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="lg"
+            onClick={() => {
+              sent.current = {};
+              onReset();
+            }}
+          >
+            Сбросить
+          </Button>
+        </div>
+      </form>
+    </div>
   );
 }
