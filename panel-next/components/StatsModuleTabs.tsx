@@ -31,8 +31,6 @@ export function StatsModuleTabs({
 }: {
   modules: Record<string, AnalyticsModule>;
   module: string;
-  /** Kept for callers that still pass it; the tabs navigate themselves, because only they know what to carry. */
-  onSelect?: (key: string) => void;
 }) {
   const router = useRouter();
   const search = useSearchParams();
