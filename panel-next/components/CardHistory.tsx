@@ -4,13 +4,12 @@ import {
   type CardHistoryData,
   dataVersions,
   historyChanges,
-  historyDate,
-  historyDay,
   historyFeed,
   latestDataChange,
+  versionLabeler,
 } from '@/lib/card-history';
-import { fieldLabel } from '@/lib/format';
-import { Value } from './ui';
+import { fieldLabel, formatLocalDateTime } from '@/lib/format';
+import { Time, Value } from './ui';
 import { HistoryImage } from './HistoryImage';
 import './card-history.css';
 
@@ -100,16 +99,8 @@ export function CardHistory({
   const changes =
     oldVersion && newVersion ? historyChanges(oldVersion.snapshot, newVersion.snapshot, !dataOnly) : [];
   const feed = historyFeed(loaded, fieldLabel);
-  const startDay = historyDay(
-    data?.coverage?.first_observed_at || loaded[loaded.length - 1]?.observed_at || '',
-  );
+  const startedAt = data?.coverage?.first_observed_at || loaded[loaded.length - 1]?.observed_at || '';
   const singleVersion = !!data && !hasMore && loaded.length === 1;
-  const days = feed.reduce<{ day: string; entries: typeof feed }[]>((groups, entry) => {
-    const last = groups[groups.length - 1];
-    if (last?.day === entry.day) last.entries.push(entry);
-    else groups.push({ day: entry.day, entries: [entry] });
-    return groups;
-  }, []);
   const showMore = (
     <button
       type="button"
@@ -120,8 +111,11 @@ export function CardHistory({
       Показать ещё
     </button>
   );
-  const versionLabel = (version: (typeof versions)[number]) =>
-    historyDate(version.observed_at) + ' · ' + (eventNames[version.event] || version.event);
+  const versionLabel = versionLabeler(
+    loaded,
+    value => formatLocalDateTime(value),
+    event => eventNames[event] || event,
+  );
   const select = (label: string, value: number, update: (value: number) => void) => (
     <label>
       <span>{label}</span>
@@ -137,11 +131,13 @@ export function CardHistory({
   );
   return (
     <div className="card-history">
-      <p className="muted">
-        Сохраняем наблюдённые изменения. Даты показывают момент записи, а не дату выхода патча. До начала
-        записи история может быть неполной. Архивные изображения показываются с датой захвата; старые ссылки
-        могут измениться у источника.
-      </p>
+      {loaded.length > 0 && (
+        <p className="muted">
+          Сохраняем наблюдённые изменения. Даты показывают момент записи, а не дату выхода патча. До начала
+          записи история может быть неполной. Архивные изображения показываются с датой захвата; старые ссылки
+          могут измениться у источника.
+        </p>
+      )}
       {entity === 'card' && (
         <label className="history-source">
           <span>Источник истории</span>
@@ -167,52 +163,50 @@ export function CardHistory({
         </div>
       )}
       {busy && <p role="status">Загружаем версии…</p>}
-      {data && <p role="status">Сохранено версий: {data.pagination.total}</p>}
+      {data && loaded.length > 0 && <p role="status">Сохранено версий: {data.pagination.total}</p>}
       {!busy && !error && data && !loaded.length && (
         <p className="empty">Для этой карты ещё нет сохранённых версий.</p>
       )}
       {singleVersion && (
         <p role="status" className="history-none">
-          Изменений не было с {startDay}.
+          Первая запись — <Time value={startedAt} />, изменений с тех пор не было.
         </p>
       )}
       {loaded.length > 1 && (
         <section className="history-feed" aria-label="Лента изменений">
-          {days.map(group => (
-            <div key={group.day} className="history-day">
-              <h3>{group.day}</h3>
-              <ul>
-                {group.entries.map(entry => (
-                  <li key={entry.version.version_id} className="history-entry">
-                    <ul className="history-changes">
-                      {entry.changes.map(change => (
-                        <li key={change.key} data-kind={change.kind}>
-                          <strong>{change.label}</strong>
-                          {(change.kind === 'value' || change.kind === 'text') && (
-                            <span className="history-delta">
-                              <del>{change.before}</del>
-                              <span aria-hidden="true"> → </span>
-                              <span className="sr-only"> стало </span>
-                              <ins>{change.after}</ins>
-                            </span>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                    {entry.previous && entry.changes.some(change => change.kind === 'image') && (
-                      <div className="history-image-comparison">
-                        <HistoryImage version={entry.previous} label="До" />
-                        <HistoryImage version={entry.version} label="После" />
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))}
+          <ul>
+            {feed.map(entry => (
+              <li key={entry.version.version_id} className="history-entry">
+                <p className="history-entry__when">
+                  <Time value={entry.version.observed_at} />
+                </p>
+                <ul className="history-changes">
+                  {entry.changes.map(change => (
+                    <li key={change.key} data-kind={change.kind}>
+                      <strong>{change.label}</strong>
+                      {(change.kind === 'value' || change.kind === 'text') && (
+                        <span className="history-delta">
+                          <del>{change.before}</del>
+                          <span aria-hidden="true"> → </span>
+                          <span className="sr-only"> стало </span>
+                          <ins>{change.after}</ins>
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+                {entry.previous && entry.changes.some(change => change.kind === 'image') && (
+                  <div className="history-image-comparison">
+                    <HistoryImage version={entry.previous} label="До" />
+                    <HistoryImage version={entry.version} label="После" />
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
           {!feed.length && !busy && !error && !hasMore && (
             <p role="status" className="history-none">
-              Изменений данных карты не найдено. Записываем с {startDay}.
+              Изменений данных карты не найдено. Записываем с <Time value={startedAt} />.
             </p>
           )}
           {!feed.length && !busy && !error && hasMore && (

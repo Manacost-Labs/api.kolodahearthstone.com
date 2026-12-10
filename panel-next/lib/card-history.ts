@@ -145,15 +145,26 @@ export function historyIdentity(row: Row, apiBase?: string) {
   if (entity === 'library_card' && !row.library && !library) return null;
   return { entity, cardId: entity === 'library_card' ? (row.library || library) + ':' + id : String(id) };
 }
-export function historyDate(value: string) {
-  const date = new Date(value.includes('T') ? value : value.replace(' ', 'T') + 'Z');
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('ru-RU');
-}
-
-/** `2026-10-11 06:39:57` -> `11.10.2026`; the day as recorded, independent of the reader's time zone. */
-export function historyDay(value: string) {
-  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  return match ? `${match[3]}.${match[2]}.${match[1]}` : historyDate(value);
+/**
+ * Labels of versions in the compare lists: «time · event». Two versions of one minute would read alike, so
+ * those get their version number. The label depends on the version itself; `pool` (every loaded version, not
+ * the filtered list) is only counted once, so a version missing from any list still reads right.
+ */
+export function versionLabeler(
+  pool: HistoryVersion[],
+  formatTime: (value: string) => string,
+  eventName: (event: string) => string,
+): (version: HistoryVersion) => string {
+  const perMinute = new Map<string, number>();
+  for (const item of pool) {
+    const minute = formatTime(item.observed_at);
+    perMinute.set(minute, (perMinute.get(minute) ?? 0) + 1);
+  }
+  return version => {
+    const minute = formatTime(version.observed_at);
+    const same = (perMinute.get(minute) ?? 0) > 1;
+    return `${minute} · ${eventName(version.event)}${same ? ` · №${version.version_id}` : ''}`;
+  };
 }
 
 const historyLabels: Record<string, string> = {
@@ -201,7 +212,6 @@ export type FeedChange =
 export type FeedEntry = {
   version: HistoryVersion;
   previous: HistoryVersion | null;
-  day: string;
   changes: FeedChange[];
 };
 
@@ -272,7 +282,7 @@ export function historyFeed(versions: HistoryVersion[], fallback: (key: string) 
     else if (version.event === 'new')
       changes = [{ kind: 'appeared', key: 'new', label: 'Карта появилась в каталоге' }];
     else if (previous && version.event !== 'baseline') changes = describeChanges(previous, version, fallback);
-    if (changes.length) entries.push({ version, previous, day: historyDay(version.observed_at), changes });
+    if (changes.length) entries.push({ version, previous, changes });
   }
   return entries;
 }

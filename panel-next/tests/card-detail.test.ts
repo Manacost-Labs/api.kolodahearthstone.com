@@ -156,8 +156,11 @@ test('a constructed card shows Russian set, rarity and keywords, never the raw c
   );
   assert.deepEqual(detail.mechanics, ['Предсмертный хрип', 'Урон от заклинаний']);
   assert.deepEqual(
-    detail.ids.map(id => id.label),
-    ['Card ID', 'DBF'],
+    detail.ids.map(id => [id.key, id.label, id.value, id.copy]),
+    [
+      ['card_id', 'ID карты', 'CORE_EX1_012', true],
+      ['dbf', 'Код DBF', '69655', true],
+    ],
   );
 });
 
@@ -207,4 +210,21 @@ test('the list of all fields reads in Russian and keeps service columns out', ()
   assert.equal(byKey.card_set.label, 'Набор');
   for (const hidden of ['local_image_path', 'source_hash', 'referenced_tags_json', 'golden_variant'])
     assert.equal(hidden in byKey, false, hidden);
+});
+
+test('identifiers read in Russian and are told apart by key, not by label', () => {
+  const detail = cardDetail(
+    { ...thalnos, golden_variant: { card_id: 'CORE_EX1_012_G', dbf: 70000 } },
+    'constructed',
+    {},
+  );
+  assert.deepEqual(
+    detail.ids.map(id => [id.key, id.label, id.value]),
+    [
+      ['card_id', 'ID карты', 'CORE_EX1_012'],
+      ['dbf', 'Код DBF', '69655'],
+      ['golden_card_id', 'Золотая · ID карты', 'CORE_EX1_012_G'],
+      ['golden_dbf', 'Золотая · код DBF', '70000'],
+    ],
+  );
 });

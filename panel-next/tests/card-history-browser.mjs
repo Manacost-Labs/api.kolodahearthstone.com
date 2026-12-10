@@ -45,6 +45,27 @@ export default async function verify(page, root, output, fixtures) {
             ok: true,
             data: param(target, 'page') === '2' ? fixtures.paged2 : fixtures.paged1,
           });
+        if (card === 'BG_FIXTURE_6') {
+          // Page 2 makes version 106 differ from its older neighbour (105) in a service field only.
+          if (param(target, 'page') !== '2') return send({ ok: true, data: fixtures.paged1 });
+          const second = JSON.parse(JSON.stringify(fixtures.paged2));
+          second.versions[0].snapshot = {
+            ...fixtures.paged1.versions[1].snapshot,
+            local_image_path: '/service-only-change.png',
+          };
+          return send({ ok: true, data: second });
+        }
+        if (card === 'BG_FIXTURE_5')
+          return send({
+            ok: true,
+            data: {
+              ...fixtures.single,
+              card_id: 'BG_FIXTURE_5',
+              versions: [],
+              coverage: null,
+              pagination: { page: 1, total: 0, total_pages: 0 },
+            },
+          });
         if (card === 'BG_FIXTURE_4' || card === 'BG_FIXTURE_4_G') {
           if (failures++ < 1) return send({ ok: false, message: 'Сервер истории недоступен.' }, 503);
           return send({ ok: true, data: fixtures.single });
@@ -64,6 +85,7 @@ export default async function verify(page, root, output, fixtures) {
       await page.getByRole('dialog').waitFor();
       await page.getByRole('tab', { name: 'История изменений' }).click();
     };
+    const search = () => page.evaluate(() => window.location.search);
     const noOverflow = async name => {
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       ensure(overflow <= 0, 'horizontal scroll at ' + name + ': ' + overflow);
@@ -74,8 +96,18 @@ export default async function verify(page, root, output, fixtures) {
     await openHistory('BG_FIXTURE_1');
     await page.locator('.history-feed').waitFor();
     equal(await page.locator('.history-comparison-controls').count(), 0, 'no selects before comparing');
-    const days = await page.locator('.history-day h3').allTextContents();
-    equal(days.join(','), '15.11.2026,09.11.2026,02.11.2026,11.10.2026,03.10.2026', 'days newest first');
+    // Every entry carries a <Time>: age, no visible UTC (UTC lives only in the tooltip), one entry per change.
+    const whens = await page.locator('.history-entry__when').allInnerTexts();
+    equal(whens.length, 5, 'one dated entry per change');
+    ensure(
+      whens.every(text => text.trim() && !/UTC|мск/i.test(text)),
+      'a date reads with UTC or мск: ' + whens.join(' | '),
+    );
+    ensure(
+      (await page.locator('.history-entry__when time').first().getAttribute('title')).includes('UTC'),
+      'UTC lives in the tooltip',
+    );
+    equal(await page.locator('.history-day').count(), 0, 'no separate day headings in another format');
     const feedText = await page.locator('.history-feed').innerText();
     for (const expected of ['Атака', 'Здоровье', 'Название', 'Новая картинка', 'Текст изменён'])
       ensure(feedText.includes(expected), 'feed lacks ' + expected);
@@ -117,7 +149,8 @@ export default async function verify(page, root, output, fixtures) {
 
     // ---- one version ---------------------------------------------------------------------------
     await openHistory('BG_FIXTURE_2');
-    await page.getByText('Изменений не было с 11.10.2026').waitFor();
+    await page.getByText('Первая запись').waitFor();
+    ensure(!/UTC/.test(await page.locator('.card-history').innerText()), 'no UTC in a single version');
     equal(await page.locator('select').filter({ hasText: 'Выберите версию' }).count(), 0, 'no empty selects');
     equal(await page.getByRole('button', { name: 'Сравнить версии' }).count(), 0, 'nothing to compare');
     await page.screenshot({ path: output + '/history-single-1440.png' });
@@ -135,13 +168,123 @@ export default async function verify(page, root, output, fixtures) {
     equal(requests.filter(item => item.card === 'BG_FIXTURE_3').pop().page, '2', 'second page requested');
     checks.more = true;
 
+    // ---- a chosen version that «Показать ещё» filters out still has a label ----------------------
+    await openHistory('BG_FIXTURE_6');
+    await page.locator('.history-feed').waitFor();
+    await page.getByRole('button', { name: 'Сравнить версии' }).click();
+    await page.locator('.history-comparison-controls select').first().selectOption('106');
+    const heading = () => page.locator('section[aria-label="Различия версий"] > p').first().innerText();
+    ensure((await heading()).includes('→'), 'comparison heading before more');
+    await page.getByRole('button', { name: 'Показать ещё' }).click();
+    await page.waitForFunction(() => document.querySelectorAll('.history-changes li').length > 2);
+    const afterMore = await heading();
+    ensure(!/undefined/.test(afterMore), 'label of a filtered-out version: ' + afterMore);
+    ensure(
+      !/undefined/.test(await page.locator('.card-history').innerText()),
+      'undefined in the history after more',
+    );
+    checks.chosenSurvivesMore = true;
+
+    // ---- an empty history is one line -----------------------------------------------------------
+    await openHistory('BG_FIXTURE_5');
+    await page.getByText('Для этой карты ещё нет сохранённых версий.').waitFor();
+    const emptyLines = await page.locator('.card-history p').allInnerTexts();
+    equal(emptyLines.filter(text => text.trim()).length, 1, 'empty history: ' + emptyLines.join(' | '));
+    checks.emptyHistory = true;
+
     // ---- error and retry -----------------------------------------------------------------------
     await openHistory('BG_FIXTURE_4');
     await page.locator('.card-history [role=alert]').getByText('Сервер истории недоступен.').waitFor();
     await page.getByRole('button', { name: 'Повторить' }).click();
-    await page.getByText('Изменений не было с 11.10.2026').waitFor();
+    await page.getByText('Первая запись').waitFor();
     equal(await page.locator('.card-history [role=alert]').count(), 0, 'error cleared after retry');
     checks.retry = true;
+
+    // ---- the tab lives in the address ------------------------------------------------------------
+    await page.goto(root + '/?view=grid&card=BG_FIXTURE_1&tab=history');
+    await page.getByRole('dialog').waitFor();
+    await page.locator('.history-feed').waitFor();
+    equal(
+      await page.getByRole('tab', { name: 'История изменений' }).getAttribute('aria-selected'),
+      'true',
+      'deep link opens history',
+    );
+    await page.getByRole('tab', { name: 'Карточка' }).click();
+    await page.locator('.inspector').waitFor();
+    equal(param(await search(), 'tab'), '', 'tab removed on the card tab');
+    equal(param(await search(), 'card'), 'BG_FIXTURE_1', 'card kept');
+    await page.getByRole('tab', { name: 'История изменений' }).click();
+    await page.locator('.history-feed').waitFor();
+    equal(param(await search(), 'tab'), 'history', 'tab written');
+    // Unknown tab: the card.
+    await page.goto(root + '/?view=grid&card=BG_FIXTURE_1&tab=nonsense');
+    await page.getByRole('dialog').waitFor();
+    await page.locator('.inspector').waitFor();
+    // Back closes the window, it does not page through tabs.
+    await page.goto(root + '/?view=grid');
+    await page
+      .getByRole('button', { name: /Открыть/ })
+      .first()
+      .click();
+    await page.getByRole('dialog').waitFor();
+    await page.getByRole('tab', { name: 'История изменений' }).click();
+    await page.getByRole('tab', { name: 'Карточка' }).click();
+    await page.getByRole('tab', { name: 'История изменений' }).click();
+    await page.goBack();
+    await page.getByRole('dialog').waitFor({ state: 'detached' });
+    equal(param(await search(), 'tab'), '', 'Back leaves no tab in the address');
+    // A card opened by a deep link: closing the window takes `tab` out of the address, by button and by Escape.
+    for (const how of ['button', 'escape']) {
+      await page.goto(root + '/?view=grid&card=BG_FIXTURE_1&tab=history');
+      await page.getByRole('dialog').waitFor();
+      await page.locator('.history-feed').waitFor();
+      if (how === 'button') await page.getByRole('button', { name: 'Закрыть' }).first().click();
+      else await page.keyboard.press('Escape');
+      await page.getByRole('dialog').waitFor({ state: 'detached' });
+      // The address is rewritten when React unmounts the window, a moment after the dialog is gone.
+      await page.waitForFunction(() => !location.search.includes('card='));
+      await page.waitForTimeout(300);
+      equal(param(await search(), 'tab'), '', 'tab left in the address after closing by ' + how);
+      equal(param(await search(), 'card'), '', 'card left in the address after closing by ' + how);
+    }
+    checks.tabInAddress = true;
+
+    // ---- the window keeps its height on both tabs --------------------------------------------------
+    await page.setViewportSize({ width: 1440, height: 900 });
+    for (const card of ['BG_FIXTURE_1', 'BG_FIXTURE_2']) {
+      await page.goto(root + '/?view=grid&card=' + card);
+      await page.getByRole('dialog').waitFor();
+      await page.locator('.inspector').waitFor();
+      const cardBox = await page.locator('dialog.modal--wide').boundingBox();
+      await page.screenshot({ path: output + '/window-card-1440.png' });
+      await page.getByRole('tab', { name: 'История изменений' }).click();
+      await page.locator('.card-history').waitFor();
+      await page.getByText(/Загружаем версии/).waitFor({ state: 'detached' });
+      const historyBox = await page.locator('dialog.modal--wide').boundingBox();
+      await page.screenshot({ path: output + '/window-history-1440.png' });
+      ensure(
+        Math.abs(cardBox.height - historyBox.height) <= 2,
+        `height ${card}: ${cardBox.height} vs ${historyBox.height}`,
+      );
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    checks.evenHeight = true;
+
+    // ---- identifiers in Russian ------------------------------------------------------------------
+    await page.goto(root + '/?view=grid&card=BG_FIXTURE_1');
+    await page.locator('.inspector').waitFor();
+    const idText = await page.locator('.inspector-ids').innerText();
+    ensure(!/Card ID|DBF/.test(idText.replace(/Код DBF|код DBF/g, '')), 'English id label: ' + idText);
+    ensure(/ID карты/.test(idText), 'ID карты present: ' + idText);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await noOverflow('390 (card)');
+    await page.screenshot({ path: output + '/window-card-390.png' });
+    await page.getByRole('tab', { name: 'История изменений' }).click();
+    await page.locator('.history-feed').waitFor();
+    await noOverflow('390 (history)');
+    await page.screenshot({ path: output + '/window-history-390.png' });
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    checks.russianIds = true;
 
     // ---- the open comparison survives a switch of the card variant -----------------------------
     await openHistory('BG_FIXTURE_1');
@@ -203,7 +346,7 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
       await readFile(new URL(`./fixtures/card-history-${name}.json`, import.meta.url), 'utf8'),
     );
   const cli = process.env.PLAYWRIGHT_CLI || 'playwright-cli';
-  const session = 'card-history';
+  const session = process.env.PLAYWRIGHT_SESSION || 'card-history-' + process.pid;
   const command = (...args) => {
     const result = spawnSync(cli, ['-s=' + session, ...args], { encoding: 'utf8' });
     if (result.status !== 0) throw Error(result.stdout + '\n' + result.stderr);

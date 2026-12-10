@@ -67,3 +67,8 @@
   justify-self: start;
   min-height: 2.75rem;
 }
+.history-entry__when {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}

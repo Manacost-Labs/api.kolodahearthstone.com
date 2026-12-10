@@ -124,8 +124,10 @@ These three PHP adapters are reachable only through the private
   into the DOM.
 - Card inspector, tab “Карточка”, is split into groups: “Основное” (type, class,
   rarity, set, formats, pool), “Параметры” (cost, attack, health, armor,
-  durability, tier), “Текст” (text, flavor, keywords), “Идентификаторы” (Card ID,
-  DBF, golden version, with a copy button) and “Ещё” (artist, Wiki, updated).
+  durability, tier), “Текст” (text, flavor, keywords), “Идентификаторы” (“ID карты”,
+  “Код DBF”, golden version, with a copy button) and “Ещё” (artist, Wiki, updated).
+  The “История изменений” tab is `&tab=history` in the address (replaceState; unknown
+  value means “Карточка”); the window keeps one height on both tabs; dates are the shared `Time`.
   Sets, keywords, spell schools, types and tribes read in Russian
   (`lib/card-labels.ts`, `lib/format.ts`); engine tags (`TRIGGER_VISUAL`, `AURA`)
   are dropped, and a code the dictionaries do not know is never a badge: it is
