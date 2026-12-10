@@ -55,7 +55,7 @@ const listSize = (value: unknown) => {
 const label = (table: Record<string, string>, value: unknown) =>
   blank(value) ? '' : slugLabel(table, value);
 
-const cardId = codeColumn('card_id', 'Card ID');
+const cardId = codeColumn('card_id', 'ID карты');
 const dbf = codeColumn('dbf', 'DBF');
 const updated: Column = {
   key: 'updated',

@@ -1,7 +1,7 @@
 'use client';
 import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
-import { countLabel, fieldLabel, formatNumber, toneOf } from '@/lib/format';
+import { countLabel, extraLabel, formatNumber, toneOf } from '@/lib/format';
 import { maxPage, pageNumber, statsPageSize } from '@/lib/analytics-query';
 import { isChanged, isPartial, isServerPaged, pageCaption, statsKpis, visibleParams } from '@/lib/stats-view';
 import { statsHref } from '@/lib/stats-sections';
@@ -173,7 +173,7 @@ export function Analytics({
               <Reliability key={key} data={value} />
             ) : (
               <details key={key} className="extra-data">
-                <summary>{fieldLabel(key)}</summary>
+                <summary>{extraLabel(key)}</summary>
                 <Value value={value} name={key} />
               </details>
             ),
