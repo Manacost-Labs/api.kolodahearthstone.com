@@ -1,0 +1,68 @@
+/* Catalogue table (#243): sortable headers, a table wider than its frame says so. */
+/* Header buttons only: the record name in the body is a button too (.row-title) with its own layout. */
+.catalog-table thead th button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: inherit;
+}
+.catalog-table thead th.num button {
+  justify-content: flex-end;
+}
+.catalog-table thead th button:hover {
+  color: var(--text);
+}
+.catalog-table th[aria-sort='ascending'],
+.catalog-table th[aria-sort='descending'] {
+  color: var(--text);
+}
+.catalog-table-frame {
+  position: relative;
+  min-width: 0;
+}
+.catalog-table-frame[data-more]::after {
+  content: '';
+  position: absolute;
+  inset-block: 1px;
+  inset-inline-end: 1px;
+  width: 28px;
+  border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
+  background: linear-gradient(to right, transparent, color-mix(in srgb, var(--text) 16%, transparent));
+  pointer-events: none;
+  z-index: 4;
+}
+.catalog-scroll-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 var(--space-1);
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+/* The caption and the «Колонки» menu share one line above the table; the menu stays on the right. */
+.catalog-table-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-2);
+}
+.catalog-table-tools .catalog-scroll-hint {
+  margin: 0;
+}
+.catalog-table-tools .columns-trigger {
+  min-height: 32px;
+  padding-inline: 10px;
+  font-size: var(--text-sm);
+}
+/* Ten columns and a record name: tighter cells so «Обновлено» fits a 1440 px screen. */
+.catalog-table-frame .catalog-table :is(th, td) {
+  padding-inline: 10px;
+}
+/* A date stacks as in the statistics tables: the age, and the local time under it. */
+.catalog-table-frame .catalog-table td .local-time-abs {
+  display: block;
+}
+.catalog-table-frame .catalog-table td .local-time-abs::before {
+  content: none;
+}

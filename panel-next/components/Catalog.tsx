@@ -1,13 +1,19 @@
 'use client';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
+import { ArrowsHorizontalIcon } from '@phosphor-icons/react/dist/ssr/ArrowsHorizontal';
+import { CaretDownIcon } from '@phosphor-icons/react/dist/ssr/CaretDown';
+import { CaretUpIcon } from '@phosphor-icons/react/dist/ssr/CaretUp';
+import { ColumnsIcon } from '@phosphor-icons/react/dist/ssr/Columns';
 import { ArrowCounterClockwiseIcon } from '@phosphor-icons/react/dist/ssr/ArrowCounterClockwise';
 import { SlidersHorizontalIcon } from '@phosphor-icons/react/dist/ssr/SlidersHorizontal';
 import { PanelLink } from './WorkspaceNavigation';
 import { useCatalogQuery } from './useCatalogQuery';
 import { useCardLang, useRowLocales } from './useCardLocale';
 import { LocaleMark, LocaleSwitch, NamePending } from './LocaleSwitch';
-import { catalogHref, catalogView, pageSizes } from '@/lib/catalog-state';
+import { DropdownMenu } from './varylo-ui/navigation/DropdownMenu';
+import { useScrollReach } from './useScrollReach';
+import { catalogHref, catalogSort, catalogView, chipQuery, nextSort, pageSizes } from '@/lib/catalog-state';
 import { countLabel, formatDay } from '@/lib/format';
 import { SquaresFourIcon } from '@phosphor-icons/react/dist/ssr/SquaresFour';
 import { RowsIcon } from '@phosphor-icons/react/dist/ssr/Rows';
@@ -33,7 +39,7 @@ import {
   withRender,
   type RowLocale,
 } from '@/lib/card-locale';
-import { catalogColumns, type Cell } from '@/lib/catalog-columns';
+import { catalogColumns, nameKey, type Cell } from '@/lib/catalog-columns';
 import { categories as navigationCategories } from '@/lib/navigation';
 import { normalizedCard, queryHref, entityApiBase, text } from '@/lib/model';
 import type { PageData, Row } from '@/lib/types';
@@ -41,6 +47,7 @@ import { CardInspector } from './CardInspector';
 import { Artwork } from './Artwork';
 import { DeckTiles } from './DeckTiles';
 import { EmptyState, StatusBadge, Time } from './ui';
+import './catalog-table.css';
 
 export function Catalog({
   data,
@@ -101,11 +108,17 @@ export function Catalog({
   };
   const type = data.cardType;
   const filterType = params.get('card_type') || '';
+  // The table's order is not a filter: «Сбросить» and the chips leave it as it is.
+  const sort = catalogSort(params, type);
+  const sortParams: Record<string, string> = sort
+    ? { rows_sort: sort.key, rows_dir: sort.desc ? 'desc' : 'asc' }
+    : {};
   const resetHref = withLangParam(
     queryHref('', {
       card_type: filterType,
       view,
       per_page: resultView === 'tiles' ? 15 : data.perPage,
+      ...sortParams,
     }),
     lang,
   );
@@ -131,6 +144,11 @@ export function Catalog({
   const narrowed = activeCount > 0 || resultQuery !== '';
   const cards = data.records.map(row => normalizedCard(row, type, data.tribes));
   const columns = catalogColumns(type, data.tribes);
+  // Hidden columns belong to the section they were hidden in; the first column cannot be hidden.
+  const [hidden, setHidden] = useState<{ type: string; keys: string[] }>({ type: '', keys: [] });
+  const hiddenKeys = hidden.type === type ? hidden.keys : [];
+  const shown = columns.filter(column => !hiddenKeys.includes(column.key));
+  const { scroller, reach } = useScrollReach(resultView === 'list' && cards.length > 0, type + shown.length);
   // The name in the chosen language while it loads (or when it cannot) is the panel's own name.
   const entries = new Map(cards.map(card => [card.row, locales.of(card.row)] as const));
   const entryOf = (row: Row): RowLocale => entries.get(row) ?? { state: 'panel' };
@@ -154,6 +172,30 @@ export function Catalog({
   const selectedIndex = cardParam ? cards.findIndex(card => matchesCard(card.row, cardParam)) : -1;
   const selected =
     selectedIndex >= 0 ? cards[selectedIndex].row : focus && matchesCard(focus, cardParam) ? focus : null;
+  // `?card=` names a card this page cannot show (gone, or never existed): the inspector, which tidies `tab=history`
+  // when it closes, is not open, so the address is tidied here.
+  const orphanCard = cardParam !== '' && !selected;
+  useEffect(() => {
+    if (!orphanCard) return;
+    const next = new URLSearchParams(window.location.search);
+    if (!next.has('tab')) return;
+    next.delete('tab');
+    window.history.replaceState(null, '', window.location.pathname + (next.size ? `?${next}` : ''));
+  }, [orphanCard]);
+  // A header that sorts the whole section: the server orders it, the address keeps `rows_sort` and `rows_dir`.
+  const ariaSort = (key: string) =>
+    sort?.key === key ? (sort.desc ? ('descending' as const) : ('ascending' as const)) : ('none' as const);
+  const headLabel = (sortKey: string, label: string) => (
+    <button type="button" onClick={() => go(nextSort(sort, sortKey))}>
+      {label}
+      {sort?.key === sortKey &&
+        (sort.desc ? (
+          <CaretDownIcon size={12} aria-hidden="true" />
+        ) : (
+          <CaretUpIcon size={12} aria-hidden="true" />
+        ))}
+    </button>
+  );
   return (
     <section className="catalog">
       <header className="page-head">
@@ -271,7 +313,7 @@ export function Catalog({
               replace
               scroll={false}
               href={withLangParam(
-                queryHref(filter.href.split('?')[1] || '', {
+                queryHref(chipQuery(filter.href, sort), {
                   view,
                   per_page: resultView === 'tiles' ? 15 : data.perPage,
                 }),
@@ -452,64 +494,122 @@ export function Catalog({
             ))}
           </div>
         ) : (
-          <div className="table-scroll catalog-table" role="region" aria-label="Таблица записей">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col" className="sticky-col">
-                    Запись
-                  </th>
-                  {columns.map(column => (
-                    <th key={column.key} scope="col" className={column.numeric ? 'num' : undefined}>
-                      {column.label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {cards.map((card, i) => {
-                  const nameEn = text(card.row.name_en || card.row.card_name_en || card.row.coin_name_en, '');
-                  const shownName = nameOf(card);
-                  // Under a translated name the panel's Russian name; in Russian, the English one as before.
-                  const second =
-                    lang === 'ru' ? { value: nameEn, lang: 'en' } : { value: card.name, lang: 'ru' };
-                  return (
-                    // The name button is the keyboard path; a click anywhere on the row is a mouse shortcut.
-                    <tr
-                      // biome-ignore lint/suspicious/noArrayIndexKey: imported rows can repeat a card_id
-                      key={card.id + '-' + i}
-                      data-selected={selected === card.row || undefined}
-                      onClick={event => {
-                        if (!(event.target as HTMLElement).closest('a,button')) setSelected(card.row);
-                      }}
-                    >
-                      <th scope="row" className="sticky-col">
-                        <button type="button" className="row-title" onClick={() => setSelected(card.row)}>
-                          <span className="row-thumb">
-                            <Artwork urls={imagesOf(card)} />
-                          </span>
-                          <span className="row-name">
-                            <strong lang={langOf(card.row)}>
-                              {pendingOf(card) ? <NamePending /> : shownName}
-                              <LocaleMark lang={lang} entry={textEntryOf(card.row)} />
-                            </strong>
-                            {!pendingOf(card) && second.value && second.value !== shownName && (
-                              <small lang={second.lang}>{second.value}</small>
-                            )}
-                          </span>
-                        </button>
+          <>
+            <div className="catalog-table-tools">
+              {reach.wide && (
+                <p className="catalog-scroll-hint">
+                  <ArrowsHorizontalIcon size={14} aria-hidden="true" /> Таблица листается вбок
+                </p>
+              )}
+              <DropdownMenu
+                placement="bottom-end"
+                items={[
+                  { type: 'label', label: 'Показывать колонки' },
+                  ...columns.map(column => ({
+                    type: 'checkbox' as const,
+                    label: column.label,
+                    checked: !hiddenKeys.includes(column.key),
+                    onCheckedChange: (checked: boolean) =>
+                      setHidden({
+                        type,
+                        keys: checked
+                          ? hiddenKeys.filter(key => key !== column.key)
+                          : [...hiddenKeys, column.key],
+                      }),
+                  })),
+                ]}
+                trigger={
+                  <button type="button" className="button secondary columns-trigger">
+                    <ColumnsIcon size={16} aria-hidden="true" /> Колонки
+                    {hiddenKeys.length > 0 && (
+                      <>
+                        <span className="columns-count" aria-hidden="true">
+                          −{hiddenKeys.length}
+                        </span>
+                        <span className="sr-only">скрыто колонок: {hiddenKeys.length}</span>
+                      </>
+                    )}
+                  </button>
+                }
+              />
+            </div>
+            <div className="catalog-table-frame" data-more={reach.more ? '' : undefined}>
+              <div
+                ref={scroller}
+                className="table-scroll catalog-table"
+                role="region"
+                // Focusable so keyboard users can scroll a table wider than the screen.
+                // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable regions must be reachable by keyboard
+                tabIndex={0}
+                aria-label="Таблица записей"
+              >
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col" className="sticky-col" aria-sort={ariaSort(nameKey)}>
+                        {headLabel(nameKey, 'Карта')}
                       </th>
-                      {columns.map(column => (
-                        <td key={column.key} className={column.numeric ? 'num' : undefined}>
-                          <CellValue cell={column.cell(card.row)} />
-                        </td>
+                      {shown.map(column => (
+                        <th
+                          key={column.key}
+                          scope="col"
+                          className={column.numeric ? 'num' : undefined}
+                          aria-sort={column.sortable ? ariaSort(column.key) : undefined}
+                        >
+                          {column.sortable ? headLabel(column.key, column.label) : column.label}
+                        </th>
                       ))}
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                  </thead>
+                  <tbody>
+                    {cards.map((card, i) => {
+                      const nameEn = text(
+                        card.row.name_en || card.row.card_name_en || card.row.coin_name_en,
+                        '',
+                      );
+                      const shownName = nameOf(card);
+                      // Under a translated name the panel's Russian name; in Russian, the English one as before.
+                      const second =
+                        lang === 'ru' ? { value: nameEn, lang: 'en' } : { value: card.name, lang: 'ru' };
+                      return (
+                        // The name button is the keyboard path; a click anywhere on the row is a mouse shortcut.
+                        <tr
+                          // biome-ignore lint/suspicious/noArrayIndexKey: imported rows can repeat a card_id
+                          key={card.id + '-' + i}
+                          data-selected={selected === card.row || undefined}
+                          onClick={event => {
+                            if (!(event.target as HTMLElement).closest('a,button')) setSelected(card.row);
+                          }}
+                        >
+                          <th scope="row" className="sticky-col">
+                            <button type="button" className="row-title" onClick={() => setSelected(card.row)}>
+                              <span className="row-thumb">
+                                <Artwork urls={imagesOf(card)} />
+                              </span>
+                              <span className="row-name">
+                                <strong lang={langOf(card.row)}>
+                                  {pendingOf(card) ? <NamePending /> : shownName}
+                                  <LocaleMark lang={lang} entry={textEntryOf(card.row)} />
+                                </strong>
+                                {!pendingOf(card) && second.value && second.value !== shownName && (
+                                  <small lang={second.lang}>{second.value}</small>
+                                )}
+                              </span>
+                            </button>
+                          </th>
+                          {shown.map(column => (
+                            <td key={column.key} className={column.numeric ? 'num' : undefined}>
+                              <CellValue cell={column.cell(card.row)} />
+                            </td>
+                          ))}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </>
         )}
       </div>
       {data.totalPages > 1 && (

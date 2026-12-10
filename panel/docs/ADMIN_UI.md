@@ -200,6 +200,12 @@ These three PHP adapters are reachable only through the private
   parameters (`card_type`, `q`, `card`, `view`, `page`, `per_page`, `tier`,
   `creature_type`, `pool`, `duos`, `constructed_format`, `rarity`, `media`); the
   `hs_catalog_view` redirect applies to the catalogue only.
+  The catalogue list (`action=list`) takes `sort` and `dir` (`asc`|`desc`) and orders the whole section by one column of its
+  table: `panel/lib/catalog_sort.php` maps the `sort` key to a fixed SQL expression per section (a whitelist, never the request
+  text; an unknown key or a non-string keeps the section's own order), `dir` becomes the literal `ASC`/`DESC`, and empty values
+  (`NULL`, and an empty string in a text column) come last in both directions. The panel keeps the choice in the address as
+  `rows_sort` and `rows_dir` and sends it as `sort`/`dir`. `panel/tests/catalog_sort_test.php` covers the whitelist, the quote in
+  `sort` and the shared key list (`panel/tests/fixtures/catalog-sort-keys.json`).
   On the overview every line of «Требуют внимания» carries the reason and the age of the failure
   (`panel-next/lib/source-reason.ts`); more than three such sources of one site collapse into one group line;
   a link «Запуски» sits beside «Все источники». Mode tiles name their slice and columns and warn about stale data

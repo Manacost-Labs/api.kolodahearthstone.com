@@ -5,6 +5,7 @@ require_once __DIR__ . '/auth.php';
 require __DIR__ . '/api_tokens.php';
 require __DIR__ . '/parser_control.php';
 require_once __DIR__ . '/../scripts/lib/battleground_card_overrides.php';
+require_once __DIR__ . '/catalog_sort.php';
 
 // next-data.php authenticates first and may have released the session lock;
 // authenticating again would reopen the session and hold the lock to the end.
@@ -1085,6 +1086,10 @@ if (!$showHeroes && !$showHeroSkins && !$showPets && !$showCoins && !$showTimewa
     }
 }
 $page = max(1, (int)($_GET['page'] ?? 1));
+// `sort`/`dir` choose a column from the section's whitelist (catalog_sort.php); anything else keeps the own order.
+$catalogSortGroup = $showHeroSkins ? 'hero_skin' : ($showPets ? 'pet' : ($showCoins ? 'coin' : ($showHeroes ? 'hero'
+    : ($showTimewarped ? 'timewarped' : ($showConstructed ? 'constructed' : ($showLibrary ? 'library' : 'battleground'))))));
+$catalogSort = catalog_sort_spec($catalogSortGroup, $_GET['sort'] ?? null, $_GET['dir'] ?? null);
 $whereSql = $where ? ' WHERE ' . implode(' AND ', $where) : '';
 
 $heroes = [];
@@ -1110,7 +1115,7 @@ if ($showHeroSkins) {
     $offset = ($page - 1) * $perPage;
 
     $sql = 'SELECT * FROM hero_skins' . $whereSql
-        . ' ORDER BY class_name_en IS NULL, class_name_en ASC, name_en ASC LIMIT :limit OFFSET :offset';
+        . ' ORDER BY ' . catalog_order_by($catalogSort, catalog_default_order('hero_skin')) . ' LIMIT :limit OFFSET :offset';
     $stmt = $pdo->prepare($sql);
     bind_statement_params($stmt, $params);
     $stmt->bindValue(':limit', $perPage, PDO::PARAM_INT);
@@ -1135,7 +1140,7 @@ if ($showHeroSkins) {
     $offset = ($page - 1) * $perPage;
 
     $sql = 'SELECT * FROM hearthstone_pets' . $whereSql
-        . ' ORDER BY pet_id ASC, level IS NULL, level ASC, variant_id ASC LIMIT :limit OFFSET :offset';
+        . ' ORDER BY ' . catalog_order_by($catalogSort, catalog_default_order('pet')) . ' LIMIT :limit OFFSET :offset';
     $stmt = $pdo->prepare($sql);
     bind_statement_params($stmt, $params);
     $stmt->bindValue(':limit', $perPage, PDO::PARAM_INT);
@@ -1160,7 +1165,7 @@ if ($showHeroSkins) {
     $offset = ($page - 1) * $perPage;
 
     $sql = 'SELECT * FROM hearthstone_coins' . $whereSql
-        . ' ORDER BY cosmetic_sort_order IS NULL, cosmetic_sort_order ASC, coin_name_en ASC LIMIT :limit OFFSET :offset';
+        . ' ORDER BY ' . catalog_order_by($catalogSort, catalog_default_order('coin')) . ' LIMIT :limit OFFSET :offset';
     $stmt = $pdo->prepare($sql);
     bind_statement_params($stmt, $params);
     $stmt->bindValue(':limit', $perPage, PDO::PARAM_INT);
@@ -1185,7 +1190,7 @@ if ($showHeroSkins) {
     $offset = ($page - 1) * $perPage;
 
     $sql = 'SELECT * FROM battlegrounds_heroes' . $whereSql
-        . ' ORDER BY name_en ASC LIMIT :limit OFFSET :offset';
+        . ' ORDER BY ' . catalog_order_by($catalogSort, catalog_default_order('hero')) . ' LIMIT :limit OFFSET :offset';
     $stmt = $pdo->prepare($sql);
     bind_statement_params($stmt, $params);
     $stmt->bindValue(':limit', $perPage, PDO::PARAM_INT);
@@ -1210,7 +1215,7 @@ if ($showHeroSkins) {
     $offset = ($page - 1) * $perPage;
 
     $sql = 'SELECT * FROM battlegrounds_timewarped_cards' . $whereSql
-        . ' ORDER BY tavern_tier IS NULL, tavern_tier ASC, card_type ASC, name_en ASC LIMIT :limit OFFSET :offset';
+        . ' ORDER BY ' . catalog_order_by($catalogSort, catalog_default_order('timewarped')) . ' LIMIT :limit OFFSET :offset';
     $stmt = $pdo->prepare($sql);
     bind_statement_params($stmt, $params);
     $stmt->bindValue(':limit', $perPage, PDO::PARAM_INT);
@@ -1235,18 +1240,27 @@ if ($showHeroSkins) {
     }
     $offset = ($page - 1) * $perPage;
 
+    // A requested sort travels with the page rows (sort_empty, sort_value), so the outer query keeps the order.
+    $sortColumns = $catalogSort === null
+        ? ''
+        : ', ' . $catalogSort['empty'] . ' AS sort_empty, ' . $catalogSort['value'] . ' AS sort_value';
     $sql = 'SELECT card.*,
                 (SELECT GROUP_CONCAT(DISTINCT active_format.format_slug ORDER BY active_format.format_slug)
                  FROM constructed_format_cards active_format
                  WHERE active_format.card_id = card.card_id AND active_format.in_format = 1) AS formats
             FROM (
-                SELECT c.card_id, c.name_ru, c.name_en'
+                SELECT c.card_id, c.name_ru, c.name_en' . $sortColumns
         . $fromSql . $whereSql
-        . ' ORDER BY c.name_ru IS NULL, c.name_ru ASC, c.name_en ASC, c.card_id ASC
+        . ' ORDER BY ' . catalog_order_by($catalogSort, catalog_default_order('constructed')) . '
                 LIMIT :limit OFFSET :offset
             ) page
             INNER JOIN constructed_cards card ON card.card_id = page.card_id
-            ORDER BY page.name_ru IS NULL, page.name_ru ASC, page.name_en ASC, page.card_id ASC';
+            ORDER BY ' . catalog_order_by(
+            $catalogSort,
+            catalog_default_order('constructed_outer'),
+            'page.sort_empty',
+            'page.sort_value'
+        );
     $stmt = $pdo->prepare($sql);
     bind_statement_params($stmt, $params);
     $stmt->bindValue(':limit', $perPage, PDO::PARAM_INT);
@@ -1272,7 +1286,7 @@ if ($showHeroSkins) {
     $offset = ($page - 1) * $perPage;
 
     $sql = 'SELECT * FROM battlegrounds_library_cards' . $whereSql
-        . ' ORDER BY in_pool DESC, sort_order IS NULL, sort_order ASC, name_ru ASC LIMIT :limit OFFSET :offset';
+        . ' ORDER BY ' . catalog_order_by($catalogSort, catalog_default_order('library')) . ' LIMIT :limit OFFSET :offset';
     $stmt = $pdo->prepare($sql);
     bind_statement_params($stmt, $params);
     $stmt->bindValue(':limit', $perPage, PDO::PARAM_INT);
@@ -1297,7 +1311,7 @@ if ($showHeroSkins) {
     $offset = ($page - 1) * $perPage;
 
     $sql = 'SELECT * FROM battlegrounds_cards' . $whereSql
-        . ' ORDER BY in_pool DESC, tavern_tier IS NULL, tavern_tier ASC, name ASC LIMIT :limit OFFSET :offset';
+        . ' ORDER BY ' . catalog_order_by($catalogSort, catalog_default_order('battleground')) . ' LIMIT :limit OFFSET :offset';
     $stmt = $pdo->prepare($sql);
     bind_statement_params($stmt, $params);
     $stmt->bindValue(':limit', $perPage, PDO::PARAM_INT);
