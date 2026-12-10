@@ -18,6 +18,7 @@ import { catalogHome } from '@/lib/navigation';
 import type { AnalyticsData, AnalyticsModule } from '@/lib/types';
 import { ClassIcon } from '../ClassIcon';
 import { Time } from '../ui';
+import { HomeCardSearch } from './HomeCardSearch';
 import { StatsHomeRefresh } from './StatsHomeRefresh';
 import './stats-home.css';
 
@@ -182,7 +183,6 @@ function Sources({ block }: { block: SourcesBlock }) {
 
 function CatalogBlock() {
   const links = catalogLinks();
-  const base = process.env.NEXT_PUBLIC_PANEL_BASE_PATH || '';
   return (
     <section className="stats-home__panel" aria-labelledby="stats-home-catalog" data-block="catalog">
       <header className="stats-home__panel-head">
@@ -194,26 +194,7 @@ function CatalogBlock() {
           Открыть каталог <span aria-hidden="true">→</span>
         </Link>
       </header>
-      <form className="stats-home__search" action={base + '/'} method="get" role="search">
-        <input type="hidden" name="action" value="list" />
-        <label>
-          <span>Найти карту</span>
-          <input type="search" name="q" placeholder="Название, ID или текст" autoComplete="off" required />
-        </label>
-        <label>
-          <span>Раздел</span>
-          <select name="card_type" defaultValue="">
-            {links.map(link => (
-              <option key={link.key} value={link.key}>
-                {link.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button type="submit" className="button">
-          Найти
-        </button>
-      </form>
+      <HomeCardSearch />
       <h3 className="stats-home__sub">Разделы</h3>
       <ul className="stats-home__links">
         {links.map(link => (

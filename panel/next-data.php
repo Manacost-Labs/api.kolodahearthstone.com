@@ -7,7 +7,7 @@ $method = strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? 'GET'));
 $rawAction = $_POST['action'] ?? $_GET['action'] ?? 'list';
 $action = is_string($rawAction) ? $rawAction : '';
 $allowed = $method === 'GET'
-    ? ['session', 'list', 'edit', 'new', 'api_tokens', 'wiki_terms', 'analytics_registry', 'card_history']
+    ? ['session', 'list', 'edit', 'new', 'api_tokens', 'wiki_terms', 'analytics_registry', 'card_history', 'card_search']
     : ($method === 'POST' ? ['save', 'delete', 'issue_api_token', 'revoke_api_token', 'save_wiki_terms'] : []);
 require __DIR__ . '/lib/auth.php';
 require __DIR__ . '/lib/next_panel.php';
@@ -45,6 +45,28 @@ if ($action === 'card_history') {
         if (($e->errorInfo[0] ?? '') !== '42S02') throw $e;
         http_response_code(503);
         panel_next_json(['ok' => false, 'message' => 'Запись истории ещё не установлена.']);
+    }
+}
+if ($action === 'card_search') {
+    // E26 R3: one read-only search over every catalogue section (see lib/card_search.php).
+    require_once __DIR__ . '/lib/card_search.php';
+    try {
+        $search = card_search_request($_GET);
+    } catch (InvalidArgumentException $e) {
+        http_response_code(400);
+        panel_next_json(['ok' => false, 'message' => $e->getMessage()]);
+    }
+    try {
+        $config = require __DIR__ . '/config.php';
+        $pdo = new PDO($config['db']['dsn'], $config['db']['user'], $config['db']['password'], [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            PDO::ATTR_EMULATE_PREPARES => false,
+        ]);
+        panel_next_json(card_search($pdo, $search['q'], $search['limit']));
+    } catch (PDOException $e) {
+        error_log('card_search failed: ' . $e->getMessage());
+        http_response_code(503);
+        panel_next_json(['ok' => false, 'message' => 'Поиск карт сейчас недоступен. Попробуйте ещё раз.']);
     }
 }
 if ($action === 'session') {

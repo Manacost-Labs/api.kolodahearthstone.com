@@ -17,6 +17,9 @@ contracts are documented in `LIBRARY_FULL_ART.md`.
 - `next-data.php` + `lib/panel_data.php` + `lib/next_panel.php` — the fixed
   action allowlist, catalogue queries, filter state, validation and mutation
   budgets behind `/api/panel`. They return only the explicit JSON contract.
+- `lib/card_search.php` (+ `catalog_columns_filter()` in `lib/catalog_queries.php`) —
+  `card_search`: one read-only search over every catalogue section (contract
+  below).
 - `analytics.php` + `lib/analytics.php` — protected, read-only allowlist gateway
   to the local Hearthstone Data API. New statistics modules are registered in
   `analytics_module_registry()` and normalized before reaching the browser.
@@ -35,6 +38,25 @@ These three PHP adapters are reachable only through the private
 ## Interaction contracts
 
 - Filters use URL query parameters and stay shareable/bookmarkable.
+- **Card search across sections (`card_search`, E26 R3).**
+  `GET /api/panel?view=panel&action=card_search&q=<text>&limit=<1..10, default 5>`
+  → `next-data.php?action=card_search` (GET only, signed-in, read-only). It looks
+  in every section of the catalogue (Battlegrounds creatures, heroes, hero skins,
+  pets, coins, timewarped, Standard/Wild and the five library sections) for the
+  Russian/English name, `card_id` or DBF, with the same PDO bound parameters as a
+  section search (`catalog_columns_filter()`; `%`, `_` typed by the user match
+  themselves). 200: `{ok, query, total, sections:[{card_type, label, total,
+  items:[{key, name, card_id, dbf, image}]}]}`; `card_type` is the section's
+  `?card_type=` (`""` for Battlegrounds creatures), `key` is the `?card=` value
+  of `cardHref()`, `total` counts the whole section, `items` holds at most
+  `limit`. Sections with an exact match (whole name, `card_id` or DBF) come first,
+  then the larger ones; exact matches are first inside a section. No match:
+  `total: 0, sections: []`. `q` shorter than 2 characters: 400 with a Russian
+  `message`; a database failure: 503 with a Russian `message`. A query is cut to
+  100 characters. The client helper is `panel-next/lib/card-search.ts`; the
+  Overview field (`HomeCardSearch.tsx`) and Ctrl+K use it. A contract change goes
+  through a new issue, not through an edit in another PR. Deploy `panel` before
+  `panel-next`, otherwise the new panel gets 405.
 - Golden variants are represented inside their base-card row, but their IDs and
   DBFs are also searchable.
 - The parser workspace prioritizes error/partial sources, keeps source and

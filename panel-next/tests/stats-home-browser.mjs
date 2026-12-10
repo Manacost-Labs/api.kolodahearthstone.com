@@ -245,11 +245,11 @@ export default async function verify(page, root, fixture) {
   await catalogBlock.getByRole('link', { name: 'Скины героев', exact: true }).click(); // 1 click
   await page.waitForFunction(() => location.search.includes('card_type=hero_skin'));
   await open(1440);
-  await catalogBlock.getByRole('searchbox', { name: 'Найти карту' }).fill('Мурлок');
-  await catalogBlock.getByRole('button', { name: 'Найти' }).click();
-  await page.waitForFunction(
-    () => location.search.includes('action=list') && location.search.includes('q=%D0%9C'),
-  );
+  // E26 S1a: one field for all sections; Enter on an ambiguous name opens the list of the best section.
+  const homeSearch = catalogBlock.getByRole('combobox', { name: 'Найти карту' });
+  await homeSearch.fill('Мурлок');
+  await homeSearch.press('Enter');
+  await page.waitForFunction(() => location.search.includes('q=%D0%9C'));
   ensure(
     (await page.getByRole('searchbox', { name: 'Поиск карт' }).inputValue()) === 'Мурлок',
     'The catalogue search shows the typed name',

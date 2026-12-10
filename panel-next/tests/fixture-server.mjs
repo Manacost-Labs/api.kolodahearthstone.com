@@ -213,6 +213,10 @@ const plainRow = {
   card_image: 'https://api.kolodahearthstone.com/uploads/cards/CORE_PLAIN_001.png',
   updated_at: '2026-10-02T12:00:00Z',
 };
+// A hero that only the card search knows (section «Герой»): a name that also occurs among the Battlegrounds cards.
+const cardSearchHeroes = [
+  { card_id: 'TB_FIXTURE_HERO', dbf: 90001, name_ru: 'Мурлок-хранитель', name_en: 'Fixture murloc keeper' },
+];
 const scopes = {
   'database:read': { label: 'Чтение полной базы', description: 'Collections и records' },
   admin: { label: 'Управление API', description: 'Служебные endpoints' },
@@ -543,6 +547,59 @@ export const server = http.createServer(async (req, res) => {
   }
   if (req.method === 'GET' && action === 'list' && process.env.PANEL_FIXTURE_DELAY_MS)
     await new Promise(resolve => setTimeout(resolve, Number(process.env.PANEL_FIXTURE_DELAY_MS)));
+  if (action === 'card_search') {
+    const q = (input.get('q') || '').trim();
+    if (q.length < 2) return send({ ok: false, message: 'Введите не меньше двух символов.' }, 400);
+    const limit = Math.max(1, Math.min(10, Math.trunc(Number(input.get('limit'))) || 5));
+    // Each fixture row belongs to ONE section (the list handler below ignores `card_type`): BG_FIXTURE_n only
+    // to Battlegrounds, BE_036 and its neighbours only to Standard / Wild, so a card is not found by accident.
+    const sections = [
+      ['', 'Поля сражений', rows],
+      ['hero', 'Герой', cardSearchHeroes],
+      ['constructed', 'Стандарт/Вольный', [...constructedRows, plainRow]],
+    ];
+    const lower = q.toLowerCase();
+    const found = [];
+    sections.forEach(([card_type, label, source], position) => {
+      const nameOf = row => row.name_ru || row.name;
+      const hits = source.filter(row =>
+        [nameOf(row), row.name_en, row.card_id, String(row.dbf)].some(v =>
+          String(v).toLowerCase().includes(lower),
+        ),
+      );
+      if (!hits.length) return;
+      const exact = row =>
+        [nameOf(row), row.name_en, row.card_id, String(row.dbf)].some(v => String(v).toLowerCase() === lower);
+      const ordered = [...hits.filter(exact), ...hits.filter(row => !exact(row))];
+      found.push({
+        position,
+        exact: hits.some(exact),
+        section: {
+          card_type,
+          label,
+          total: hits.length,
+          items: ordered.slice(0, limit).map(row => ({
+            key: row.card_id,
+            name: nameOf(row),
+            card_id: row.card_id,
+            dbf: row.dbf,
+            image: row.art_image || row.card_image || '',
+          })),
+        },
+      });
+    });
+    found.sort(
+      (a, b) =>
+        Number(b.exact) - Number(a.exact) || b.section.total - a.section.total || a.position - b.position,
+    );
+    const result = found.map(entry => entry.section);
+    return send({
+      ok: true,
+      query: q,
+      total: result.reduce((sum, section) => sum + section.total, 0),
+      sections: result,
+    });
+  }
   if (action === 'analytics_registry') return send({ ok: true, modules: registry.modules });
   const type = input.get('card_type') || '';
   const perPage = Math.max(1, Number(input.get('per_page') || 8));
