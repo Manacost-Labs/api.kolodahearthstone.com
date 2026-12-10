@@ -96,6 +96,15 @@ $heroLimited = analytics_module_response('bg_heroes', ['limit' => 20]);
 t_same(20, count($heroLimited['rows']), 'heroes: limit cuts the page');
 t_same(112, t_kpi($heroLimited, 'rows'), 'heroes: the total ignores limit');
 
+$heroPage = analytics_module_response('bg_heroes', ['limit' => 20, 'offset' => 100]);
+t_same(12, count($heroPage['rows']), 'heroes: offset pages the tail (112 - 100 rows)');
+t_same(112, t_kpi($heroPage, 'rows'), 'heroes: the total ignores offset');
+$heroFirst = analytics_module_response('bg_heroes', ['limit' => 20, 'offset' => 0]);
+t_same(false, array_column($heroPage['rows'], 'card_id') === array_column($heroFirst['rows'], 'card_id'), 'heroes: another offset, other rows');
+$heroSearchPage = analytics_module_response('bg_heroes', ['q' => 'Hero 1', 'limit' => 5, 'offset' => 5]);
+t_same(5, count($heroSearchPage['rows']), 'heroes: offset applies to the found rows');
+t_same(false, array_column($heroSearchPage['rows'], 'card_id') === array_column(analytics_module_response('bg_heroes', ['q' => 'Hero 1', 'limit' => 5])['rows'], 'card_id'), 'heroes: found rows page too');
+
 // analytics_filter_rows keeps its contract and gains an offset.
 $rows = [['name' => 'a1'], ['name' => 'b'], ['name' => 'a2'], ['name' => 'a3']];
 t_same(['a1', 'a2'], array_column(analytics_filter_rows($rows, 'a', 2), 'name'), 'filter: limit');

@@ -1734,8 +1734,11 @@ function analytics_source_site_name(string $sourceId, array $names): string
 
 /**
  * Fields a deck library never fills (checked on the live data, 2026-12-09): the column would be all
- * dashes. Decided by the library filter, never by the rows of one page, so the set of columns does not
- * change while the user pages. Without a filter every column has a value in some library.
+ * dashes. The rule for the columns of «Колоды»: a column is shown iff at least one row of the WHOLE
+ * filtered result (library, class, format and search; limit and offset ignored) has a value for it,
+ * never by the rows of one page, so the set of columns does not change while the user pages.
+ * `analytics_deck_visible_columns` decides it: this table is the fast path (the chosen library, or the
+ * libraries that have rows in the filter), and the win rate is checked with `min_win_rate=0&limit=1`.
  */
 const ANALYTICS_DECK_SOURCE_NO_FIELDS = [
     'hearthstone_decks' => ['win_rate'],
@@ -1751,25 +1754,60 @@ function analytics_deck_columns(array $columns, string $sourceId): array
     return array_values(array_filter($columns, static fn(array $column): bool => !in_array($column['key'], $skip, true)));
 }
 
-/**
- * Columns that have at least one value in the rows of the answer; a column of nothing but dashes is
- * not shown. With no rows the columns stay, so the empty state keeps its header.
- */
-function analytics_columns_with_values(array $columns, array $rows): array
+/** Rows of the whole filtered result (limit and offset ignored), by the `meta.count` of a one-row request. */
+function analytics_deck_filtered_count(array $query, array $extra, int $ttl): int
 {
-    if ($rows === []) {
+    $params = array_filter(array_intersect_key($query, array_flip(['q', 'class_name', 'format_name'])), static fn($v): bool => $v !== '' && $v !== null);
+    $fetch = analytics_fetch_json('/v1/constructed/decks', $params + $extra + ['limit' => 1, 'offset' => 0], $ttl);
+
+    return (int)(analytics_meta($fetch['payload'])['count'] ?? 0);
+}
+
+/**
+ * The deck columns of the whole filtered result, not of one page (E25: the set does not change while
+ * paging). A column goes when no row of the result can have a value: the libraries that have rows in the
+ * filter all never fill it (ANALYTICS_DECK_SOURCE_NO_FIELDS), or, for the win rate, no row has one
+ * (`min_win_rate=0` keeps only rows with a value). An empty result keeps the columns of the library rule.
+ * A failed check keeps the column: the answer still renders.
+ */
+function analytics_deck_visible_columns(array $columns, array $query, int $total, int $ttl): array
+{
+    $sourceId = (string)($query['source_id'] ?? '');
+    $columns = analytics_deck_columns($columns, $sourceId);
+    if ($total <= 0) {
+        return $columns;
+    }
+    $drop = [];
+    try {
+        if ($sourceId === '') {
+            $libraries = array_keys(ANALYTICS_DECK_SOURCE_NO_FIELDS);
+            $present = [];
+            $counted = 0;
+            foreach ($libraries as $library) {
+                $count = analytics_deck_filtered_count($query, ['source_id' => $library], $ttl);
+                $counted += $count;
+                if ($count > 0) {
+                    $present[] = $library;
+                }
+            }
+            // Rows of other libraries fill every column.
+            $fillsAll = $counted < $total;
+            $drop = $fillsAll || $present === [] ? [] : array_values(array_intersect(...array_map(
+                static fn(string $library): array => ANALYTICS_DECK_SOURCE_NO_FIELDS[$library],
+                $present,
+            )));
+        }
+        if (!in_array('win_rate', $drop, true) && !in_array('win_rate', ANALYTICS_DECK_SOURCE_NO_FIELDS[$sourceId] ?? [], true)) {
+            $extra = ($sourceId !== '' ? ['source_id' => $sourceId] : []) + ['min_win_rate' => 0];
+            if (analytics_deck_filtered_count($query, $extra, $ttl) === 0) {
+                $drop[] = 'win_rate';
+            }
+        }
+    } catch (Throwable $exception) {
         return $columns;
     }
 
-    return array_values(array_filter($columns, static function (array $column) use ($rows): bool {
-        foreach ($rows as $row) {
-            $value = is_array($row) ? ($row[$column['key']] ?? null) : null;
-            if ($value !== null && $value !== '' && $value !== [] && (!is_string($value) || trim($value) !== '')) {
-                return true;
-            }
-        }
-        return false;
-    }));
+    return array_values(array_filter($columns, static fn(array $column): bool => !in_array($column['key'], $drop, true)));
 }
 
 /** Deck rows as the table shows them: Russian class, format and site name; the raw fields stay for the class icon. */
@@ -1947,8 +1985,7 @@ function analytics_normalize(string $module, array $definition, array $fetch): a
     if ($module === 'decks') {
         $rows = is_array($payload['data'] ?? null) ? $payload['data'] : [];
         $total = analytics_number(analytics_meta($payload)['count'] ?? null);
-        $rows = analytics_deck_rows($rows);
-        return analytics_result_shell($module, $definition, $fetch, analytics_statistics_summary($fetch, $rows, 'Колод', null, $total === null ? null : (int)$total), analytics_columns_with_values([
+        return analytics_result_shell($module, $definition, $fetch, analytics_statistics_summary($fetch, $rows, 'Колод', null, $total === null ? null : (int)$total), [
             analytics_column('archetype', 'Колода'),
             analytics_column('class_label', 'Класс'),
             analytics_column('format_label', 'Формат'),
@@ -1958,7 +1995,7 @@ function analytics_normalize(string $module, array $definition, array $fetch): a
             analytics_column('added_at', 'Добавлена', 'date'),
             analytics_column('url', 'Ссылка', 'link'),
             analytics_column('deck_code', 'Код', 'deck_code'),
-        ], $rows), $rows);
+        ], analytics_deck_rows($rows));
     }
 
     if ($module === 'bg_heroes') {
@@ -2957,7 +2994,8 @@ function analytics_module_payload(string $module, array $definition, array $quer
     $fetch = analytics_fetch_json((string)$definition['path'], $query, (int)$definition['ttl']);
     $response = analytics_normalize($module, $definition, $fetch);
     if ($module === 'decks') {
-        $response['columns'] = analytics_deck_columns($response['columns'], (string)($query['source_id'] ?? ''));
+        $total = (int)(analytics_meta($fetch['payload'])['count'] ?? count($response['rows'] ?? []));
+        $response['columns'] = analytics_deck_visible_columns($response['columns'], $query, $total, (int)$definition['ttl']);
     }
     return $module === 'overview'
         ? analytics_attach_parsing_reliability($response)
