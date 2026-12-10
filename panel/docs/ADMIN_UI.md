@@ -205,12 +205,13 @@ These three PHP adapters are reachable only through the private
   volume reads «нет данных» with a reason and a link, never `0`. The brand in the
   header leads to the overview.
 - The sidebar has four groups, all in Russian: **Статистика** (Обзор,
-  «Стандарт и Вольный», «Поля сражений», «Арена», «Карты», «Патчи»), **Каталог
-  карт** (the categories; unfolded only on catalogue pages), **Источники данных**
+  «Стандарт и Вольный», «Статистика БГ», «Арена», «Карты», «Патчи»), **Каталог
+  карт** (the categories, the Battlegrounds one is «Карты БГ (редактор)»; unfolded only on catalogue pages), **Источники данных**
   (one item) and **Настройки** (API-токены, Переводы Wiki). Any statistics mode,
   the catalogue and «Источники данных» are at most two clicks from `/`. The
-  breadcrumb and Ctrl+K use the same names (Ctrl+K lists «Обзор», «Источники
-  данных», «Каталог карт» and the categories). In the card editor the breadcrumb
+  breadcrumb and Ctrl+K use the same names, no two menu items share one (Ctrl+K
+  lists «Обзор», «Источники данных» and its tabs «Список источников», «Расходы»,
+  «Запуски», «API-токены», «Переводы Wiki», «Каталог карт» and the categories). In the card editor the breadcrumb
   links back to the catalogue address the editor was opened from.
 - «Источники данных» is one page, `/?action=sources`, with the tabs
   `tab=list` (default, «Все источники»: the old registry `overview`), `costs`
@@ -506,9 +507,14 @@ Fixtures for the UI: `panel-next/tests/fixtures/analytics-data.mjs` (`sources`).
     client-side column sort: `next-data.php` has no sort parameter, and
     sorting one page of a paginated list misleads.
 9. Ctrl+K is `components/CommandPalette.tsx`, a WAI-ARIA combobox with
-    `aria-activedescendant`. Card search goes through
-    `GET /api/panel?view=panel&action=list&q=…&per_page=8` for the current
-    category, debounced, and aborts stale requests.
+    `aria-activedescendant`. Pages and tabs come from `lib/palette-index.ts`
+    with synonyms (расход, стоимость, цена, деньги, траты → «Расходы»; запуски,
+    прогоны, ошибки → «Запуски»; токен, ключ → «API-токены»; case and «ё» do
+    not matter, words match by their start). Cards are searched in every
+    section through the shared `card_search` contract (`lib/card-search.ts`),
+    three per section with the section's name under the card; Enter opens a
+    single match. Fallback rows search the catalogue, BG heroes, archetypes,
+    runs and sources. An empty palette opens nothing on Enter.
 10. `.table-scroll` is `position: relative`, so `.sr-only` text inside cells
     scrolls with the table instead of widening the page on phones.
 

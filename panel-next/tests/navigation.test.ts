@@ -8,8 +8,12 @@ import {
   sourceTab,
   sourceTabHref,
   sourceTabLabel,
+  sourceTabName,
 } from '../lib/navigation.ts';
 import { catalogHref } from '../lib/catalog-state.ts';
+import { bgCatalogLabel, categories, sourceTabs } from '../lib/navigation.ts';
+import { statsGroups } from '../lib/stats-sections.ts';
+import { pageEntries } from '../lib/palette-index.ts';
 
 const q = (search: string) => new URLSearchParams(search);
 
@@ -81,4 +85,34 @@ test('the tabs of «Источники данных»: three, unknown means the 
   assert.equal(sourceTabHref('costs'), '/?action=sources&tab=costs');
   assert.equal(sourceTabHref('runs'), '/?action=sources&tab=runs');
   assert.deepEqual(['list', 'costs', 'runs'].map(sourceTabLabel), ['Все источники', 'Расходы', 'Запуски']);
+  // The tab and the crumb after «Источники данных» do not repeat the page's name.
+  assert.deepEqual(['list', 'costs', 'runs', 'x', null].map(sourceTabName), [
+    'Список',
+    'Расходы',
+    'Запуски',
+    'Список',
+    'Список',
+  ]);
+});
+
+test('no two menu items or crumbs share a name: statistics, catalogue, sources tabs and settings', () => {
+  const names = [
+    'Обзор',
+    ...statsGroups.map(group => group.label),
+    bgCatalogLabel,
+    ...Object.values(categories),
+    'Источники данных',
+    ...sourceTabs.map(tab => tab.label),
+    'API-токены',
+    'Переводы Wiki',
+  ];
+  assert.deepEqual(
+    names.filter((name, position) => names.indexOf(name) !== position),
+    [],
+  );
+  // The palette offers the same tab names.
+  assert.deepEqual(
+    pageEntries.filter(entry => entry.key.startsWith('tab:')).map(entry => entry.label),
+    ['Список источников', 'Расходы', 'Запуски'],
+  );
 });

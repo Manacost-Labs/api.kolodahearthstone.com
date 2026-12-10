@@ -1,5 +1,6 @@
 // Where each statistics module lives in the menu: five statistics groups, the source modules (they have
 // their own page «Источники данных») and «Прочее» for whatever the backend registry adds later. Pure functions, no React, so tests run as-is.
+import { bgStatsLabel } from './navigation.ts';
 
 export type StatsModuleEntry = { key: string; label?: string };
 export type StatsGroup = { key: string; label: string; modules: StatsModuleEntry[] };
@@ -32,7 +33,7 @@ export const statsGroups: StatsGroup[] = [
   },
   {
     key: 'battlegrounds',
-    label: 'Поля сражений',
+    label: bgStatsLabel,
     modules: [
       { key: 'bg_heroes', label: 'Герои' },
       { key: 'bg_minions', label: 'Существа' },
@@ -51,13 +52,13 @@ export const statsGroups: StatsGroup[] = [
 ];
 
 /**
- * Modules of the page «Источники данных» (tabs «Все источники», «Расходы»; `sources` is the registry key
+ * Modules of the page «Источники данных» (tabs «Список», «Расходы»; `sources` is the registry key
  * of the future source table): they are in no statistics group and never in «Прочее».
  */
 export const sourceModules: StatsModuleEntry[] = [
-  { key: 'overview', label: 'Все источники' },
+  { key: 'overview', label: 'Список' },
   { key: 'providers', label: 'Расходы' },
-  { key: 'sources', label: 'Все источники' },
+  { key: 'sources', label: 'Список' },
 ];
 /** Where a source module opens: the tab of `/?action=sources`. */
 const sourceModuleHref: Record<string, string> = {

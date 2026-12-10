@@ -42,7 +42,7 @@ import {
   statsHomeHref,
   statsHomeMenuId,
 } from '@/lib/stats-sections';
-import { homeHref, panelAction, sourceTabLabel, sourcesHref } from '@/lib/navigation';
+import { bgCatalogLabel, homeHref, panelAction, sourceTabName, sourcesHref } from '@/lib/navigation';
 
 type ShellProps = { user: User; logoutCsrf: string; categories: Record<string, string>; children: ReactNode };
 
@@ -99,14 +99,10 @@ function ShellContent({ user, logoutCsrf, categories, children }: ShellProps) {
   // The category being browsed links back to its exact page, filters and scroll position.
   const categoryUrl = (key: string) => (key === catalogType ? catalogUrl : collectionUrl(key));
   const [quick, setQuick] = useState(false);
-  const shortcuts: [string, string][] = [
-    [homeHref, 'Обзор'],
-    [catalogUrl, 'Каталог карт'],
-    [sourcesHref, 'Источники данных'],
-    ['/?action=api_tokens', 'API-токены'],
-    ['/?action=wiki_terms', 'Переводы Wiki'],
-    ...Object.entries(categories).map(([key, name]): [string, string] => [collectionUrl(key), name]),
-  ];
+  const categoryLinks: [string, string][] = Object.entries(categories).map(([key, name]) => [
+    collectionUrl(key),
+    name,
+  ]);
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
@@ -154,9 +150,9 @@ function ShellContent({ user, logoutCsrf, categories, children }: ShellProps) {
           ? place.group.label
           : place.label
       : sources
-        ? sourceTabLabel(params.get('tab'))
+        ? sourceTabName(params.get('tab'))
         : '';
-  const categoryName = categories[type] || 'Поля сражений';
+  const categoryName = categories[type] || bgCatalogLabel;
   const active =
     action === 'list'
       ? 'cat:' + type
@@ -196,7 +192,7 @@ function ShellContent({ user, logoutCsrf, categories, children }: ShellProps) {
           icon: <DatabaseIcon size={16} />,
           // Fifteen categories would push every other group below the fold; they unfold on catalogue pages.
           defaultOpen: group === 'Каталог карт',
-          items: [['', 'Поля сражений'] as const, ...Object.entries(categories)].map(([key, name]) => ({
+          items: [['', bgCatalogLabel] as const, ...Object.entries(categories)].map(([key, name]) => ({
             id: 'cat:' + key,
             label: name,
             href: categoryUrl(key),
@@ -321,9 +317,8 @@ function ShellContent({ user, logoutCsrf, categories, children }: ShellProps) {
       </AppShell>
       {quick && (
         <CommandPalette
-          sections={shortcuts}
           catalogUrl={catalogUrl}
-          cardType={type}
+          categoryLinks={categoryLinks}
           categoryName={categoryName}
           onNavigate={(href, restoreCatalog) => navigate(href, { restoreCatalog })}
           onClose={() => setQuick(false)}

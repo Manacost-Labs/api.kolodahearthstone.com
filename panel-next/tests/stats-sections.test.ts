@@ -25,7 +25,7 @@ const registry: Record<string, { title: string }> = JSON.parse(
 test('five statistics groups in menu order, each module in exactly one place', () => {
   assert.deepEqual(
     statsGroups.map(group => group.label),
-    ['Стандарт и Вольный', 'Поля сражений', 'Арена', 'Карты', 'Патчи'],
+    ['Стандарт и Вольный', 'Статистика БГ', 'Арена', 'Карты', 'Патчи'],
   );
   const keys = statsGroups.flatMap(group => group.modules).map(item => item.key);
   assert.equal(new Set(keys).size, keys.length);

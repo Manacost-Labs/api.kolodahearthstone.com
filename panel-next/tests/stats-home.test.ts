@@ -426,7 +426,7 @@ test("catalogue block: the sections of the menu with the same addresses, the own
   assert.deepEqual(
     links.slice(0, 4).map(item => [item.label, item.href]),
     [
-      ['Поля сражений', '/?action=list'],
+      ['Карты БГ (редактор)', '/?action=list'],
       ['Стандарт / Вольный', '/?card_type=constructed'],
       ['Герои', '/?card_type=hero'],
       ['Скины героев', '/?card_type=hero_skin'],

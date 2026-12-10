@@ -66,7 +66,7 @@ export default async function verify(page, root, output) {
   };
   const reach = {
     'Стандарт и Вольный': ['Статистика', 'Мета: Стандарт и Вольный'],
-    'Поля сражений': ['Статистика', null],
+    'Статистика БГ': ['Статистика', null],
     Арена: ['Статистика', null],
     Существа: ['Каталог карт', null],
     'Источники данных': ['Источники данных', 'Все источники'],
@@ -89,13 +89,10 @@ export default async function verify(page, root, output) {
   const sourceTabs = page.getByRole('tablist', { name: 'Источники данных' });
   ensure(
     JSON.stringify((await sourceTabs.getByRole('tab').allInnerTexts()).map(text => text.trim())) ===
-      JSON.stringify(['Все источники', 'Расходы', 'Запуски']),
+      JSON.stringify(['Список', 'Расходы', 'Запуски']),
     'Tabs of the sources page',
   );
-  ensure(
-    (await crumbText()) === 'Источники данных Все источники',
-    'Crumbs of sources: ' + (await crumbText()),
-  );
+  ensure((await crumbText()) === 'Источники данных Список', 'Crumbs of sources: ' + (await crumbText()));
   ensure(
     (await sidebar.locator('[aria-current="page"]').allInnerTexts()).join() === 'Источники данных',
     'Highlight of the sources page',
@@ -156,7 +153,10 @@ export default async function verify(page, root, output) {
   await page.keyboard.press('Escape');
   await page.goto(root + '/?action=list');
   await page.getByRole('heading', { level: 1, name: 'Карты Полей сражений' }).waitFor();
-  ensure((await crumbText()) === 'Каталог карт Поля сражений', 'Catalogue crumbs: ' + (await crumbText()));
+  ensure(
+    (await crumbText()) === 'Каталог карт Карты БГ (редактор)',
+    'Catalogue crumbs: ' + (await crumbText()),
+  );
   ensure(
     await sidebar.getByRole('link', { name: 'Существа', exact: true }).isVisible(),
     'Catalogue is folded',
@@ -195,7 +195,7 @@ export default async function verify(page, root, output) {
   checks.mobileMenu = true;
 
   // Statistics: five groups; «Мета» is two clicks away and the tabs hold only the modules of the group.
-  const groups = ['Стандарт и Вольный', 'Поля сражений', 'Арена', 'Карты', 'Патчи'];
+  const groups = ['Стандарт и Вольный', 'Статистика БГ', 'Арена', 'Карты', 'Патчи'];
   await page.goto(root + '/');
   await page.getByRole('heading', { level: 1, name: 'Обзор' }).waitFor();
   for (const name of ['Обзор', ...groups])
@@ -235,13 +235,13 @@ export default async function verify(page, root, output) {
     archetypes: ['Статистика', 'Стандарт и Вольный'],
     decks: ['Статистика', 'Стандарт и Вольный'],
     constructed_cards: ['Статистика', 'Стандарт и Вольный'],
-    bg_heroes: ['Статистика', 'Поля сражений'],
-    bg_minions: ['Статистика', 'Поля сражений'],
+    bg_heroes: ['Статистика', 'Статистика БГ'],
+    bg_minions: ['Статистика', 'Статистика БГ'],
     arena: ['Статистика', 'Арена'],
     arena_cards: ['Статистика', 'Арена'],
     card: ['Статистика', 'Карты'],
     patches: ['Статистика', 'Патчи'],
-    overview: ['Источники данных', 'Все источники'],
+    overview: ['Источники данных', 'Список'],
     providers: ['Источники данных', 'Расходы'],
   };
   for (const [key, [group, item]] of Object.entries(expected)) {
