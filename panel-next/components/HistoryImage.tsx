@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useState } from 'react';
-import { archivedHistoryImage, historyDate, type HistoryVersion } from '@/lib/card-history';
+import { archivedHistoryImage, type HistoryVersion } from '@/lib/card-history';
+import { Time } from './ui';
 
 // The two comparison images are what the reader came for: high priority, async decode and a
 // skeleton of the final size until the bytes arrive.
@@ -38,7 +39,11 @@ export function HistoryImage({ version, label }: { version: HistoryVersion; labe
       )}
       <figcaption>
         <strong>{label}</strong>
-        {image && <span>Сохранено {historyDate(image.captured_at)}</span>}
+        {image && (
+          <span>
+            Сохранено <Time value={image.captured_at} />
+          </span>
+        )}
       </figcaption>
     </figure>
   );

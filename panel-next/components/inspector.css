@@ -59,3 +59,10 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+/* The window keeps one height on both tabs (the card and its history), so switching does not make it jump.
+   On a phone it is full screen already (globals.css), so the rule applies to wide viewports only. */
+@media (min-width: 761px) {
+  .modal--wide:has(.inspector-window) {
+    height: min(860px, calc(100dvh - 40px));
+  }
+}

@@ -145,17 +145,6 @@ export function historyIdentity(row: Row, apiBase?: string) {
   if (entity === 'library_card' && !row.library && !library) return null;
   return { entity, cardId: entity === 'library_card' ? (row.library || library) + ':' + id : String(id) };
 }
-export function historyDate(value: string) {
-  const date = new Date(value.includes('T') ? value : value.replace(' ', 'T') + 'Z');
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('ru-RU');
-}
-
-/** `2026-10-11 06:39:57` -> `11.10.2026`; the day as recorded, independent of the reader's time zone. */
-export function historyDay(value: string) {
-  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  return match ? `${match[3]}.${match[2]}.${match[1]}` : historyDate(value);
-}
-
 const historyLabels: Record<string, string> = {
   name: 'Название',
   name_ru: 'Название',
@@ -201,7 +190,6 @@ export type FeedChange =
 export type FeedEntry = {
   version: HistoryVersion;
   previous: HistoryVersion | null;
-  day: string;
   changes: FeedChange[];
 };
 
@@ -272,7 +260,7 @@ export function historyFeed(versions: HistoryVersion[], fallback: (key: string) 
     else if (version.event === 'new')
       changes = [{ kind: 'appeared', key: 'new', label: 'Карта появилась в каталоге' }];
     else if (previous && version.event !== 'baseline') changes = describeChanges(previous, version, fallback);
-    if (changes.length) entries.push({ version, previous, day: historyDay(version.observed_at), changes });
+    if (changes.length) entries.push({ version, previous, changes });
   }
   return entries;
 }

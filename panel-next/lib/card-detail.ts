@@ -18,7 +18,8 @@ export type Stat = { key: string; label: string; value: string };
 /** One labelled fact of the «Основное» group. */
 export type Fact = { key: string; label: string; value: string; tone?: Tone };
 /** One line of the «Идентификаторы» group; `copy` is false for a code shown only for reference. */
-export type IdFact = { label: string; value: string; copy: boolean };
+/** `key` identifies the field in code; `label` is only what the reader sees. */
+export type IdFact = { key: string; label: string; value: string; copy: boolean };
 
 const present = (value: unknown) => value !== null && value !== undefined && String(value).trim() !== '';
 
@@ -108,7 +109,7 @@ export function cardDetail(row: Row, cardType: string, tribes: Record<string, st
   const unknown: IdFact[] = [];
   const remember = (label: string, value: unknown) => {
     const raw = text(value, '');
-    if (raw) unknown.push({ label, value: raw, copy: false });
+    if (raw) unknown.push({ key: `unknown:${label}`, label, value: raw, copy: false });
   };
   if (keywords.unknown.length) remember('Метки (код)', keywords.unknown.join(', '));
 
@@ -165,10 +166,20 @@ export function cardDetail(row: Row, cardType: string, tribes: Record<string, st
   if (Number(row.duos_only) === 1) fact('duos', 'Только дуо', 'Да', 'info');
 
   const ids: IdFact[] = [
-    { label: 'Card ID', value: text(row.card_id || row.hero_card_id, ''), copy: true },
-    { label: 'DBF', value: text(row.dbf, ''), copy: true },
-    { label: 'Золотая · Card ID', value: text(golden.card_id || row.golden_card_id, ''), copy: true },
-    { label: 'Золотая · DBF', value: text(golden.dbf || row.golden_dbf, ''), copy: true },
+    { key: 'card_id', label: 'ID карты', value: text(row.card_id || row.hero_card_id, ''), copy: true },
+    { key: 'dbf', label: 'Код DBF', value: text(row.dbf, ''), copy: true },
+    {
+      key: 'golden_card_id',
+      label: 'Золотая · ID карты',
+      value: text(golden.card_id || row.golden_card_id, ''),
+      copy: true,
+    },
+    {
+      key: 'golden_dbf',
+      label: 'Золотая · код DBF',
+      value: text(golden.dbf || row.golden_dbf, ''),
+      copy: true,
+    },
   ].filter(item => item.value);
   ids.push(...unknown);
 

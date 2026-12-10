@@ -5,7 +5,6 @@ import {
   archivedHistoryImage,
   dataVersions,
   historyChanges,
-  historyDay,
   historyFeed,
   historyIdentity,
   latestDataChange,
@@ -196,8 +195,8 @@ test('feed lists only real changes, newest first, with Russian names and before/
   const feed = historyFeed(fixture('eight').versions, labelOf);
   // 8 versions: the baseline, a service-only edit (updated_at/local_*) and a source_hash edit are not changes.
   assert.deepEqual(
-    feed.map(entry => entry.day),
-    ['15.11.2026', '09.11.2026', '02.11.2026', '11.10.2026', '03.10.2026'],
+    feed.map(entry => entry.version.observed_at.slice(0, 10)),
+    ['2026-11-15', '2026-11-09', '2026-11-02', '2026-10-11', '2026-10-03'],
   );
   const flat = (index: number) =>
     feed[index].changes.map(change =>
@@ -210,7 +209,9 @@ test('feed lists only real changes, newest first, with Russian names and before/
 });
 
 test('card text change is shown as plain text without markup', () => {
-  const entry = historyFeed(fixture('eight').versions).find(item => item.day === '11.10.2026');
+  const entry = historyFeed(fixture('eight').versions).find(item =>
+    item.version.observed_at.startsWith('2026-10-11'),
+  );
   const text = entry?.changes.find(change => change.kind === 'text');
   assert.ok(text && text.kind === 'text');
   assert.equal(text.label, 'Текст изменён');
@@ -245,9 +246,4 @@ test('feed shows appearance and removal; one baseline version has nothing to sho
     feed.map(entry => entry.changes.map(change => change.label)),
     [['Удалена из каталога'], ['Карта появилась в каталоге']],
   );
-});
-
-test('history day keeps the recorded calendar day', () => {
-  assert.equal(historyDay('2026-10-11 23:59:59'), '11.10.2026');
-  assert.equal(historyDay('2026-10-11T00:00:01Z'), '11.10.2026');
 });
