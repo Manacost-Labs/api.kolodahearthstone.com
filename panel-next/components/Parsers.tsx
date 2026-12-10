@@ -1,9 +1,10 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiPath } from '@/lib/client';
-import { countLabel, formatDateTime, formatSchedule, toneOf } from '@/lib/format';
+import { countLabel, formatSchedule, toneOf } from '@/lib/format';
 import { formatDuration } from '@/lib/provider-usage';
 import { record, text } from '@/lib/model';
+import { runInitiator } from '@/lib/run-initiator';
 import type { Row } from '@/lib/types';
 import parserView from '@/lib/vendor/parser-control-view.cjs';
 import { Modal } from './Modal';
@@ -14,6 +15,7 @@ import { MagnifyingGlassIcon } from '@phosphor-icons/react/dist/ssr/MagnifyingGl
 import { ArrowClockwiseIcon } from '@phosphor-icons/react/dist/ssr/ArrowClockwise';
 import { Select } from './varylo-ui/forms/Select';
 import { Tabs } from './varylo-ui/navigation/Tabs';
+import './parsers.css';
 export function Parsers({ initial, csrf }: { initial: Row; csrf: string }) {
   const [snapshot, setSnapshot] = useState(initial);
   // Filters live in the address bar: a link to "sources on fallback" opens exactly that list.
@@ -89,7 +91,7 @@ export function Parsers({ initial, csrf }: { initial: Row; csrf: string }) {
     <section>
       <header className="page-head">
         <div>
-          <h1>Источники</h1>
+          {/* The heading of the page is the tab's name (SourcesPage): no second h1 here. */}
           <p>Парсеры: свежесть данных, расписания и история запусков.</p>
         </div>
         <button className="button secondary" type="button" onClick={() => void refresh()}>
@@ -128,7 +130,7 @@ export function Parsers({ initial, csrf }: { initial: Row; csrf: string }) {
           label="Следующий запуск"
           value={<ScheduleTime value={summary.nextRunAt} />}
           tone={formatSchedule(summary.nextRunAt).overdue ? 'warning' : undefined}
-          hint={summary.nextRunAt ? formatDateTime(summary.nextRunAt) : undefined}
+          hint={summary.nextRunAt ? <Time value={summary.nextRunAt} /> : undefined}
         />
       </div>
       {summary.activeRun && (
@@ -384,10 +386,7 @@ function RunHistory({
                         ? formatDuration(finished - started)
                         : '—'}
                     </td>
-                    <td data-label="Инициатор">
-                      {text(run.requestedBy)}
-                      {Boolean(run.reason) && <small>{text(run.reason)}</small>}
-                    </td>
+                    <td data-label="Инициатор">{runInitiator(run.requestedBy, run.reason)}</td>
                     <td>
                       <button type="button" className="link-button" onClick={() => onDetail(run)}>
                         Детали

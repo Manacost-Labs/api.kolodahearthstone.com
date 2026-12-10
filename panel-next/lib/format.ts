@@ -632,6 +632,16 @@ const optionLabels: Record<string, Record<string, string>> = {
   days: { '7': '7 дней', '30': '30 дней' },
 };
 
+/** A hint under a typed filter and the example in its field: the format of a value the owner types in. */
+const paramHints: Record<string, { hint: string; placeholder: string }> = {
+  source_id: {
+    hint: 'id источника из списка, например hsreplay_…',
+    placeholder: 'id источника',
+  },
+};
+export const paramHint = (key: string): string | undefined => paramHints[key]?.hint;
+export const paramPlaceholder = (key: string): string | undefined => paramHints[key]?.placeholder;
+
 export function paramLabel(key: string): string {
   return paramLabels[key] ?? fieldLabel(key);
 }

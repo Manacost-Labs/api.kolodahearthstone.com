@@ -224,7 +224,24 @@ These three PHP adapters are reachable only through the private
   (takes the query string, loads its own data); `app/page.tsx` only calls it.
   The one `h1` is the name of the tab («Все источники», «Расходы», «Запуски»),
   the same words as the menu and the breadcrumb; the older pages inside the
-  tabs keep their description and «Обновить», their own heading is hidden.
+  tabs keep their description and «Обновить»; they render no heading of their
+  own (`Analytics` gets `embedded`, `Parsers` has none).
+- «Расходы» (E26 S4 #238, `components/ProviderUsage.tsx`): without usage the
+  module `providers` answers `provider_usage.available = false` with a reason
+  code in `error_code` (`not_configured`, `forbidden`, `no_response`,
+  `http_error`, `unknown`), `summary` values «—», no rows and `meta.stale =
+  false` (this is not a fallback copy). The page shows ONE banner «Расходы и
+  объём пока не считаются: <причина>. Что сделать: <действие>.»
+  (`usageUnavailableNotice` in `lib/provider-usage.ts`, no secrets and no words
+  «служебный токен») and no «Актуальный набор»/«Резервные данные» badge.
+  With usage, a figure the API did not send is `null` and reads «—»; a real
+  zero stays `0` / `0 Б` / `$0.00` (`analytics_provider_figures`; the source
+  list keeps the zero defaults of `analytics_provider_stats`). The filter
+  «Источник» is labelled, has the hint «id источника из списка, например
+  hsreplay_…» and completes the ids of the ledger. In «Запуски»
+  the initiator reads «Автоматически» / «Вручную» / the user's name
+  (`lib/run-initiator.ts`); the raw values stay in «Детали». The check is
+  `tests/costs-browser.mjs` (fixture modes `/test/usage?mode=on|off|sparse`).
 - «Все источники» (`components/sources/SourcesList.tsx`, rules in
   `lib/sources-view.ts`) shows the module `sources` unfiltered: the KPI row is
   captioned «по всем N источникам, фильтры ниже на них не влияют»; the filters

@@ -2675,6 +2675,18 @@ const ANALYTICS_PROVIDER_LABELS = [
     'scrapfly' => 'Scrapfly',
 ];
 
+/** Provider usage cannot be read; `reason` is a stable code the panel turns into Russian (no secrets in it). */
+final class AnalyticsProviderUsageUnavailable extends RuntimeException
+{
+    public string $reason;
+
+    public function __construct(string $reason, string $message)
+    {
+        parent::__construct($message);
+        $this->reason = $reason;
+    }
+}
+
 /**
  * The provider ledger is admin-only: it is fetched with the panel's scoped
  * service token from one fixed path and is never cached on disk.
@@ -2684,7 +2696,7 @@ function analytics_provider_usage_fetch(array $query): array
     require_once __DIR__ . '/parser_control.php';
     $config = panel_parser_control_config();
     if ($config === null) {
-        throw new RuntimeException('Служебный токен панели не настроен.');
+        throw new AnalyticsProviderUsageUnavailable('not_configured', 'Служебный токен панели не настроен.');
     }
     $remote = ['days' => (int)($query['days'] ?? 30)];
     if (($query['provider'] ?? 'all') !== 'all') {
@@ -2696,7 +2708,7 @@ function analytics_provider_usage_fetch(array $query): array
     $baseUrl = rtrim((string)(getenv('HS_DATA_API_INTERNAL_URL') ?: PANEL_PARSER_CONTROL_BASE_URL), '/');
     $handle = curl_init($baseUrl . '/ops/provider-usage?' . http_build_query($remote, '', '&', PHP_QUERY_RFC3986));
     if ($handle === false) {
-        throw new RuntimeException('Не удалось инициализировать запрос к API.');
+        throw new AnalyticsProviderUsageUnavailable('no_response', 'Не удалось инициализировать запрос к API.');
     }
     curl_setopt_array($handle, [
         CURLOPT_RETURNTRANSFER => true,
@@ -2715,13 +2727,13 @@ function analytics_provider_usage_fetch(array $query): array
     $status = (int)curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
     curl_close($handle);
     if (!is_string($body) || strlen($body) > PANEL_PARSER_CONTROL_MAX_RESPONSE_BYTES) {
-        throw new RuntimeException('Сервис учёта провайдеров не ответил.');
+        throw new AnalyticsProviderUsageUnavailable('no_response', 'Сервис учёта провайдеров не ответил.');
     }
     if ($status === 401 || $status === 403) {
-        throw new RuntimeException('Служебный токен панели не имеет доступа к учёту провайдеров.');
+        throw new AnalyticsProviderUsageUnavailable('forbidden', 'Служебный токен панели не имеет доступа к учёту провайдеров.');
     }
     if ($status < 200 || $status >= 300) {
-        throw new RuntimeException('Сервис учёта провайдеров недоступен: HTTP ' . $status . '.');
+        throw new AnalyticsProviderUsageUnavailable('http_error', 'Сервис учёта провайдеров недоступен: HTTP ' . $status . '.');
     }
 
     return analytics_decode_json($body);
@@ -2730,6 +2742,28 @@ function analytics_provider_usage_fetch(array $query): array
 function analytics_provider_number($value): ?float
 {
     return is_int($value) || is_float($value) ? (float)$value : null;
+}
+
+/**
+ * Figures of one line of the usage ledger with nothing invented: a field the API did not send is null
+ * (unknown), a real zero stays 0. `analytics_provider_stats` below keeps the zero defaults the source list relies on.
+ */
+function analytics_provider_figures($raw): array
+{
+    $raw = is_array($raw) ? $raw : [];
+    $count = static fn($value): ?int => is_int($value) && $value >= 0 ? $value : null;
+    return [
+        'total' => $count($raw['total'] ?? null),
+        'success' => $count($raw['success'] ?? null),
+        'failed' => $count($raw['failed'] ?? null),
+        'success_rate' => analytics_provider_number($raw['success_rate'] ?? null),
+        'avg_ms' => analytics_provider_number($raw['avg_ms'] ?? null),
+        'p95_ms' => analytics_provider_number($raw['p95_ms'] ?? null),
+        'bytes' => $count($raw['bytes'] ?? null),
+        'cost_units' => analytics_provider_number($raw['cost_units'] ?? null),
+        'cost_usd' => analytics_provider_number($raw['cost_usd'] ?? null),
+        'usd_per_1k_success' => analytics_provider_number($raw['usd_per_1k_success'] ?? null),
+    ];
 }
 
 function analytics_provider_stats($raw): array
@@ -2761,7 +2795,7 @@ function analytics_normalize_provider_usage(array $payload): array
     foreach (is_array($payload['providers'] ?? null) ? $payload['providers'] : [] as $item) {
         $key = analytics_provider_key($item['provider'] ?? null);
         if ($key !== null) {
-            $providers[] = ['provider' => $key, 'label' => ANALYTICS_PROVIDER_LABELS[$key], 'cost_unit' => (string)($item['cost_unit'] ?? '')] + analytics_provider_stats($item);
+            $providers[] = ['provider' => $key, 'label' => ANALYTICS_PROVIDER_LABELS[$key], 'cost_unit' => (string)($item['cost_unit'] ?? '')] + analytics_provider_figures($item);
         }
     }
     $daily = [];
@@ -2769,7 +2803,7 @@ function analytics_normalize_provider_usage(array $payload): array
         $key = analytics_provider_key($item['provider'] ?? null);
         $day = $item['day'] ?? null;
         if ($key !== null && is_string($day) && preg_match('/^\d{4}-\d{2}-\d{2}$/D', $day) === 1) {
-            $daily[] = ['day' => $day, 'provider' => $key] + analytics_provider_stats($item);
+            $daily[] = ['day' => $day, 'provider' => $key] + analytics_provider_figures($item);
         }
     }
     $reasons = [];
@@ -2782,7 +2816,7 @@ function analytics_normalize_provider_usage(array $payload): array
     $sources = [];
     foreach (is_array($payload['sources'] ?? null) ? $payload['sources'] : [] as $item) {
         $sourceId = $item['source_id'] ?? null;
-        $sources[] = ['source_id' => is_string($sourceId) ? mb_substr($sourceId, 0, 160, 'UTF-8') : null] + analytics_provider_stats($item);
+        $sources[] = ['source_id' => is_string($sourceId) ? mb_substr($sourceId, 0, 160, 'UTF-8') : null] + analytics_provider_figures($item);
     }
     $pricing = [];
     foreach (is_array($payload['pricing'] ?? null) ? $payload['pricing'] : [] as $key => $item) {
@@ -2803,7 +2837,7 @@ function analytics_normalize_provider_usage(array $payload): array
         'generated_at' => $date($payload['generated_at'] ?? null),
         'first_recorded_at' => $date($payload['first_recorded_at'] ?? null),
         'retention_days' => is_int($payload['retention_days'] ?? null) ? $payload['retention_days'] : null,
-        'totals' => analytics_provider_stats($payload['totals'] ?? null),
+        'totals' => analytics_provider_figures($payload['totals'] ?? null),
         'providers' => $providers,
         'daily' => $daily,
         'failure_reasons' => $reasons,
@@ -2812,8 +2846,11 @@ function analytics_normalize_provider_usage(array $payload): array
     ];
 }
 
-function analytics_format_bytes(int $bytes): string
+function analytics_format_bytes(?int $bytes): string
 {
+    if ($bytes === null) {
+        return '—';
+    }
     $units = ['Б', 'КБ', 'МБ', 'ГБ'];
     $value = (float)$bytes;
     $unit = 0;
@@ -2832,13 +2869,16 @@ function analytics_format_usd(?float $value): string
 function analytics_provider_usage(array $definition, array $query): array
 {
     $error = null;
+    $errorCode = null;
     try {
         $usage = analytics_normalize_provider_usage(analytics_provider_usage_fetch($query));
     } catch (Throwable $exception) {
         $error = $exception->getMessage();
+        $errorCode = $exception instanceof AnalyticsProviderUsageUnavailable ? $exception->reason : 'unknown';
         $usage = analytics_normalize_provider_usage([]);
     }
     $totals = $usage['totals'];
+    $number = static fn(?int $value) => $value ?? '—';
     $rows = [];
     foreach (array_reverse($usage['daily']) as $item) {
         $rows[] = [
@@ -2862,9 +2902,9 @@ function analytics_provider_usage(array $definition, array $query): array
         'title' => $definition['title'],
         'description' => $definition['description'],
         'summary' => [
-            ['label' => 'Всего запросов', 'value' => $totals['total']],
-            ['label' => 'Успешных', 'value' => $totals['success'], 'tone' => 'good'],
-            ['label' => 'Неудачных', 'value' => $totals['failed'], 'tone' => $totals['failed'] > 0 ? 'bad' : 'neutral'],
+            ['label' => 'Всего запросов', 'value' => $number($totals['total'])],
+            ['label' => 'Успешных', 'value' => $number($totals['success']), 'tone' => 'good'],
+            ['label' => 'Неудачных', 'value' => $number($totals['failed']), 'tone' => ($totals['failed'] ?? 0) > 0 ? 'bad' : 'neutral'],
             ['label' => 'Успешность', 'value' => $totals['success_rate'] === null ? '—' : number_format($totals['success_rate'], 1, ',', ' ') . ' %'],
             ['label' => 'Среднее время ответа', 'value' => $totals['avg_ms'] === null ? '—' : number_format($totals['avg_ms'] / 1000, 2, ',', ' ') . ' с'],
             ['label' => 'Трафик', 'value' => analytics_format_bytes($totals['bytes'])],
@@ -2885,12 +2925,13 @@ function analytics_provider_usage(array $definition, array $query): array
             analytics_column('cost_usd', 'Расход, $'),
         ],
         'rows' => $rows,
-        'provider_usage' => $usage + ['error' => $error],
+        'provider_usage' => $usage + ['available' => $error === null, 'error' => $error, 'error_code' => $errorCode],
         'meta' => [
             'total' => count($rows),
             'updated_at' => $usage['generated_at'] ?? gmdate(DATE_ATOM),
             'source_id' => 'provider_usage',
-            'stale' => $error !== null,
+            // No usage is «нет данных», not a fallback copy of older data.
+            'stale' => false,
             'cached' => false,
             'stale_cache' => false,
             'cache_age' => null,

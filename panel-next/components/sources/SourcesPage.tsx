@@ -103,6 +103,7 @@ async function Module({ params }: { params: URLSearchParams }) {
     <AnalyticsModulePage
       modules={registry.modules}
       moduleKey="providers"
+      embedded
       query={forBackend}
       clientQuery={page => {
         const next = new URLSearchParams(page);
@@ -118,12 +119,8 @@ async function Module({ params }: { params: URLSearchParams }) {
 async function CostsOutside() {
   const result = await serverResult<AnalyticsData>('analytics', new URLSearchParams({ module: 'sources' }));
   const outside = result.data ? toOutside(result.data.outside_registry) : null;
-  if (!outside)
-    return (
-      <p role="status" className="notice">
-        Расход сборщиков вне реестра сейчас недоступен.
-      </p>
-    );
+  // Without the figures the module above says why (one banner, or its own error): no second message here.
+  if (!outside) return null;
   return (
     <div className="sources-costs-outside">
       <SourcesOutside

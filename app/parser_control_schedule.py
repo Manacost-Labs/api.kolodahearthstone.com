@@ -919,13 +919,35 @@ def _iso(moment: datetime | None) -> str | None:
     return moment.isoformat() if moment is not None else None
 
 
+_DAILY_LABEL = re.compile(r"^Ежедневно в (\d{2}:\d{2})$")
+
+
+def _more_schedules(count: int) -> str:
+    tens, ones = count % 100, count % 10
+    if 11 <= tens <= 14 or ones == 0 or ones >= 5:
+        word = "расписаний"
+    elif ones == 1:
+        word = "расписание"
+    else:
+        word = "расписания"
+    return f"и ещё {count} {word}"
+
+
 def _summary(schedule_rows: list[dict[str, Any]]) -> str:
+    """One readable line for the schedules of a source, section or recovery set."""
+
     labels = [str(row["label"]) for row in schedule_rows]
     if not labels:
         return "Расписание не задано"
     if len(labels) == 1:
         return labels[0]
-    return f"{labels[0]} · ещё расписаний: {len(labels) - 1}"
+    daily = [_DAILY_LABEL.match(label) for label in labels]
+    if all(daily):
+        times = sorted({match.group(1) for match in daily if match})
+        if len(times) == 1:
+            return labels[0]
+        return f"Ежедневно в {', '.join(times[:-1])} и {times[-1]}"
+    return f"{labels[0]} {_more_schedules(len(labels) - 1)}"
 
 
 def _combined_view(schedule_rows: list[dict[str, Any]]) -> dict[str, Any]:

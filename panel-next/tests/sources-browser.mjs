@@ -334,6 +334,8 @@ export default async function verify(page, root, output, fixture) {
           .filter(
             node =>
               !node.closest('.sr-only, .sources-cell__label, .ui-segmented-control__viewport') &&
+              // The wide table of «Расходы» (shared DataTable, 11 columns) scrolls inside its own region; the page must not.
+              !(node.classList.contains('table-scroll') && node.closest('.analytics-main')) &&
               getComputedStyle(node).overflowX !== 'visible' &&
               node.scrollWidth > node.clientWidth + 1,
           )

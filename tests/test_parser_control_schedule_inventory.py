@@ -279,3 +279,25 @@ def test_archetype_analysis_skips_even_month_days() -> None:
 
     analysis = _schedule(inventory, "refresh-hsguru-archetype-analysis")
     assert analysis["nextRunAt"] == "2026-07-23T01:20:00+00:00"
+
+
+def test_schedule_summary_reads_in_plain_russian() -> None:
+    from app.parser_control_schedule import _summary
+
+    def rows(*labels: str) -> list[dict[str, str]]:
+        return [{"label": label} for label in labels]
+
+    assert _summary([]) == "Расписание не задано"
+    assert _summary(rows("Ежедневно в 07:00")) == "Ежедневно в 07:00"
+    assert (
+        _summary(rows("Ежедневно в 23:00", "Ежедневно в 07:00", "Ежедневно в 15:00"))
+        == "Ежедневно в 07:00, 15:00 и 23:00"
+    )
+    assert _summary(rows("Ежедневно в 07:00", "Ежедневно в 15:00")) == "Ежедневно в 07:00 и 15:00"
+    assert (
+        _summary(rows("Ежедневно в 07:00", "Каждые 2 часа в :45", "Каждый час в :40"))
+        == "Ежедневно в 07:00 и ещё 2 расписания"
+    )
+    assert _summary(rows("Каждые 3 часа в :15", "Ежедневно в 07:00")) == "Каждые 3 часа в :15 и ещё 1 расписание"
+    assert _summary(rows(*["Каждые 12 часов"] * 6)) == "Каждые 12 часов и ещё 5 расписаний"
+    assert "ещё расписаний:" not in _summary(rows("а", "б", "в"))

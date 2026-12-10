@@ -1,0 +1,20 @@
+/* «Запуски»: the two tables stack the age and the local clock in a cell (like data-table), so the page does not
+   scroll sideways at 1280 (E26 S4; the one-line «· 02 окт., 12:00» made the source table 13 px too wide). */
+@media (min-width: 641px) {
+  .sources-table td .local-time-abs,
+  .runs-table td .local-time-abs {
+    display: block;
+  }
+  .sources-table td .local-time-abs::before,
+  .runs-table td .local-time-abs::before {
+    content: none;
+  }
+}
+/* On a phone the full clock is clipped to 1 px for screen readers (local-time.css). `overflow: hidden` on it made
+   the cell look like a sideways scroller to the check; clip-path alone already hides it. */
+@media (max-width: 640px) {
+  .sources-table td .local-time-abs .local-time-full,
+  .runs-table td .local-time-abs .local-time-full {
+    overflow: visible;
+  }
+}
