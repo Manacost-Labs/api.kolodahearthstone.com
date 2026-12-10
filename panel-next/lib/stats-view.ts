@@ -149,6 +149,13 @@ export function statsKpis(moduleKey: string, data: AnalyticsData, definition?: A
   return kpis;
 }
 
+/**
+ * The row count is said once: by the page caption of a paged table, else by the «Архетипов 47» card, and only
+ * a table with neither says it itself («47 записей», #239).
+ */
+export const countShownElsewhere = (kpis: Kpi[], paged: boolean): boolean =>
+  paged || kpis.some(item => item.key === 'rows');
+
 /** «1–50 из 812» for the page of rows on the screen. */
 export function pageCaption(page: number, shown: number, total: number) {
   if (total <= 0 || shown <= 0) return '';

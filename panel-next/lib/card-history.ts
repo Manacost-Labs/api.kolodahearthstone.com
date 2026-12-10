@@ -192,8 +192,8 @@ const historyLabels: Record<string, string> = {
   classes: 'Классы',
   keywords: 'Ключевые слова',
   mechanics: 'Механики',
-  dbf_id: 'DBF ID',
-  dbf: 'DBF ID',
+  dbf_id: 'Код DBF',
+  dbf: 'Код DBF',
   card_id: 'ID карты',
   golden_variant: 'Золотая версия',
 };

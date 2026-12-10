@@ -5,6 +5,7 @@ import { extraLabel, formatNumber, toneOf } from '@/lib/format';
 import { maxPage, pageNumber, statsPageSize } from '@/lib/analytics-query';
 import type { Freshness } from '@/lib/freshness';
 import {
+  countShownElsewhere,
   isChanged,
   isPartial,
   isServerPaged,
@@ -69,8 +70,14 @@ export function Analytics({
   };
   const params = new URLSearchParams(query);
   const definition = modules[module];
-  const go = (changes: Record<string, string | number | null>) =>
-    start(() => router.push(queryHref(query, changes)));
+  // A sort or table search the reader typed lives only in the address (useUrlState): keep it when a filter or the page changes.
+  const go = (changes: Record<string, string | number | null>) => {
+    const live = new URLSearchParams(window.location.search);
+    const kept: Record<string, string> = {};
+    for (const key of ['rows_sort', 'rows_dir', 'rows_q'])
+      if (live.has(key) && !(key in changes)) kept[key] = live.get(key) ?? '';
+    start(() => router.push(queryHref(query, { ...kept, ...changes })));
+  };
   // A required filter without a value: the module has nothing to show yet, only the field.
   const missing = visibleParams(definition).some(
     ([key, param]) => param.required && !(params.get(key) || '').trim(),
@@ -187,7 +194,8 @@ export function Analytics({
                   rows={data.rows}
                   columns={data.columns}
                   onDetail={setSelected}
-                  hideCount={paged}
+                  hideCount={countShownElsewhere(kpis, paged)}
+                  paged={paged}
                 />
               ) : 'provider_usage' in data ? null : (
                 <EmptyState title="По этим условиям данных нет">
