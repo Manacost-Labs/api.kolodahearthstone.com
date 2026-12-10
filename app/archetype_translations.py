@@ -1875,7 +1875,7 @@ def import_from_hearthpulse_sqlite(
 
 
 def live_layered_labels(db_path: Path | None = None) -> dict[str, str]:
-    """Convenience helper for internal consumers (e.g., Balance Radar)."""
+    """Convenience helper for internal consumers (e.g., the panel)."""
     try:
         snapshot = get_dictionary_snapshot(db_path)
         if snapshot.items:

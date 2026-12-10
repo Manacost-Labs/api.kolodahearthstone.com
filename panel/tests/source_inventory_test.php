@@ -280,7 +280,7 @@ $fullUsage = $usage;
 $fullUsage['totals'] = ['total' => 1100, 'failed' => 53, 'bytes' => 10000, 'cost_usd' => 80.65];
 $fullUsage['by_source'][] = ['source_id' => '_outside_registry', 'registered' => false, 'total' => 940, 'failed' => 20, 'bytes' => 3000, 'cost_usd' => 80.0];
 $fullUsage['unregistered'] = [
-    ['prefix' => 'balance_radar', 'label_ru' => 'Радар баланса', 'sources' => 1, 'total' => 400, 'failed' => 10, 'bytes' => 1000, 'cost_usd' => 60.0],
+    ['prefix' => 'hsreplay_battlegrounds_comps', 'label_ru' => 'HSReplay: составы Полей сражений', 'sources' => 1, 'total' => 400, 'failed' => 10, 'bytes' => 1000, 'cost_usd' => 60.0],
     ['prefix' => 'hsguru_deck_catalog', 'label_ru' => 'HSGuru: каталог колод', 'sources' => 14, 'total' => 300, 'failed' => 5, 'bytes' => 1500, 'cost_usd' => 15.0],
     ['prefix' => 'mystery_a', 'label_ru' => 'Прочие сборщики', 'sources' => 1, 'total' => 150, 'failed' => 3, 'bytes' => 300, 'cost_usd' => 3.0],
     ['prefix' => 'mystery_b', 'label_ru' => 'Прочие сборщики', 'sources' => 2, 'total' => 90, 'failed' => 2, 'bytes' => 200, 'cost_usd' => 2.0],
@@ -288,7 +288,7 @@ $fullUsage['unregistered'] = [
 $full = $build([], $fullUsage);
 $fullKpi = array_column($full['summary'], null, 'key');
 $outside = $full['outside_registry'];
-si_same(['Радар баланса', 'HSGuru: каталог колод', 'Прочие сборщики'], array_column($outside['items'], 'label'), 'Same-label collectors merge, biggest spender first');
+si_same(['HSReplay: составы Полей сражений', 'HSGuru: каталог колод', 'Прочие сборщики'], array_column($outside['items'], 'label'), 'Same-label collectors merge, biggest spender first');
 si_same(['sources' => 3, 'requests' => 240, 'failed' => 5, 'traffic_bytes' => 500, 'cost_usd' => 5.0], array_diff_key($outside['items'][2], ['label' => 1, 'share' => 1]), 'Merged collectors add up');
 si_same(940, $outside['requests'], 'Outside-registry requests');
 si_same(80.0, $outside['cost_usd'], 'Outside-registry cost');
@@ -312,7 +312,7 @@ si_same([], $build([], $usage)['outside_registry']['items'], 'Nothing outside th
 foreach ($outside['items'] as $item) {
     si_true(preg_match($raw, $item['label']) !== 1, 'Collector label is not a raw id');
 }
-si_same('Прочие сборщики', source_inventory_outside_label('balance_radar_x', ''), 'An empty API label never reaches the page as an id');
+si_same('Прочие сборщики', source_inventory_outside_label('mystery_x', ''), 'An empty API label never reaches the page as an id');
 
 // Volume: pictures + database + API data, one total.
 $storageFull = $storage + [];

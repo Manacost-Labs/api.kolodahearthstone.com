@@ -370,7 +370,7 @@ const formatBytes = bytes => {
 // (`unregistered`) and /ops/storage-usage + storage_summary.php. Sums are literals that add up on purpose.
 const outsideItems = [
   {
-    label: 'Радар баланса',
+    label: 'HSReplay: составы Полей сражений',
     sources: 1,
     requests: 1882,
     failed: 12,

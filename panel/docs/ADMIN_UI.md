@@ -237,8 +237,8 @@ These three PHP adapters are reachable only through the private
   the `data_as_of` KPI. Class: `class_name` from the module (#104), fallback the
   ending of the name (`lib/archetypes.ts`, `normalizeClass` reads `Death Knight`,
   `DEATHKNIGHT`, `DK`). Russian names: `lib/vendor/archetype-labels-ru.json`,
-  copied from `app/balance_radar/data/archetype_labels_ru.json` by
-  `scripts/sync-models.mjs`; a name missing there stays English. Every
+  a committed export of HearthPulse's archetype table (edited in place; the
+  Balance Radar copy was removed with the radar, #228); a name missing there stays English. Every
   `archetype` field (`Value` in `components/ui.tsx` → `ArchetypeName.tsx`: the
   table column of meta, HSGuru archetypes and decks, and the details) shows the
   class icon, the Russian name and the English one below. Icons:

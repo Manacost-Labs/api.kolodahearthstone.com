@@ -2,8 +2,7 @@
 
 Единый справочник и сервис перевода названий архетипов Hearthstone с английского
 на русский для всей экосистемы (`hearthpulse.net`, `archetype.manacost.app`,
-`api.blizzcore.ru` / Deckview, `kolodahs.ru`, WordPress-плагины `hs-manacost.ru`,
-Balance Radar).
+`api.blizzcore.ru` / Deckview, `kolodahs.ru`, WordPress-плагины `hs-manacost.ru`).
 
 ## Хранилище и слои сопоставления
 

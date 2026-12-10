@@ -70,9 +70,12 @@ export default async function verify(page, root, output, fixture) {
     const collectors = await outside.locator('li').allInnerTexts();
     ensure(collectors.length === 4, 'Four collectors outside the registry: ' + collectors.length);
     ensure(
-      ['Радар баланса', 'HSGuru: каталог колод', 'HSReplay: арена по классам', 'Прочие сборщики'].every(
-        (name, index) => collectors[index].includes(name),
-      ),
+      [
+        'HSReplay: составы Полей сражений',
+        'HSGuru: каталог колод',
+        'HSReplay: арена по классам',
+        'Прочие сборщики',
+      ].every((name, index) => collectors[index].includes(name)),
       'Collectors are named and the dearest is first: ' + collectors.join(' | '),
     );
     const outsideSum = collectors.reduce((sum, text) => sum + money(text), 0);
@@ -298,7 +301,7 @@ export default async function verify(page, root, output, fixture) {
     const costsOutside = page.getByRole('main').locator('section.sources-outside');
     await costsOutside.getByRole('heading', { level: 2, name: 'Сборщики вне реестра' }).waitFor();
     ensure(
-      (await costsOutside.getByText('Радар баланса', { exact: true }).count()) === 1,
+      (await costsOutside.getByText('HSReplay: составы Полей сражений', { exact: true }).count()) === 1,
       'Costs tab names the collectors outside the registry',
     );
     const costsText = await page.getByRole('main').innerText();

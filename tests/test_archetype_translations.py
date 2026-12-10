@@ -17,7 +17,6 @@ from app.archetype_labels import (
     auto_archetype_label,
     find_duplicate_archetype_labels,
 )
-from app.balance_radar.names import site_labels
 from app.main import app
 
 
@@ -325,7 +324,7 @@ def test_bulk_replace_dry_run_apply_subset_regex_and_undo(client: TestClient) ->
     assert bad_re.status_code == 422
 
 
-def test_coverage_deck_code_migration_and_balance_radar(
+def test_coverage_deck_code_migration(
     client: TestClient, isolated_env: Path
 ) -> None:
     datasets_dir = isolated_env / "datasets"
@@ -411,9 +410,6 @@ def test_coverage_deck_code_migration_and_balance_radar(
     migrated = archetype_translations.import_from_hearthpulse_sqlite(hp_sqlite)
     assert migrated["imported"] == 1
     assert migrated["deck_codes_imported"] == 1
-
-    # Balance Radar site_labels picks up live translations immediately
-    assert site_labels().get("control warrior") == "Контроль Воин"
 
     # Coverage endpoint detects 1 exact, 1 partial, 1 missing with catalog deck code
     cov = client.get("/translate/archetype/coverage", headers=ADMIN_HEADERS)
