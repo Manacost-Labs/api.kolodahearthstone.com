@@ -176,6 +176,10 @@
     "ESCAPEFROM_VIOLET_HOLD": {
       "name": "Побег из Аметистовой крепости",
       "source": "hearthstone.blizzard.com/ru-ru/cards, sets: escape-from-violet-hold"
+    },
+    "WONDERS": {
+      "name": "Пещеры Времени",
+      "source": "hearthstone.blizzard.com/ru-ru/cards, sets: caverns-of-time (id 1898); api.hearthstonejson.com ruRU set=WONDERS, 147 collectible cards (checked 2026-12-09)"
     }
   },
   "mechanics": {
@@ -393,7 +397,7 @@
     }
   },
   "unverified": {
-    "sets": ["EXPERT1", "WONDERS"],
+    "sets": ["EXPERT1"],
     "mechanics": [
       "KABAL",
       "GRIMY_GOONS",

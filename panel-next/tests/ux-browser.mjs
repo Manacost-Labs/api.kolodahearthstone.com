@@ -65,7 +65,7 @@ export default async function verify(page, root, output) {
     return clicks + 1;
   };
   const reach = {
-    'Стандарт и Вольный': ['Статистика', 'Мета Standard / Wild'],
+    'Стандарт и Вольный': ['Статистика', 'Мета: Стандарт и Вольный'],
     'Поля сражений': ['Статистика', null],
     Арена: ['Статистика', null],
     Существа: ['Каталог карт', null],
@@ -201,7 +201,7 @@ export default async function verify(page, root, output) {
   for (const name of ['Обзор', ...groups])
     await sidebar.getByRole('link', { name, exact: true }).waitFor({ state: 'visible' });
   await sidebar.getByRole('link', { name: 'Стандарт и Вольный', exact: true }).click();
-  await page.getByRole('heading', { level: 1, name: 'Мета Standard / Wild' }).waitFor();
+  await page.getByRole('heading', { level: 1, name: 'Мета: Стандарт и Вольный' }).waitFor();
   const tabNames = async () => (await page.getByRole('tab').allInnerTexts()).map(text => text.trim());
   ensure(
     JSON.stringify(await tabNames()) ===
@@ -225,7 +225,7 @@ export default async function verify(page, root, output) {
     'Crumbs of the summary: ' + (await crumbs.innerText()),
   );
   await page.goto(root + '/?action=analytics&stats=meta');
-  await page.getByRole('heading', { level: 1, name: 'Мета Standard / Wild' }).waitFor();
+  await page.getByRole('heading', { level: 1, name: 'Мета: Стандарт и Вольный' }).waitFor();
   checks.defaultIsSummary = true;
 
   // All 13 modules: breadcrumb and highlighted item name the same place the menu does.

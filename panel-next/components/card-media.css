@@ -1,0 +1,106 @@
+/* Card gallery in the inspector: the stage reuses `.inspector-art`; tokens come from app/globals.css. */
+.card-media__stage .card-media__video {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: var(--space-3);
+  object-fit: contain;
+  background: transparent;
+}
+.card-media__zoom {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  min-width: 40px;
+  min-height: 40px;
+  border-color: var(--line-strong);
+  color: var(--text);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+}
+.card-media__strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+  gap: var(--space-2);
+  min-width: 0;
+}
+.card-media__option {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  gap: var(--space-1);
+  min-width: 0;
+  min-height: 44px;
+  padding: var(--space-1);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  color: var(--muted);
+  background: var(--surface);
+  font: inherit;
+  font-size: var(--text-xs);
+  line-height: 1.25;
+  text-align: center;
+  cursor: pointer;
+}
+.card-media__option:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+.card-media__option[aria-checked='true'] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+.card-media__thumb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  background: var(--soft);
+}
+.card-media__thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.card-media__play {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: var(--surface);
+  background: color-mix(in srgb, var(--text) 78%, transparent);
+}
+.card-media__label {
+  overflow-wrap: break-word;
+}
+.card-media__big {
+  display: grid;
+  place-items: center;
+  min-height: 200px;
+  border-radius: var(--radius-md);
+  background: var(--soft);
+}
+.card-media__big[data-golden] {
+  background: radial-gradient(circle at 50% 38%, rgb(255 200 80 / 42%), var(--soft) 72%);
+}
+.card-media__full {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100dvh - 190px);
+  object-fit: contain;
+}
+.card-media__hint {
+  margin: var(--space-3) 0 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-align: center;
+}

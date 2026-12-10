@@ -172,27 +172,6 @@ export function cardDetail(row: Row, cardType: string, tribes: Record<string, st
   ].filter(item => item.value);
   ids.push(...unknown);
 
-  const unique = (urls: unknown[]) => [...new Set(urls.map(mediaUrl).filter(Boolean))];
-  const images = {
-    normal: unique([
-      row.card_image,
-      row.card_image_url,
-      row.image_url,
-      row.static_image_url,
-      row.hero_image_url,
-      row.local_image_url,
-      row.art_image,
-      row.full_art_url,
-    ]),
-    golden: unique([
-      row.golden_image,
-      golden.card_image,
-      row.golden_image_url,
-      row.image_gold_url,
-      golden.art_image,
-    ]),
-  };
-
   return {
     name: text(
       row.name_ru || row.name || row.pet_name || row.card_name_ru || row.coin_name_en || row.name_en,
@@ -204,7 +183,6 @@ export function cardDetail(row: Row, cardType: string, tribes: Record<string, st
     text: { ru, en, flavor: text(row.flavor_ru || row.flavor_text, '') },
     mechanics: keywords.labels,
     ids,
-    images,
     wikiUrl: mediaUrl(wiki.wiki_page_url || row.wiki_page_url || row.page_url),
     artist: text(row.artist || wiki.artist, ''),
     updatedAt: row.updated_at || row.changed_at || row.fetched_at,

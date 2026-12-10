@@ -54,7 +54,7 @@ export default async function verify(page, root, fixture) {
   await page.waitForFunction(
     () => location.search.includes('stats=meta') && location.search.includes('format=wild'),
   );
-  await page.getByRole('heading', { level: 1, name: 'Мета Standard / Wild' }).waitFor();
+  await page.getByRole('heading', { level: 1, name: 'Мета: Стандарт и Вольный' }).waitFor();
   const format = page.getByRole('combobox', { name: 'Формат', exact: true });
   await format.waitFor();
   ensure(
@@ -63,7 +63,7 @@ export default async function verify(page, root, fixture) {
   );
   checks.threeClicks = true;
   for (const [key, query, heading] of [
-    ['standard', 'stats=meta', 'Мета Standard / Wild'],
+    ['standard', 'stats=meta', 'Мета: Стандарт и Вольный'],
     ['bg', 'stats=bg_heroes', null],
     ['arena', 'stats=arena', null],
   ]) {
