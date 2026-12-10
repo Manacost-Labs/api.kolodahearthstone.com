@@ -201,7 +201,7 @@ function toNumber(value: unknown): number | null {
 }
 
 // A share as the backends send it: a number, "58.5", "7.98%" or "58,5 %". Always in percent units.
-function toPercentNumber(value: unknown): number | null {
+export function toPercentNumber(value: unknown): number | null {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
   if (typeof value !== 'string') return null;
   const clean = value

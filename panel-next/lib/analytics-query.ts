@@ -31,7 +31,7 @@ export function pageNumber(value: string | null, max: number = maxPage()): numbe
   return Math.min(page, max);
 }
 
-const clientOnly = ['action', 'stats', 'rows_q', 'rows', 'page'];
+const clientOnly = ['action', 'stats', 'rows_q', 'rows', 'rows_sort', 'rows_dir', 'page'];
 // Modules whose search box has its own name; the inspector button and old links still pass `q`.
 const searchAliases: Record<string, string> = { card: 'card_name' };
 

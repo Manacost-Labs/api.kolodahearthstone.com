@@ -259,3 +259,19 @@ export function tokenState(
   if (expires <= now) return { key: 'expired', days: 0 };
   return { key: days <= 14 ? 'expiring' : 'active', days };
 }
+
+/**
+ * A card table whose class column is empty for neutral cards (Arena data) reads «Нейтральная» like every
+ * other table (#239). Only the card-class column is rewritten; other empty class cells stay empty.
+ */
+export function withNeutralCards(rows: Row[], columns: { key: string }[]): Row[] {
+  const keys = columns.map(column => column.key).filter(key => /^card_?class$/i.test(key));
+  if (!keys.length) return rows;
+  const blank = (value: unknown) => value === null || value === undefined || String(value).trim() === '';
+  if (!rows.some(row => keys.some(key => blank(row[key])))) return rows;
+  return rows.map(row =>
+    keys.some(key => blank(row[key]))
+      ? { ...row, ...Object.fromEntries(keys.map(key => [key, blank(row[key]) ? 'NEUTRAL' : row[key]])) }
+      : row,
+  );
+}

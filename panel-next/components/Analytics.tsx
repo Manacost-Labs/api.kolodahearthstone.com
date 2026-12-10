@@ -5,6 +5,7 @@ import { extraLabel, formatNumber, toneOf } from '@/lib/format';
 import { maxPage, pageNumber, statsPageSize } from '@/lib/analytics-query';
 import type { Freshness } from '@/lib/freshness';
 import {
+  countShownElsewhere,
   isChanged,
   isPartial,
   isServerPaged,
@@ -187,7 +188,7 @@ export function Analytics({
                   rows={data.rows}
                   columns={data.columns}
                   onDetail={setSelected}
-                  hideCount={paged}
+                  hideCount={countShownElsewhere(kpis, paged)}
                 />
               ) : 'provider_usage' in data ? null : (
                 <EmptyState title="По этим условиям данных нет">

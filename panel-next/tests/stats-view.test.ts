@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  countShownElsewhere,
   isChanged,
   isList,
   isServerPaged,
@@ -285,4 +286,14 @@ test('load failure reason: Russian, no repeat of «Не удалось загр�
     'сервис ответил ошибкой (код 400)',
   );
   assert.equal(loadFailureReason(422, 'Укажите название карты.'), 'укажите название карты');
+});
+
+test('the row count is said once: by a KPI, by the pager, and only otherwise by the table', () => {
+  const rows = { key: 'rows', label: 'Архетипов', value: '47' };
+  const date = { key: 'data_as_of', label: 'Данные на', value: '9 дек.' };
+  assert.equal(countShownElsewhere([date, rows], false), true, 'the «Архетипов 47» card says it');
+  assert.equal(countShownElsewhere([date], true), true, 'the pager caption says it');
+  assert.equal(countShownElsewhere([date, rows], true), true);
+  assert.equal(countShownElsewhere([date], false), false, 'nothing else says it: the table does');
+  assert.equal(countShownElsewhere([], false), false);
 });
