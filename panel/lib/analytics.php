@@ -261,7 +261,7 @@ function analytics_decode_json(string $body): array
     return $payload;
 }
 
-function analytics_fetch_json(string $path, array $query, int $ttl): array
+function analytics_fetch_json(string $path, array $query, int $ttl, int $timeout = 10): array
 {
     $baseUrl = rtrim((string)(getenv('HS_DATA_API_INTERNAL_URL') ?: 'http://127.0.0.1:18081'), '/');
     $url = $baseUrl . $path . ($query ? '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986) : '');
@@ -286,7 +286,7 @@ function analytics_fetch_json(string $path, array $query, int $ttl): array
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_FOLLOWLOCATION => false,
         CURLOPT_CONNECTTIMEOUT => 2,
-        CURLOPT_TIMEOUT => 10,
+        CURLOPT_TIMEOUT => $timeout,
         CURLOPT_HTTPHEADER => ['Accept: application/json'],
         CURLOPT_USERAGENT => 'api.kolodahearthstone.com-analytics/1.0',
     ]);
@@ -1754,13 +1754,30 @@ function analytics_deck_columns(array $columns, string $sourceId): array
     return array_values(array_filter($columns, static fn(array $column): bool => !in_array($column['key'], $skip, true)));
 }
 
-/** Rows of the whole filtered result (limit and offset ignored), by the `meta.count` of a one-row request. */
+/**
+ * Rows of the whole filtered result (limit and offset ignored), by the `meta.count` of a one-row request.
+ * A page must not wait on a column check: 2 s at most, and a failed check (also an answer without
+ * `meta.count`) is not retried for 60 s. The caller keeps the column when this throws.
+ */
 function analytics_deck_filtered_count(array $query, array $extra, int $ttl): int
 {
     $params = array_filter(array_intersect_key($query, array_flip(['q', 'class_name', 'format_name'])), static fn($v): bool => $v !== '' && $v !== null);
-    $fetch = analytics_fetch_json('/v1/constructed/decks', $params + $extra + ['limit' => 1, 'offset' => 0], $ttl);
+    $params = $params + $extra + ['limit' => 1, 'offset' => 0];
+    $marker = analytics_cache_directory() . DIRECTORY_SEPARATOR . 'probe-failed-' . hash('sha256', http_build_query($params)) . '.flag';
+    if (is_file($marker) && time() - (int)filemtime($marker) < 60) {
+        throw new RuntimeException('Проверка колонок недавно не удалась.');
+    }
+    try {
+        $count = analytics_meta(analytics_fetch_json('/v1/constructed/decks', $params, $ttl, 2)['payload'])['count'] ?? null;
+        if (!is_int($count) && !(is_string($count) && ctype_digit($count))) {
+            throw new RuntimeException('Ответ без meta.count.');
+        }
+    } catch (Throwable $exception) {
+        @touch($marker);
+        throw $exception;
+    }
 
-    return (int)(analytics_meta($fetch['payload'])['count'] ?? 0);
+    return (int)$count;
 }
 
 /**

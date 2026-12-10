@@ -91,6 +91,50 @@ t_same($all, $keys(analytics_module_response('decks', ['q' => 'nothing-seeded', 
 decks_page(['q' => 'none'], 25, 0, [], 0);
 t_same($all, $keys(analytics_module_response('decks', ['q' => 'none', 'limit' => 25, 'offset' => 0])), 'decks: no rows, the header stays');
 
+// An answer without meta.count is a failed check, not zero rows: the column stays.
+decks_page(['q' => 'nocount'], 25, 0, [decks_row('1')], 9);
+foreach (DECK_SOURCES as $library) {
+    t_seed('/v1/constructed/decks', ['q' => 'nocount', 'source_id' => $library, 'limit' => 1, 'offset' => 0], ['data' => [], 'meta' => ['count' => $library === 'hearthstone_decks' ? 5 : ($library === 'metastats_decks' ? 4 : 0)]]);
+}
+t_seed('/v1/constructed/decks', ['q' => 'nocount', 'min_win_rate' => 0, 'limit' => 1, 'offset' => 0], ['data' => []]);
+t_same($all, $keys(analytics_module_response('decks', ['q' => 'nocount', 'limit' => 25, 'offset' => 0])), 'decks: no meta.count, the win rate stays');
+
+// A failed check is not retried for 60 s: the answer that appears later is not used until the flag expires.
+decks_page(['q' => 'outage'], 25, 0, [decks_row('1')], 9);
+t_same($all, $keys(analytics_module_response('decks', ['q' => 'outage', 'limit' => 25, 'offset' => 0])), 'decks: the outage keeps the full set');
+decks_checks(['q' => 'outage'], ['hearthstone_decks' => 9], 0);
+t_same($all, $keys(analytics_module_response('decks', ['q' => 'outage', 'limit' => 25, 'offset' => 0])), 'decks: the failed check is remembered');
+foreach (glob(analytics_cache_directory() . '/probe-failed-*.flag') ?: [] as $flag) {
+    touch($flag, time() - 120);
+}
+t_same($noRate, $keys(analytics_module_response('decks', ['q' => 'outage', 'limit' => 25, 'offset' => 0])), 'decks: after 60 s the check runs again');
+
+// An empty result makes no check at all, even where one would drop columns.
+decks_page(['q' => 'empty'], 25, 0, [], 0);
+decks_checks(['q' => 'empty'], ['hearthstone_decks' => 5], 0);
+t_same($all, $keys(analytics_module_response('decks', ['q' => 'empty', 'limit' => 25, 'offset' => 0])), 'decks: no rows, no check, the full header');
+
+// A slow answer costs at most about 2 s (the shared timeout is 10 s).
+$slow = '/tmp/analytics-decks-slow-' . bin2hex(random_bytes(4)) . '.php';
+file_put_contents($slow, '<?php sleep(6); echo "{}";');
+$server = proc_open(['php', '-S', '127.0.0.1:19091', $slow], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+usleep(500000);
+putenv('HS_DATA_API_INTERNAL_URL=http://127.0.0.1:19091');
+$startedAt = microtime(true);
+try {
+    analytics_deck_filtered_count(['q' => 'slow'], ['source_id' => 'metastats_decks'], 120);
+    $failed = false;
+} catch (RuntimeException $exception) {
+    $failed = true;
+}
+$elapsed = microtime(true) - $startedAt;
+putenv('HS_DATA_API_INTERNAL_URL=http://127.0.0.1:9');
+proc_terminate($server);
+proc_close($server);
+@unlink($slow);
+t_same(true, $failed, 'decks: a slow check fails');
+t_same(true, $elapsed < 4.0, 'decks: a slow check is cut at about 2 s, took ' . round($elapsed, 1));
+
 foreach (glob($root . '/{tmp/*/*,uploads/*/*}', GLOB_BRACE) ?: [] as $file) {
     @unlink($file);
 }
