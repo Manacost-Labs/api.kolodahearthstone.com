@@ -58,10 +58,10 @@ export const bgStatsLabel = 'Статистика БГ';
 
 /**
  * `label` is the tab and the crumb (the page is already «Источники данных», so the list is «Список»);
- * `title` is the page heading, which the sources-page issue (S3) renames.
+ * `title` is the page heading («Источники», S3 #237).
  */
 export const sourceTabs = [
-  { key: 'list', label: 'Список', title: 'Все источники' },
+  { key: 'list', label: 'Список', title: 'Источники' },
   { key: 'costs', label: 'Расходы', title: 'Расходы' },
   { key: 'runs', label: 'Запуски', title: 'Запуски' },
 ] as const;

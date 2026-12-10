@@ -19,7 +19,7 @@ const page = async (search, action = 'analytics') => {
 // `?action=analytics&stats=…` addresses answer with a page redirect to it.
 const sourcePages = { overview: '', sources: '', providers: '&tab=costs' };
 // The page's heading is the name of its tab (as in the menu and the breadcrumb), not the registry title.
-const sourceHeadings = { overview: 'Все источники', sources: 'Все источники', providers: 'Расходы' };
+const sourceHeadings = { overview: 'Источники', sources: 'Источники', providers: 'Расходы' };
 const text = html =>
   html
     .replace(/<[^>]+>/g, ' ')

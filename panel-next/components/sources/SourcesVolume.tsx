@@ -1,4 +1,4 @@
-import { formatDateTime } from '@/lib/format';
+import { Time } from '../ui';
 import { volumeBytes, withRest, type Volume } from '@/lib/sources-view';
 
 const SHOWN = 6;
@@ -6,7 +6,8 @@ const share = (bytes: number, whole: number) => (whole > 0 ? Math.max(0, Math.mi
 
 /** «Из чего состоит объём»: pictures by group, the catalogue database by section, API data; the parts add up to the total. */
 export function SourcesVolume({ volume, headingId }: { volume: Volume; headingId: string }) {
-  if (volume.parts.length === 0 && volume.missing.length === 0) return null;
+  // Nothing measured: the page's one banner says so, this block has nothing to add.
+  if (volume.parts.length === 0) return null;
   const whole = volume.parts.reduce((sum, part) => sum + part.bytes, 0);
   return (
     <section className="sources-volume" aria-labelledby={headingId}>
@@ -18,11 +19,6 @@ export function SourcesVolume({ volume, headingId }: { volume: Volume; headingId
             : `всего занято ${volumeBytes(volume.totalBytes)}`}
         </small>
       </h2>
-      {volume.missing.length > 0 && (
-        <p role="status" className="notice">
-          Нет замера: {volume.missing.join(', ')}.
-        </p>
-      )}
       <div className="sources-volume__parts">
         {volume.parts.map(part => (
           <article key={part.key} className="sources-volume__part" aria-label={part.label}>
@@ -35,7 +31,9 @@ export function SourcesVolume({ volume, headingId }: { volume: Volume; headingId
               </span>
             </header>
             {part.measuredAt && (
-              <p className="sources-volume__when">Замер: {formatDateTime(part.measuredAt)}</p>
+              <p className="sources-volume__when">
+                Замер: <Time value={part.measuredAt} />
+              </p>
             )}
             <ul>
               {withRest(part.items, SHOWN).map(item => (

@@ -314,7 +314,43 @@ const sourceDefs = [
 // Variants of the module `sources` for the Overview (#234), chosen when the fixture server starts:
 //   PANEL_FIXTURE_SOURCES=hsreplay-17  17 HSReplay sources need attention (the real shape of the 2026-12-10 audit);
 //   PANEL_FIXTURE_SOURCES=usage-off    no accounting: cost and stored volume are unknown, as without the panel token.
-const sourcesVariant = process.env.PANEL_FIXTURE_SOURCES || '';
+//   PANEL_FIXTURE_SOURCES=audit-219    219 sources, 22 of them need attention, as in the real registry of the audit (#237);
+// Variants combine with a comma: `audit-219,usage-off`.
+const sourcesVariants = (process.env.PANEL_FIXTURE_SOURCES || '').split(',').map(item => item.trim());
+const sourcesVariant = sourcesVariants.includes('usage-off') ? 'usage-off' : sourcesVariants[0] || '';
+if (sourcesVariants.includes('audit-219')) {
+  sourceDefs.length = 0;
+  const kinds = [
+    // [status, site, group, how many, hours since the last success, threshold]
+    ['stale', 'hsreplay', 'Поля сражений', 12, 40, 30],
+    ['degraded', 'hsreplay', 'Поля сражений', 4, 15, 30],
+    ['missing', 'hsreplay', 'Колоды', 1, null, 30],
+    ['stale', 'hsguru', 'Мета', 4, 52, 30],
+    ['stale', 'heartharena', 'Арена', 1, 4 * 24, 24],
+    ['ok', 'hsreplay', 'Рейтинговая игра', 60, 3, 30],
+    ['ok', 'hsguru', 'Мета', 18, 1, 30],
+    ['ok', 'firestone', 'Поля сражений', 118, 5, 30],
+    ['ok', 'blizzard', 'Новости', 1, 2, 30],
+  ];
+  for (const [status, site, group, total, age, threshold] of kinds)
+    for (let i = 0; i < total; i++)
+      sourceDefs.push([
+        status,
+        site,
+        group,
+        `${group} ${sourceSites[site][0]}: срез ${i + 1}`,
+        `Статистика раздела «${group}».`,
+        'Ежедневно в 07:00',
+        age === null ? null : age + (i % 5),
+        status === 'ok' ? 6 : 1,
+        threshold,
+        status === 'degraded' ? 3 : 0,
+        status === 'ok' ? 1_200_000 : 0,
+        status === 'ok' ? 0.02 : 0,
+        status === 'ok' ? 1_048_576 : 0,
+        status === 'ok' ? 4200 : null,
+      ]);
+}
 if (sourcesVariant === 'hsreplay-17')
   for (let i = 0; i < 15; i++)
     sourceDefs.push([
@@ -603,10 +639,37 @@ const sourcesAnswer = search => {
 };
 
 // Without accounting the module sends «—» and a null `raw` (panel/lib/source_inventory.php).
+const usageOffWarnings = [
+  'Данные о расходе провайдеров недоступны: Служебный токен панели не настроен.',
+  'Данные об объёме хранения недоступны: Служебный токен панели не настроен.',
+  'Данные о длительности последних прогонов недоступны: Служебный токен панели не настроен.',
+];
 const withoutUsage = answer => ({
   ...answer,
+  warnings: usageOffWarnings,
+  outside_registry: null,
+  usage_totals: null,
+  volume: {
+    total_bytes: null,
+    complete: false,
+    parts: [],
+    missing: ['Картинки и арты', 'База каталога', 'Данные API'],
+  },
+  rows: answer.rows.map(row => ({
+    ...row,
+    requests_30d: null,
+    failed_30d: null,
+    traffic_bytes_30d: null,
+    cost_usd_30d: null,
+    storage_bytes: null,
+    last_duration_ms: null,
+  })),
   summary: answer.summary.map(item =>
-    ['cost_30d', 'storage'].includes(item.key) ? { ...item, value: '—', raw: null } : item,
+    ['requests_30d', 'traffic_30d', 'cost_30d', 'storage'].includes(item.key)
+      ? { ...item, value: '—', type: 'text', raw: null }
+      : ['media', 'catalog_db', 'storage_total'].includes(item.key)
+        ? { ...item, value: 'нет замера', type: 'text', raw: null }
+        : item,
   ),
 });
 const modules = {

@@ -1,10 +1,11 @@
 'use client';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-import { formatDateTime, formatNumber, formatRelative, formatSchedule, toneColor } from '@/lib/format';
-import { formatBytes, formatDuration, formatUsd } from '@/lib/provider-usage';
-import { expiryLabel, thresholdLabel, type SourceRow } from '@/lib/sources-view';
+import { formatNumber, toneColor } from '@/lib/format';
+import { formatDuration } from '@/lib/provider-usage';
+import { costLabel, expiryLabel, storageLabel, thresholdLabel, type SourceRow } from '@/lib/sources-view';
 import { Badge } from '../varylo-ui/basic/Badge';
+import { ScheduleTime, Time } from '../ui';
 import { Drawer } from '../varylo-ui/feedback/Drawer';
 
 const safeUrl = (value: string): string | null => {
@@ -56,7 +57,6 @@ export function SourceDetails({
   const site = row ? safeUrl(row.siteUrl) : null;
   const page = row ? safeUrl(row.url) : null;
   const expiry = row ? expiryLabel(row, now) : null;
-  const next = row ? formatSchedule(row.nextRunAt, now) : null;
   return (
     <Drawer
       open={open}
@@ -110,12 +110,22 @@ export function SourceDetails({
             </Item>
             <Item term="Как часто">{row.schedule || '—'}</Item>
             <Item term="Последний успех">
-              {row.lastSuccessAt
-                ? `${formatDateTime(row.lastSuccessAt)} · ${formatRelative(row.lastSuccessAt, now)}`
-                : 'Ещё не было'}
+              {row.lastSuccessAt ? (
+                <>
+                  <Time value={row.lastSuccessAt} />
+                </>
+              ) : (
+                'Ещё не было'
+              )}
             </Item>
             <Item term="Следующий запуск">
-              {row.nextRunAt ? `${formatDateTime(row.nextRunAt)} · ${next?.label}` : '—'}
+              {row.nextRunAt ? (
+                <>
+                  <ScheduleTime value={row.nextRunAt} />
+                </>
+              ) : (
+                '—'
+              )}
             </Item>
             <Item term="Свежесть">
               {expiry ?? '—'}
@@ -126,9 +136,9 @@ export function SourceDetails({
             <Item term="Последний прогон">{formatDuration(row.lastDurationMs)}</Item>
             <Item term="Запросов за 30 дней">{formatNumber(row.requests)}</Item>
             <Item term="Из них неудачных">{formatNumber(row.failed)}</Item>
-            <Item term="Трафик за 30 дней">{formatBytes(row.trafficBytes)}</Item>
-            <Item term="Расход за 30 дней">{formatUsd(row.costUsd)}</Item>
-            <Item term="Объём данных">{formatBytes(row.storageBytes)}</Item>
+            <Item term="Трафик за 30 дней">{storageLabel(row.trafficBytes)}</Item>
+            <Item term="Расход за 30 дней">{costLabel(row)}</Item>
+            <Item term="Объём данных">{storageLabel(row.storageBytes)}</Item>
           </dl>
         </div>
       )}
