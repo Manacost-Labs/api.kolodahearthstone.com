@@ -183,6 +183,17 @@ export default async function verify(page, root, output) {
       await page.evaluate(() => document.activeElement?.classList.contains('stats-filters-toggle__button')),
       'the focus is not on «Фильтры» after a choice',
     );
+    // Escape right after a choice (no Tab in between): the focus is on the button, which folds the panel too.
+    await page.keyboard.press('Escape');
+    ensure(
+      (await toggle.getAttribute('aria-expanded')) === 'false',
+      'Escape right after a choice does not fold the panel',
+    );
+    ensure(
+      await page.evaluate(() => document.activeElement?.classList.contains('stats-filters-toggle__button')),
+      'Escape right after a choice: the focus left «Фильтры»',
+    );
+    await toggle.click();
     await choose('Минимум игр', '250');
     await page.waitForFunction(() => location.search.includes('min_games=250'));
     await settled('meta');

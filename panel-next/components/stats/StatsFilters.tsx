@@ -163,6 +163,13 @@ export function StatsFilters({
       </>
     );
   };
+  // A suggestion list closes on its own Escape first; the next one folds the panel. After a choice the focus is on the
+  // «Фильтры» button (outside the form), so it folds the panel too.
+  const foldOnEscape = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || !open) return;
+    setOpen(false);
+    toggle.current?.focus();
+  };
   const formId = `${base}-form`;
   return (
     <div className="stats-filters-block" data-open={open || undefined}>
@@ -173,6 +180,7 @@ export function StatsFilters({
           aria-expanded={open}
           aria-controls={formId}
           ref={toggle}
+          onKeyDown={foldOnEscape}
           onClick={() => setOpen(!open)}
         >
           <FunnelSimpleIcon size={18} aria-hidden="true" />
@@ -193,12 +201,7 @@ export function StatsFilters({
         id={formId}
         className="stats-filters"
         onSubmit={event => event.preventDefault()}
-        onKeyDown={event => {
-          // A suggestion list closes on its own Escape first; the next one folds the panel.
-          if (event.key !== 'Escape' || event.defaultPrevented || !open) return;
-          setOpen(false);
-          toggle.current?.focus();
-        }}
+        onKeyDown={foldOnEscape}
       >
         {fields.map(([key, param]) => {
           const id = `${base}-${key}`;
