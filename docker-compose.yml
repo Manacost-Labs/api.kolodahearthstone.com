@@ -16,10 +16,6 @@ services:
         required: true
       - path: ${HS_OPENROUTER_ENV_FILE:-/home/debian/server/secrets/hs-data-api/openrouter.env}
         required: false
-      # Balance Radar: REDDITAPIS_API_KEY, GETXAPI_API_KEY, ANTHROPIC_API_KEY,
-      # RADAR_ANALYSIS_MODEL. Without it the radar job fails; the API still runs.
-      - path: ${HS_RADAR_ENV_FILE:-/home/debian/server/secrets/hs-data-api/radar.env}
-        required: false
       - path: ${HS_GRAPHQL_ENV_FILE:-/home/debian/server/secrets/hs-data-api/graphql.env}
         required: false
       - path: ${HS_META_LAB_ENV_FILE:-/etc/hs-data-api-meta-lab.env}
@@ -44,8 +40,6 @@ services:
       HS_ARENA_POST_PATCH_ENABLED: "false"
       # Expansion release: accept volume/fill drops. Restore 0.30 to block them.
       HS_DATASET_REGRESSION_DROP_RATIO: "1.0"
-      # Balance Radar editor pass; set RADAR_EDITOR_URL= (empty) on the host to disable.
-      RADAR_EDITOR_URL: ${RADAR_EDITOR_URL-http://editorteam:8080}
       DISPLAY: ":99"
     volumes:
       - ./data:/var/lib/hs-data-api
@@ -65,9 +59,6 @@ services:
     networks:
       - default
       - hs-data
-      # Editor Team (ManacostTeam) for the Balance Radar texts; see
-      # docs/BALANCE_RADAR.md. Without the service the radar keeps its own text.
-      - editorteam
 
   flaresolverr:
     image: ghcr.io/flaresolverr/flaresolverr:latest
@@ -93,6 +84,3 @@ networks:
   hs-data:
     external: true
     name: hs-data_default
-  editorteam:
-    external: true
-    name: editorteam-clients

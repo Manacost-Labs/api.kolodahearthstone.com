@@ -7,6 +7,15 @@
   потолке 215 000 сборщики HSGuru встали 9 декабря. Резерв 20 000 для Meta Matrix
   и порядок учёта не меняются; хост может переопределить значение через
   `HS_SCRAPE_DO_MONTHLY_CREDIT_LIMIT`.
+- Удалён «Радар баланса» (#228): модуль `app/balance_radar/`, маршруты
+  `/v1/constructed/balance-radar*` (теперь 404), юнит и таймер
+  `hs-data-api-docker-balance-radar`, тесты, примеры и документы радара, а также
+  `radar.env`, `RADAR_EDITOR_URL` и сеть `editorteam` в `docker-compose.yml`.
+  Он был самым дорогим потребителем платных API. Старые строки учёта
+  вызовов (`balance_radar`, RedditAPIs, GetXAPI, Anthropic) остаются в итогах,
+  но в панели идут в строке «Прочие сборщики»; сами данные `data/balance-radar*`
+  не тронуты. Русские названия архетипов панели теперь лежат только в
+  `panel-next/lib/vendor/archetype-labels-ru.json`.
 - Панель: сквозной браузерный сценарий `panel-next/tests/e25-acceptance-browser.mjs`
   проверяет метрики эпика E25 на всех страницах на 1440 и 390 px (меню, клики
   от `/`, видимый текст без сырых id и английских подписей, прокрутка вбок) и

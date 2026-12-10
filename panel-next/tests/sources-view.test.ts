@@ -208,7 +208,7 @@ test('toOutside: collectors outside the registry, by name, with the share of the
     cost_usd: 80,
     items: [
       {
-        label: 'Радар баланса',
+        label: 'HSReplay: составы Полей сражений',
         sources: 1,
         requests: 400,
         failed: 10,
@@ -233,7 +233,7 @@ test('toOutside: collectors outside the registry, by name, with the share of the
   assert.deepEqual(
     outside?.items.map(item => [item.label, item.costUsd, item.share]),
     [
-      ['Радар баланса', 60, 0.744],
+      ['HSReplay: составы Полей сражений', 60, 0.744],
       ['Прочие сборщики', 5, 0.062],
     ],
   );

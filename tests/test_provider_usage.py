@@ -404,7 +404,8 @@ def test_unregistered_splits_outside_registry_by_collector_prefix(ledger) -> Non
     assert (catalog["total"], catalog["failed"], catalog["bytes"]) == (3, 1, 200)
     assert catalog["sources"] == 2
     assert catalog["cost_units"] == 10
-    assert items["balance_radar"]["label_ru"] == "Радар баланса"
+    # The retired Balance Radar left rows in the ledger: they still count, under "other".
+    assert items["balance_radar"]["label_ru"] == "Прочие сборщики"
     assert items["mystery_job"]["label_ru"] == "Прочие сборщики"
     assert items[""]["label_ru"] == "Вызовы без указания источника"
     outside = {i["source_id"]: i for i in result["by_source"]}[

@@ -2,7 +2,7 @@
 
 Canonical Python engine powering ``/translate/archetype`` across the Manacost Labs
 ecosystem (HearthPulse, archetype.manacost.app, Deckview, kolodahs.ru, WordPress,
-and Balance Radar). Rules match HearthPulse's ``constructedArchetypes`` contract.
+and other consumers). Rules match HearthPulse's ``constructedArchetypes`` contract.
 """
 
 from __future__ import annotations

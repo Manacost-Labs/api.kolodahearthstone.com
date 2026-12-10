@@ -1,5 +1,7 @@
 """Per-call ledger of paid providers: scrape backends (Decodo, Scrape.do,
-Firecrawl, Scrapfly) and the Balance Radar APIs (RedditAPIs, GetXAPI, Anthropic).
+Firecrawl, Scrapfly) and the RedditAPIs, GetXAPI and Anthropic APIs. The last three have
+no caller since the Balance Radar was removed (#228); they stay so that the
+rows already in the ledger keep counting in the totals.
 
 One row per provider HTTP call. Rows hold no URL, query string, key or body:
 only the target host and a truncated SHA-256 of the URL. Writes are
@@ -405,7 +407,6 @@ def _by_source(
 # matching prefix of the ledger id names the collector in the panel.
 UNREGISTERED_LABELS_RU: dict[str, str] = {
     "hsguru_deck_catalog": "HSGuru: каталог колод",
-    "balance_radar": "Радар баланса",
     "hsreplay_arena_class_pages": "HSReplay: арена по классам",
     "hsreplay_battlegrounds_comps": "HSReplay: составы Полей сражений",
     "hsreplay_archetypes": "HSReplay: архетипы",
