@@ -104,5 +104,35 @@ table.data-table td time .time-part {
   padding-inline: 8px;
 }
 .analytics-main table.data-table td:first-child {
-  min-width: 128px;
+  min-width: 104px;
+}
+/* A thumbnail column is as wide as the thumbnail, not the 128 px a name column needs. */
+.analytics-main table.data-table td:first-child:has(.value-thumb) {
+  min-width: 0;
+}
+/* A long header («Стартовая рука», «После муллигана») wraps instead of widening its column. */
+.analytics-main table.data-table th button {
+  white-space: normal;
+  text-align: left;
+}
+.analytics-main table.data-table th.num button {
+  text-align: right;
+}
+/* Ids (card_id, dbfId) wrap inside their cell rather than widening the table. */
+.analytics-main table.data-table td .value-code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* The global 100 px floor of every cell (dates, ids) is too wide for a table of ten columns. */
+.analytics-main table.data-table td {
+  min-width: 72px;
+}
+/* Fixed column widths (see `fixedWidths`): the table does not reflow while paging. */
+.analytics-main table.data-table[data-fixed] {
+  table-layout: fixed;
+  width: 100%;
+}
+.analytics-main table.data-table[data-fixed] td:first-child,
+.analytics-main table.data-table[data-fixed] td {
+  min-width: 0;
 }

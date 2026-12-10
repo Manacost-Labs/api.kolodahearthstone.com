@@ -154,3 +154,26 @@ export function pageCaption(page: number, shown: number, total: number) {
   const from = (page - 1) * statsPageSize + 1;
   return `${formatNumber(from)}–${formatNumber(from + shown - 1)} из ${formatNumber(total)}`;
 }
+
+/**
+ * «Колоды»: fixed widths (px) so the columns do not drift with the text of the loaded page. They add up
+ * to less than a 1280 px screen leaves for a table; with the library filter some columns are absent.
+ */
+export const deckColumnWidths: Record<string, number> = {
+  archetype: 160,
+  class_label: 105,
+  format_label: 80,
+  score: 85,
+  win_rate: 70,
+  source_label: 105,
+  added_at: 115,
+  url: 85,
+  deck_code: 120,
+};
+
+/** The widths of the visible columns when every one of them has a fixed width; otherwise null (auto layout). */
+export function fixedWidths(keys: string[]): number[] | null {
+  return keys.length > 0 && keys.every(key => key in deckColumnWidths)
+    ? keys.map(key => deckColumnWidths[key])
+    : null;
+}

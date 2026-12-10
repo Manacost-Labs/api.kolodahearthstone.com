@@ -539,9 +539,9 @@ export default async function verify(page, root) {
   );
   checks.deckTable = true;
 
-  // 6i. No clipped columns on 1280 and 1440: «Колоды» and every other module with a date column fit the screen.
+  // 6i. No clipped columns on 1280, 1366 and 1440: «Колоды» and every other module with a date column fit the screen.
   // («Источники данных» is its own page since #197; `overview` redirects there and is not walked here.)
-  for (const width of [1280, 1440])
+  for (const width of [1280, 1366, 1440])
     for (const key of modules.filter(item => !['providers'].includes(item))) {
       await open(key + (key === 'card' ? '&card_name=Тестовая карта' : ''), width);
       const over = await page.evaluate(() => {
@@ -566,6 +566,22 @@ export default async function verify(page, root) {
       );
     }
   }
+  // Fixed widths: a column is as wide on page 4 as on page 1 (no reflow with the text of the page).
+  const widthsOf = () =>
+    page
+      .locator('.analytics-main thead th')
+      .evaluateAll(cells => cells.map(cell => Math.round(cell.getBoundingClientRect().width)));
+  for (const query of ['decks', 'decks&source_id=metastats_decks']) {
+    await open(query);
+    const firstWidths = (await widthsOf()).join();
+    for (const number of [2, 3, 4]) {
+      await open(query + '&page=' + number);
+      ensure(
+        (await widthsOf()).join() === firstWidths,
+        `${query}: column widths of page ${number}: ${await widthsOf()} / ${firstWidths}`,
+      );
+    }
+  }
   await open('decks&page=4');
   ensure(
     (await columnCells('Ссылка')).every(text => text === '—'),
@@ -577,7 +593,7 @@ export default async function verify(page, root) {
   // 6f. «Статистика карты»: the source is a site name, never an id.
   await open('card&card_name=Тестовая карта');
   const cardSources = await columnCells('Источник');
-  ensure(cardSources.join() === 'HSReplay,Firestone', 'Card sources: ' + cardSources);
+  ensure(cardSources.join() === 'HSReplay,Firestone,HSReplay', 'Card sources: ' + cardSources);
   ensure(
     !/[a-z]+_[a-z_]+/.test(await page.locator('.analytics-main tbody').innerText()),
     'A raw id in the card table',

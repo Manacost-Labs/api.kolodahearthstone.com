@@ -5,6 +5,7 @@ import { ColumnsIcon } from '@phosphor-icons/react/dist/ssr/Columns';
 import { CaretUpIcon } from '@phosphor-icons/react/dist/ssr/CaretUp';
 import { MagnifyingGlassIcon } from '@phosphor-icons/react/dist/ssr/MagnifyingGlass';
 import { countLabel, inferKind, rowMatches, rowNeedsAttention } from '@/lib/format';
+import { fixedWidths } from '@/lib/stats-view';
 import type { Row } from '@/lib/types';
 import { EmptyState, Value } from './ui';
 import './DataTable.css';
@@ -63,6 +64,7 @@ export function DataTable({
   const current = Math.min(page, totalPages);
   const visible = columns.filter((c, i) => i === 0 || !hidden.includes(c.key));
   // The button that opens the details is the first column with readable text (an art thumbnail cannot name a row).
+  const widths = fixedWidths(visible.map(col => col.key));
   const openerKey = (visible.find(col => (col.type || inferKind(col.key)) !== 'image') ?? visible[0])?.key;
   // Numbers line up on the right edge so digits of equal weight sit in one column.
   const numeric = useMemo(() => {
@@ -139,7 +141,18 @@ export function DataTable({
       {/* Focusable so keyboard users can scroll a table wider than the screen. */}
       {/* biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable regions must be reachable by keyboard */}
       <div className="table-scroll" role="region" tabIndex={0} aria-label="Таблица данных">
-        <table className="data-table">
+        <table
+          className="data-table"
+          data-fixed={widths ? '' : undefined}
+          style={widths ? { minWidth: widths.reduce((sum, width) => sum + width, 0) } : undefined}
+        >
+          {widths && (
+            <colgroup>
+              {visible.map((col, index) => (
+                <col key={col.key} style={{ width: widths[index] }} />
+              ))}
+            </colgroup>
+          )}
           <thead>
             <tr>
               {visible.map(col => (

@@ -47,6 +47,15 @@ const make = (count, seed, row) => {
   const random = seeded(seed);
   return Array.from({ length: count }, (_, i) => row(i, random));
 };
+const longCardNames = [
+  'Хранительница Времени из Бесконечности',
+  "К'Тун, Око Империи",
+  'Бесстрашный разведчик Лунного Колодца',
+  'Порождение Древнего Бога Бездны',
+  'Верховный чернокнижник Пылающего Легиона',
+  'Кристаллология',
+  'Хвастун из Авангарда Серебряной Длани',
+];
 const archetype = i => `${words[i % words.length]} ${classes[(i * 3) % classes.length]}`;
 const asOf = '2026-11-19T11:00:02+00:00';
 const date = { key: 'data_as_of', label: 'Данные на', value: asOf, type: 'date' };
@@ -669,20 +678,32 @@ const modules = {
       summary: [date, count('Классов', rows.length)],
     };
   },
+  // Both card tables mirror the live answers of /analytics.php (columns, value shapes, long Russian names), so
+  // a width regression shows here and not only on production data (#200).
   arena_cards: () => ({
     columns: [
+      column('image_url', 'Арт', 'image'),
       column('name', 'Карта'),
+      column('cardClass', 'Класс'),
+      column('tier', 'Тир', 'status'),
       column('win_rate', 'Винрейт', 'percent'),
-      column('drawn_winrate', 'Винрейт при взятии', 'percent'),
-      column('mulligan_winrate', 'Винрейт после замены', 'percent'),
-      column('games', 'Игры', 'number'),
+      column('pick_rate', 'Выбор', 'percent'),
+      column('drawn_winrate', 'При доборе', 'percent'),
+      column('mulligan_winrate', 'После муллигана', 'percent'),
+      column('times_played', 'Игры', 'number'),
+      column('card_id', 'card_id', 'code'),
     ],
     rows: make(1152, 17, (i, r) => ({
-      name: `Карта арены ${i + 1}`,
+      image_url: `https://art.hearthstonejson.com/v1/render/latest/ruRU/256x/ARENA_FIXTURE_${i + 1}.png`,
+      name: longCardNames[i % longCardNames.length],
+      cardClass: i % 5 === 0 ? 'NEUTRAL' : classes[i % classes.length].toUpperCase().replace(' ', ''),
+      tier: ['S', 'A', 'B', 'C'][i % 4],
       win_rate: round(71.93 - i * 0.03),
+      pick_rate: i % 3 ? null : (14.5 - i * 0.01).toFixed(1) + '%',
       drawn_winrate: (70.2 - i * 0.02).toFixed(1) + '%',
       mulligan_winrate: i % 8 === 5 ? '100.0%' : (68.8 + r() * 12).toFixed(1) + '%',
-      games: Math.round(4000 - i),
+      times_played: Math.round(4000 - i),
+      card_id: `ARENA_FIXTURE_${String(i + 1).padStart(3, '0')}`,
     })),
     total: 1152,
     summary: [date, { key: 'rows', label: 'Карт', value: 1152, type: 'number' }],
@@ -691,18 +712,30 @@ const modules = {
   // Answers like the old PHP: no keyed summary, so the panel counts the KPI itself.
   constructed_cards: () => ({
     columns: [
+      column('image_url', 'Арт', 'image'),
       column('name', 'Карта'),
+      column('cardClass', 'Класс'),
+      column('cost', 'Мана', 'number'),
       column('deck_winrate', 'Винрейт колод', 'percent'),
       column('deck_popularity', 'Популярность', 'percent'),
+      column('opening_hand_winrate', 'Стартовая рука', 'percent'),
       column('keep_percentage', 'Оставляют', 'percent'),
-      column('games', 'Игры', 'number'),
+      column('winrate_when_drawn', 'При доборе', 'percent'),
+      column('times_played', 'Игры', 'number'),
+      column('card_id', 'card_id', 'code'),
     ],
     rows: make(1281, 18, (i, r) => ({
-      name: `Карта Standard ${i + 1}`,
+      image_url: `https://art.hearthstonejson.com/v1/render/latest/ruRU/256x/CONSTRUCTED_FIXTURE_${i + 1}.png`,
+      name: longCardNames[i % longCardNames.length],
+      cardClass: i % 4 === 0 ? 'NEUTRAL' : classes[i % classes.length].toUpperCase().replace(' ', ''),
+      cost: i % 11,
       deck_winrate: (54.31 - i * 0.01).toFixed(2) + '%',
       deck_popularity: (11.5 - i * 0.005).toFixed(2) + '%',
+      opening_hand_winrate: (47.68 + r() * 5).toFixed(2) + '%',
       keep_percentage: (78.11 + r() * 20).toFixed(2) + '%',
-      games: Math.round(31000 - i * 20),
+      winrate_when_drawn: (52.44 + r() * 3).toFixed(2) + '%',
+      times_played: Math.round(31000 - i * 20),
+      card_id: `CONSTRUCTED_FIXTURE_${String(i + 1).padStart(4, '0')}`,
     })),
     total: 1281,
     summary: [
@@ -730,21 +763,62 @@ const modules = {
       { label: 'Сопоставлено', value: 200 },
     ],
   }),
+  // The live shape of the `card` module (panel/lib/analytics.php, analytics_card_statistics): eleven columns.
   card: () => {
-    const rows = ['Стандарт', 'Вольный'].map((format, i) => ({
-      source: i ? 'Firestone' : 'HSReplay',
-      format,
-      winrate: round(53.4 - i * 1.7, 1),
-      popularity: i ? '4.20%' : '11.50%',
-      games: 12345 - i * 6000,
-    }));
+    const rows = [
+      {
+        dataset: 'Динамика карты',
+        source: 'HSReplay',
+        context: 'Стандарт · Легенда · 7 дней',
+        recorded_at: '2026-12-09T17:01:26+00:00',
+        popularity: '11.50%',
+        winrate: 53.4,
+        avg_placement: null,
+        impact: null,
+        games: 12345,
+        card_id: 'FIXTURE_CARD_001',
+        dbf_id: '64485',
+      },
+      {
+        dataset: 'Арена',
+        source: 'Firestone',
+        context: 'S · Хранительница Времени из Бесконечности',
+        recorded_at: '2026-12-09T17:01:26+00:00',
+        popularity: null,
+        winrate: 51.7,
+        avg_placement: null,
+        impact: null,
+        games: 6345,
+        card_id: 'FIXTURE_CARD_001',
+        dbf_id: '64485',
+      },
+      {
+        dataset: 'BG герой',
+        source: 'HSReplay',
+        context: 'C · Aberrations',
+        recorded_at: '2026-12-09T17:01:26+00:00',
+        popularity: '32.0%',
+        winrate: null,
+        avg_placement: 4.39,
+        impact: null,
+        games: null,
+        card_id: 'TB_BaconShop_HERO_91',
+        dbf_id: '64485',
+      },
+    ];
     return {
       columns: [
+        column('dataset', 'Набор'),
         column('source', 'Источник'),
-        column('format', 'Формат'),
+        column('context', 'Контекст'),
+        column('recorded_at', 'Срез', 'date'),
+        column('popularity', 'Популярность / выбор', 'percent'),
         column('winrate', 'Винрейт', 'percent'),
-        column('popularity', 'Популярность', 'percent'),
+        column('avg_placement', 'Среднее место', 'number'),
+        column('impact', 'Влияние', 'number'),
         column('games', 'Игры', 'number'),
+        column('card_id', 'card_id', 'code'),
+        column('dbf_id', 'dbfId', 'code'),
       ],
       rows,
       total: rows.length,
