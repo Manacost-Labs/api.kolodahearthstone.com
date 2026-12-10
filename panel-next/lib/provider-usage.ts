@@ -84,3 +84,43 @@ export function cheapestProvider(providers: Row[]): string | null {
   }
   return best && providers.length > 1 ? text(best.provider) : null;
 }
+
+/** Why usage cannot be counted and what to do about it: Russian, one action, no secrets and no internals. */
+const unavailableReasons: Record<string, { reason: string; action: string }> = {
+  not_configured: {
+    reason: 'учёт расходов не включён на сервере',
+    action: 'попросить команду включить учёт расходов на сервере',
+  },
+  forbidden: {
+    reason: 'у панели нет доступа к учёту расходов',
+    action: 'попросить команду выдать панели доступ к учёту расходов на сервере',
+  },
+  no_response: {
+    reason: 'сервис учёта сейчас не отвечает',
+    action: 'нажать «Обновить» через минуту; если не помогло — написать команде',
+  },
+  http_error: {
+    reason: 'сервис учёта ответил ошибкой',
+    action: 'нажать «Обновить» через минуту; если не помогло — написать команде',
+  },
+  unknown: {
+    reason: 'учёт расходов сейчас недоступен',
+    action: 'нажать «Обновить» через минуту; если не помогло — написать команде',
+  },
+};
+
+/** The one banner shared by every place that has no usage figures (the tab «Расходы», the list of sources). */
+export function usageUnavailableNotice(code: unknown): string {
+  const known = typeof code === 'string' ? unavailableReasons[code] : undefined;
+  const { reason, action } = known ?? unavailableReasons.unknown;
+  return `Расходы и объём пока не считаются: ${reason}. Что сделать: ${action}.`;
+}
+
+/** The ledger could not be read (an older PHP signals it with `error` only). */
+export const usageUnavailable = (usage: Row): boolean => usage.available === false || Boolean(usage.error);
+
+/** Ids of the sources of the ledger rows: what the filter «Источник» can be completed with. */
+export function usageSourceIds(usage: unknown): string[] {
+  const ids = rows(record(usage).sources).map(item => item.source_id);
+  return [...new Set(ids.filter((id): id is string => typeof id === 'string' && id !== ''))].sort();
+}

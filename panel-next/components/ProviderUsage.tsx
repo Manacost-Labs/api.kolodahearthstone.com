@@ -14,6 +14,8 @@ import {
   reasonLabel,
   rows,
   unitLabels,
+  usageUnavailable,
+  usageUnavailableNotice,
   windowDays,
 } from '@/lib/provider-usage';
 import { StatusBadge, Time } from './ui';
@@ -167,14 +169,18 @@ export function ProviderUsage({ data }: { data: unknown }) {
   const pricing = record(usage.pricing);
   const reasons = rows(usage.failure_reasons);
   const sources = rows(usage.sources).filter(item => num(item.total));
-  const error = typeof usage.error === 'string' ? usage.error : '';
+  // No usage at all is not a failure of the page and not zeros: one banner with the reason and the action,
+  // nothing below it (the cards, the chart and the footnotes would only repeat «нет данных»).
+  if (usageUnavailable(usage))
+    return (
+      <section className="provider-usage" aria-label="Учёт провайдеров">
+        <p role="status" className="notice" data-usage-notice>
+          {usageUnavailableNotice(usage.error_code)}
+        </p>
+      </section>
+    );
   return (
     <section className="provider-usage" aria-label="Учёт провайдеров">
-      {error && (
-        <p role="alert" className="notice bad">
-          Учёт провайдеров недоступен: {error}
-        </p>
-      )}
       {providers.length > 0 && (
         <div className="provider-cards">
           {providers.map(item => {
@@ -205,8 +211,14 @@ export function ProviderUsage({ data }: { data: unknown }) {
                   <dd>{formatBytes(item.bytes)}</dd>
                   <dt>Расход</dt>
                   <dd>
-                    {formatUsd(item.cost_usd)} · {formatNumber(item.cost_units)}{' '}
-                    {unitLabels[text(item.cost_unit)] ?? text(item.cost_unit)}
+                    {formatUsd(item.cost_usd)}
+                    {num(item.cost_units) !== null && (
+                      <>
+                        {' '}
+                        · {formatNumber(item.cost_units)}{' '}
+                        {unitLabels[text(item.cost_unit)] ?? text(item.cost_unit)}
+                      </>
+                    )}
                   </dd>
                   <dt>Цена единицы</dt>
                   <dd>

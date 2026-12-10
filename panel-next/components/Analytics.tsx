@@ -23,11 +23,14 @@ export function Analytics({
   modules,
   module,
   query,
+  embedded = false,
 }: {
   data: AnalyticsData;
   modules: Record<string, AnalyticsModule>;
   module: string;
   query: string;
+  /** Inside a page that already has its h1 (the tabs of «Источники данных»): no second heading. */
+  embedded?: boolean;
 }) {
   const router = useRouter();
   const [pending, start] = useTransition();
@@ -68,7 +71,7 @@ export function Analytics({
     <section aria-busy={pending}>
       <header className="page-head">
         <div>
-          <h1>{data.title}</h1>
+          {!embedded && <h1>{data.title}</h1>}
           <p>{data.description}</p>
         </div>
         <button className="button secondary" type="button" onClick={() => start(() => router.refresh())}>
@@ -111,7 +114,10 @@ export function Analytics({
                 {data.meta?.stale || data.meta?.stale_cache ? (
                   <StatusBadge tone="warning" label="Резервные данные" />
                 ) : (
-                  <StatusBadge tone="good" label="Актуальный набор" />
+                  // No usage at all is not a «current set» either: the banner below says what is going on.
+                  (data.provider_usage as { available?: unknown } | undefined)?.available !== false && (
+                    <StatusBadge tone="good" label="Актуальный набор" />
+                  )
                 )}
                 {/* «Данные на» in the KPI row already says when; repeat it only when no KPI does. */}
                 {Boolean(data.meta?.updated_at) && !kpis.some(item => item.key === 'data_as_of') && (

@@ -325,6 +325,143 @@ const snapshot = {
     },
   ],
 };
+// Provider usage (`/test/usage?mode=on|off|sparse`): on — a full ledger; off — no usage, as PHP answers without the
+// panel's service token (nothing is zero, one reason); sparse — available, but the API sent no bytes/cost for Decodo
+// (unknown, `null`), while Scrape.do reports real zeros. `source_id` narrows the ledger like the API does.
+let usageMode = 'on';
+const unknownTotals = Object.fromEntries(
+  [
+    'total',
+    'success',
+    'failed',
+    'success_rate',
+    'avg_ms',
+    'p95_ms',
+    'bytes',
+    'cost_units',
+    'cost_usd',
+    'usd_per_1k_success',
+  ].map(key => [key, null]),
+);
+function providerUsageAnswer(search) {
+  const head = {
+    ok: true,
+    module: 'providers',
+    title: 'Провайдеры',
+    description: 'Расход, успешность и скорость платных провайдеров по дням.',
+    columns: [
+      { key: 'day', label: 'День (UTC)' },
+      { key: 'provider', label: 'Провайдер' },
+      { key: 'total', label: 'Всего', type: 'number' },
+      { key: 'traffic', label: 'Трафик' },
+      { key: 'cost_usd', label: 'Расход, $' },
+    ],
+  };
+  if (usageMode === 'off')
+    return {
+      ...head,
+      summary: ['Всего запросов', 'Успешных', 'Неудачных', 'Успешность', 'Трафик', 'Расход'].map(label => ({
+        label,
+        value: '—',
+      })),
+      rows: [],
+      provider_usage: {
+        available: false,
+        error: 'Служебный токен панели не настроен.',
+        error_code: 'not_configured',
+        totals: unknownTotals,
+        providers: [],
+        daily: [],
+        failure_reasons: [],
+        sources: [],
+        pricing: {},
+      },
+      meta: { total: 0, updated_at: '2026-10-21T08:00:00Z', cached: false, stale: false },
+    };
+  const only = (search.get('source_id') || '').trim();
+  const ledger = [
+    { source_id: 'hsguru_meta_matrix', total: 300, success_rate: 96.5, cost_usd: 0.9 },
+    { source_id: 'hsreplay_meta_archetypes', total: 200, success_rate: 91, cost_usd: 0.4 },
+  ];
+  const sources = only ? ledger.filter(item => item.source_id === only) : ledger;
+  const scale = only ? sources.reduce((sum, item) => sum + item.total, 0) / 680 : 1;
+  const sparse = usageMode === 'sparse';
+  const days = Array.from({ length: 7 }, (_, i) => `2026-10-${String(15 + i).padStart(2, '0')}`);
+  const providers = [
+    ['decodo', 420, 401, 0.62, 'request', 0.0015],
+    ['scrape_do', 260, 236, 1.3, 'credit', 0.00029],
+  ];
+  const line = ([provider, total, success, cost, unit, price]) => ({
+    provider,
+    total: Math.round(total * scale),
+    success: Math.round(success * scale),
+    failed: Math.round((total - success) * scale),
+    success_rate: (100 * success) / total,
+    avg_ms: provider === 'decodo' ? 2400 : 5100,
+    p95_ms: provider === 'decodo' ? 6100 : 12800,
+    // Sparse: Decodo has no traffic and spend fields at all; Scrape.do reports honest zeros.
+    ...(sparse
+      ? provider === 'decodo'
+        ? {}
+        : { bytes: 0, cost_usd: 0, cost_units: 0 }
+      : {
+          bytes: Math.round(total * scale * 180_000),
+          cost_usd: cost * scale,
+          cost_units: Math.round((cost * scale) / price),
+        }),
+    cost_unit: unit,
+    usd_per_1k_success: sparse && provider === 'decodo' ? null : (1000 * cost) / success,
+  });
+  const rows = days.flatMap((day, i) =>
+    providers.map(([provider, total]) => ({
+      day,
+      provider: provider === 'decodo' ? 'Decodo' : 'Scrape.do',
+      total: Math.round((total / 7 + (i % 3) * 6) * scale),
+      traffic: sparse ? (provider === 'decodo' ? '—' : '0 Б') : '8,6 МБ',
+      cost_usd: sparse ? (provider === 'decodo' ? '—' : '$0.00') : '$0.09',
+    })),
+  );
+  return {
+    ...head,
+    summary: [
+      { label: 'Всего запросов', value: Math.round(680 * scale) },
+      { label: 'Успешных', value: Math.round(637 * scale), tone: 'good' },
+      { label: 'Трафик', value: sparse ? '—' : '116,7 МБ' },
+      { label: 'Расход', value: sparse ? '—' : '$1.92' },
+    ],
+    rows,
+    meta: { total: rows.length, updated_at: '2026-10-21T08:00:00Z', cached: false, stale: false },
+    provider_usage: {
+      available: true,
+      error: null,
+      error_code: null,
+      from: days[0],
+      to: days[6],
+      first_recorded_at: '2026-10-15T00:00:00Z',
+      retention_days: 90,
+      providers: providers.map(line),
+      daily: days.flatMap((day, i) =>
+        providers.map(([provider, total, success, cost]) => ({
+          day,
+          provider,
+          total: Math.round((total / 7 + (i % 3) * 6) * scale),
+          success_rate: (100 * success) / total - (i % 2) * 3,
+          avg_ms: 2000 + i * 300,
+          ...(sparse ? {} : { bytes: 9_000_000 + i * 800_000, cost_usd: cost / 7 }),
+        })),
+      ),
+      pricing: {
+        decodo: { usd_per_unit: 0.0015, basis: 'configured' },
+        scrape_do: { usd_per_unit: 0.00029, basis: 'list' },
+      },
+      failure_reasons: [
+        { provider: 'scrape_do', reason: 'blocked_content', count: 17 },
+        { provider: 'decodo', reason: 'timeout', count: 12 },
+      ],
+      sources,
+    },
+  };
+}
 export const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1:18768');
   const send = (data, status = 200) => {
@@ -332,6 +469,12 @@ export const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify(data));
   };
   if (url.pathname === '/test/requests') return send(requests);
+  if (url.pathname === '/test/usage') {
+    usageMode = ['off', 'sparse'].includes(url.searchParams.get('mode'))
+      ? url.searchParams.get('mode')
+      : 'on';
+    return send({ ok: true, mode: usageMode });
+  }
   if (url.pathname === '/test/fail') {
     failingModules = new Set((url.searchParams.get('modules') || '').split(',').filter(Boolean));
     return send({ ok: true, modules: [...failingModules] });
@@ -383,67 +526,8 @@ export const server = http.createServer(async (req, res) => {
     url.pathname === '/analytics.php' &&
     url.searchParams.get('module') === 'providers' &&
     url.searchParams.get('fixture_fail') !== '1'
-  ) {
-    const days = Array.from({ length: 7 }, (_, i) => `2026-10-${String(15 + i).padStart(2, '0')}`);
-    const providers = [
-      ['decodo', 420, 401, 0.62, 'request', 0.0015],
-      ['scrape_do', 260, 236, 1.3, 'credit', 0.00029],
-    ];
-    return send({
-      ok: true,
-      module: 'providers',
-      title: 'Провайдеры',
-      description: 'Расход, успешность и скорость платных провайдеров по дням.',
-      summary: [
-        { label: 'Вызовов', value: 680 },
-        { label: 'Успешных', value: 637, tone: 'good' },
-        { label: 'Расход', value: '$1.92' },
-      ],
-      columns: [],
-      rows: [],
-      meta: { updated_at: '2026-10-21T08:00:00Z', cached: false, stale: false },
-      provider_usage: {
-        from: days[0],
-        to: days[6],
-        first_recorded_at: '2026-10-15T00:00:00Z',
-        retention_days: 90,
-        providers: providers.map(([provider, total, success, cost, unit, price]) => ({
-          provider,
-          total,
-          success,
-          failed: total - success,
-          success_rate: (100 * success) / total,
-          avg_ms: provider === 'decodo' ? 2400 : 5100,
-          p95_ms: provider === 'decodo' ? 6100 : 12800,
-          bytes: total * 180_000,
-          cost_usd: cost,
-          cost_units: Math.round(cost / price),
-          cost_unit: unit,
-          usd_per_1k_success: (1000 * cost) / success,
-        })),
-        daily: days.flatMap((day, i) =>
-          providers.map(([provider, total, success, cost]) => ({
-            day,
-            provider,
-            total: Math.round(total / 7 + (i % 3) * 6),
-            success_rate: (100 * success) / total - (i % 2) * 3,
-            avg_ms: 2000 + i * 300,
-            bytes: 9_000_000 + i * 800_000,
-            cost_usd: cost / 7,
-          })),
-        ),
-        pricing: {
-          decodo: { usd_per_unit: 0.0015, basis: 'configured' },
-          scrape_do: { usd_per_unit: 0.00029, basis: 'list' },
-        },
-        failure_reasons: [
-          { provider: 'scrape_do', reason: 'blocked_content', count: 17 },
-          { provider: 'decodo', reason: 'timeout', count: 12 },
-        ],
-        sources: [{ source_id: 'hsguru_meta_matrix', total: 300, success_rate: 96.5, cost_usd: 0.9 }],
-      },
-    });
-  }
+  )
+    return send(providerUsageAnswer(url.searchParams));
   if (url.pathname === '/analytics.php' && (url.searchParams.get('module') || 'overview') !== 'overview') {
     const [body, status] = fixtureAnalytics(url.searchParams.get('module'), url.searchParams);
     return send(body, status);

@@ -2,7 +2,8 @@
 import { useId, useRef, type FocusEvent, type KeyboardEvent } from 'react';
 import { MagnifyingGlassIcon } from '@phosphor-icons/react/dist/ssr/MagnifyingGlass';
 import { queryHref } from '@/lib/model';
-import { optionLabel, paramLabel } from '@/lib/format';
+import { optionLabel, paramHint, paramLabel, paramPlaceholder } from '@/lib/format';
+import { usageSourceIds } from '@/lib/provider-usage';
 import { defaultOf, isList, optionHints, optionValues, visibleParams, type Param } from '@/lib/stats-view';
 import type { AnalyticsData, AnalyticsModule } from '@/lib/types';
 import { Button } from '../varylo-ui/basic/Button';
@@ -61,27 +62,43 @@ export function StatsFilters({
           onCommit={value => commit(key, param, value)}
         />
       );
+    // «Источник» of the costs: the ids the ledger answered with are offered as completions, any id can be typed.
+    const suggestions = key === 'source_id' ? usageSourceIds(data?.provider_usage) : [];
     return (
-      <TextInput
-        id={id}
-        size="lg"
-        name={key}
-        type={search ? 'search' : 'text'}
-        inputMode={param.type === 'int' ? 'numeric' : undefined}
-        leftIcon={search ? <MagnifyingGlassIcon size={18} aria-hidden="true" /> : undefined}
-        placeholder={
-          key === 'q' ? 'Название или часть названия' : key === 'card_name' ? 'Название карты' : undefined
-        }
-        defaultValue={current(key, param)}
-        maxLength={param.max && param.type !== 'int' ? param.max : undefined}
-        clearable={search}
-        labels={{ clear: 'Очистить' }}
-        onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
-          // A form with several text fields and no submit button does not submit on Enter by itself.
-          if (event.key === 'Enter') commit(key, param, event.currentTarget.value);
-        }}
-        onBlur={(event: FocusEvent<HTMLInputElement>) => commit(key, param, event.currentTarget.value)}
-      />
+      <>
+        <TextInput
+          id={id}
+          size="lg"
+          name={key}
+          list={suggestions.length ? `${id}-list` : undefined}
+          type={search ? 'search' : 'text'}
+          inputMode={param.type === 'int' ? 'numeric' : undefined}
+          leftIcon={search ? <MagnifyingGlassIcon size={18} aria-hidden="true" /> : undefined}
+          placeholder={
+            key === 'q'
+              ? 'Название или часть названия'
+              : key === 'card_name'
+                ? 'Название карты'
+                : paramPlaceholder(key)
+          }
+          defaultValue={current(key, param)}
+          maxLength={param.max && param.type !== 'int' ? param.max : undefined}
+          clearable={search}
+          labels={{ clear: 'Очистить' }}
+          onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
+            // A form with several text fields and no submit button does not submit on Enter by itself.
+            if (event.key === 'Enter') commit(key, param, event.currentTarget.value);
+          }}
+          onBlur={(event: FocusEvent<HTMLInputElement>) => commit(key, param, event.currentTarget.value)}
+        />
+        {suggestions.length > 0 && (
+          <datalist id={`${id}-list`}>
+            {suggestions.map(value => (
+              <option key={value} value={value} />
+            ))}
+          </datalist>
+        )}
+      </>
     );
   };
   return (
@@ -113,6 +130,7 @@ export function StatsFilters({
               typed(key, param, id)
             )}
             {key === 'q' && <small>Enter — найти</small>}
+            {paramHint(key) && !list && <small>{paramHint(key)}</small>}
             {key === 'card_name' && !current(key, param).trim() && (
               <div className="stats-examples">
                 <small>Начните вводить название (от двух букв) или откройте пример:</small>

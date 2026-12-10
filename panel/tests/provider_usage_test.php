@@ -61,11 +61,40 @@ assert_same('5,0 МБ', analytics_format_bytes(5 * 1024 * 1024), 'Traffic is hum
 assert_same('$1.05', analytics_format_usd(1.052), 'Spend is shown in dollars');
 assert_same('$0.0012', analytics_format_usd(0.00123), 'Small spend keeps precision');
 
-putenv('PANEL_PARSER_CONTROL_TOKEN_PATH=' . sys_get_temp_dir() . '/missing-provider-usage-token.json');
+// Available ledger: a missing field is unknown (null), a real zero stays zero.
+$sparse = analytics_normalize_provider_usage([
+    'totals' => ['total' => 0, 'success' => 0, 'failed' => 0],
+    'providers' => [['provider' => 'decodo', 'total' => 10, 'success' => 9, 'failed' => 1]],
+    'daily' => [['day' => '2026-10-20', 'provider' => 'decodo', 'total' => 10, 'bytes' => 0, 'cost_usd' => 0.0]],
+]);
+assert_same(0, $sparse['totals']['total'], 'A real zero stays zero');
+assert_same(null, $sparse['totals']['bytes'], 'A missing traffic figure is unknown, not 0');
+assert_same(null, $sparse['providers'][0]['cost_usd'], 'A missing spend is unknown, not $0.00');
+assert_same(null, $sparse['providers'][0]['bytes'], 'A missing provider traffic is unknown');
+assert_same(0, $sparse['daily'][0]['bytes'], 'A reported zero traffic stays 0');
+assert_same(0.0, $sparse['daily'][0]['cost_usd'], 'A reported zero spend stays 0');
+assert_same('—', analytics_format_bytes(null), 'Unknown traffic is a dash');
+assert_same('0 Б', analytics_format_bytes(0), 'Real zero traffic is 0 Б');
+assert_same('—', analytics_format_usd(null), 'Unknown spend is a dash');
+assert_same('$0.00', analytics_format_usd(0.0), 'Real zero spend is $0.00');
+// The source list keeps its zero defaults.
+assert_same(0, analytics_provider_stats([])['total'], 'Source inventory counters stay numeric');
+
+$tokenPath = sys_get_temp_dir() . '/missing-provider-usage-token.json';
+putenv('PANEL_PARSER_CONTROL_TOKEN_PATH=' . $tokenPath);
 $response = analytics_provider_usage($definition, ['provider' => 'all', 'days' => '30']);
 assert_same(true, $response['ok'], 'A missing service token degrades instead of failing the page');
+assert_same(false, $response['provider_usage']['available'], 'Unavailable usage is flagged');
+assert_same('not_configured', $response['provider_usage']['error_code'], 'The reason has a stable code');
 assert_same('Служебный токен панели не настроен.', $response['provider_usage']['error'], 'The reason is shown without secrets');
 assert_same([], $response['rows'], 'No rows without data');
-assert_same(true, $response['meta']['stale'], 'Unavailable ledger is marked stale');
+assert_same(false, $response['meta']['stale'], 'No usage is not a stale fallback set');
+foreach ($response['summary'] as $item) {
+    assert_same('—', $item['value'], 'Summary «' . $item['label'] . '» is a dash, not a zero');
+}
+foreach (['total', 'success', 'failed', 'bytes', 'cost_usd'] as $key) {
+    assert_same(null, $response['provider_usage']['totals'][$key], 'Totals ' . $key . ' are null without usage');
+}
+assert_same([], $response['provider_usage']['providers'], 'No provider cards without usage');
 
 echo "provider_usage_test.php: ok\n";

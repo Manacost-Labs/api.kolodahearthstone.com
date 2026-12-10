@@ -13,11 +13,14 @@ export async function AnalyticsModulePage({
   moduleKey,
   query,
   clientQuery = page => page,
+  embedded = false,
 }: {
   modules: Record<string, AnalyticsModule>;
   moduleKey: string;
   query: URLSearchParams;
   clientQuery?: (page: URLSearchParams) => URLSearchParams;
+  /** The page around already has its h1. */
+  embedded?: boolean;
 }) {
   const definition = modules[moduleKey];
   const { backend, page, missing } = analyticsRequest(query, moduleKey, definition);
@@ -47,7 +50,14 @@ export async function AnalyticsModulePage({
           {notice.text}
         </p>
       )}
-      <Analytics key={address} data={data} modules={modules} module={moduleKey} query={address} />
+      <Analytics
+        key={address}
+        data={data}
+        modules={modules}
+        module={moduleKey}
+        query={address}
+        embedded={embedded}
+      />
     </>
   );
 }

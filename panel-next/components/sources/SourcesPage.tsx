@@ -103,6 +103,7 @@ async function Module({ params }: { params: URLSearchParams }) {
     <AnalyticsModulePage
       modules={registry.modules}
       moduleKey="providers"
+      embedded
       query={forBackend}
       clientQuery={page => {
         const next = new URLSearchParams(page);
@@ -120,9 +121,8 @@ async function CostsOutside() {
   const outside = result.data ? toOutside(result.data.outside_registry) : null;
   if (!outside)
     return (
-      <p role="status" className="notice">
-        Расход сборщиков вне реестра сейчас недоступен.
-      </p>
+      // Not a banner: when usage is off, the one banner above already says why.
+      <p className="muted-note">Расход сборщиков вне реестра: нет данных.</p>
     );
   return (
     <div className="sources-costs-outside">
