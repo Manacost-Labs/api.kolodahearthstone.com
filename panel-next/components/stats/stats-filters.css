@@ -173,6 +173,7 @@
     background: var(--soft);
     color: var(--muted);
     font-size: var(--text-xs);
+    /* One line with an ellipsis: the whole text stays in the DOM (screen readers) and in the title. */
     white-space: nowrap;
     max-width: 100%;
     overflow: hidden;

@@ -92,7 +92,17 @@ export default async function verify(page, root, output, fixture, live) {
       await open('costs');
       const label = await page.locator('.stats-field label', { hasText: 'Источник' }).count();
       ensure(label === 1, at('filter label'));
+      // On a phone the fields are folded behind «Фильтры»: open the panel, the hint is there.
+      const fold = page.locator('.stats-filters-toggle__button');
+      if (await fold.isVisible()) {
+        ensure((await fold.getAttribute('aria-expanded')) === 'false', at('filters are folded'));
+        await fold.click();
+      }
       ensure(/id источника из списка, например hsreplay_/.test(await mainText()), at('filter hint'));
+      ensure(
+        await page.locator('.stats-field small', { hasText: 'id источника из списка' }).isVisible(),
+        at('filter hint is visible'),
+      );
       await page.getByRole('main').getByText('Источники по расходу').click();
       ensure(
         (await page.locator('.provider-breakdowns details').last().locator('tbody tr').count()) === 2,

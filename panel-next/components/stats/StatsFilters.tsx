@@ -190,7 +190,7 @@ export function StatsFilters({
         {!open && chips.length > 0 && (
           <ul className="stats-chips" aria-label="Выбранные фильтры">
             {chips.map(chip => (
-              <li key={chip.key} data-chip={chip.key}>
+              <li key={chip.key} data-chip={chip.key} title={chip.text}>
                 {chip.text}
               </li>
             ))}

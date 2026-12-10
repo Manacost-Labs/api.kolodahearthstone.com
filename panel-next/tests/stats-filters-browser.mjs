@@ -212,6 +212,8 @@ export default async function verify(page, root, output) {
     checks.panelStaysOpen = true;
     // Sorting is not a filter: not in the count, not a chip.
     await open('stats=hsguru_archetypes&sort=winrate', 390);
+    // The old page may still be in the DOM for a moment after a route change.
+    await page.waitForFunction(() => document.querySelectorAll('.stats-filters-toggle__button').length === 1);
     const sortToggle = await page.locator('.stats-filters-toggle__button').innerText();
     const sortChips = (await page.locator('.stats-chips li').allInnerTexts()).join(' | ');
     ensure(
@@ -252,6 +254,22 @@ export default async function verify(page, root, output) {
     await find.click();
     await page.waitForFunction(() => new URLSearchParams(location.search).get('q') === 'Хиро');
     checks.searchButton = true;
+    // A long search with an emoji right where a cut would fall: the chip keeps the whole text, no hydration errors.
+    const consoleErrors = [];
+    page.on('console', message => {
+      if (message.type() === 'error') consoleErrors.push(message.text());
+    });
+    const emoji = 'абвгдежзийклмнопрстуфх😀ц';
+    await open('stats=bg_heroes&q=' + encodeURIComponent(emoji), 390);
+    const chip = page.locator('.stats-chips li[data-chip="q"]');
+    ensure((await chip.getAttribute('title')) === '«' + emoji + '»', 'emoji chip title');
+    ensure((await chip.textContent()) === '«' + emoji + '»', 'emoji chip text is cut');
+    ensure(
+      !consoleErrors.some(text => /hydrat|418|did not match/i.test(text)),
+      'hydration errors: ' + consoleErrors.join('; '),
+    );
+    ensure(await noScroll(), 'scroll at 390 (emoji chip)');
+    checks.emojiChip = true;
     ensure(await noScroll(), 'scroll at 390 (bg_heroes)');
     await open('stats=bg_heroes', 1440);
     ensure(await noScroll(), 'scroll at 1440 (bg_heroes)');
