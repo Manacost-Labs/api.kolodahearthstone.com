@@ -4,6 +4,8 @@ import asyncio
 import copy
 import gzip
 import json
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -454,6 +456,129 @@ def _refresh(base, fake, *, now=NOW, settings=None, max_requests=None):
             max_requests=max_requests,
         )
     )
+
+
+@pytest.fixture()
+def rendered_base(base):
+    # Build 260263: cards.json drops the CARDTEXT separator and unescapes
+    # literal ampersands. These cards still have the same wording as the fixture.
+    ids = {"BE_044", "TIME_100", "CORE_EX1_110", "BE_550", "CS3_025", "ETC_386"}
+    cards = []
+    for card_id in sorted(ids):
+        card = base.by_id[card_id]
+        text = card["text"].replace("&", "")
+        if card_id == "ETC_386":
+            text = card["text"].replace("\\&", "&").replace("{0}/{1}", "1/1")
+        cards.append({**card, "text": text})
+    return pools.CardBase(
+        cards,
+        standard_sets=base.standard_sets,
+        texts_ru={key: base.texts_ru[key].replace("&", "") for key in ids},
+    )
+
+
+@pytest.mark.parametrize("fmt", ["standard", "wild"])
+def test_stored_counts_survive_rendered_card_texts(isolated, rendered_base, fmt):
+    from app.storage import save_dataset
+
+    donors = [[69667, 100, 50, 0, 50.0, None], [129792, 100, 0, 50, None, 60.0]]
+    snapshot = {
+        "checked_at": NOW.isoformat(),
+        "cards": {str(F3TCH3R): [[HOURGLASS, 100, donors]]},
+    }
+    save_dataset(
+        ha.SOURCE_ID,
+        {"data": {"structured": {"formats": {fmt: snapshot}}}},
+    )
+    later = NOW + timedelta(days=3)
+    data = ha.get_assemble(
+        "BE_044", base_selector="top", format_name=fmt, base=rendered_base, now=later
+    )
+    assert data["summary"] == {"bases_total": 1, "win_rate": 55.0}
+    assert data["stats"]["unresolved_rows"] == 0 and data["stats"]["stale"]
+    listing = ha.list_assemble_cards(format_name=fmt, base=rendered_base, now=later)
+    assert listing[0]["bases_total"] == 1
+    assert data["donor_pool_status"]["state"] == "ok"
+    top = data["bases"][0]
+    assert {d["card"]["card_id"]: d["has_stats"] for d in top["donor_pool"]} == {
+        "CORE_EX1_110": True,
+        "BE_550": True,
+        "CS3_025": False,
+    }
+    assert top["donors"][0]["options"][0]["text"] == {
+        "en": {
+            "trigger": "At the end of your turn,",
+            "effect": "summon a 5/5 Baine Bloodhoof.",
+        },
+        "ru": {
+            "trigger": "В конце вашего хода",
+            "effect": "призывает Бейна Кровавое Копыто 5/5.",
+        },
+    }
+    # The first colon belongs to the trigger too. Punctuation cannot locate the split.
+    assert top["donors"][1]["options"][1]["text"]["en"]["trigger"] == (
+        "Battlecry: Summon two copies of this. Deathrattle:"
+    )
+
+
+def test_refresh_accepts_rendered_texts_in_both_formats(isolated, rendered_base):
+    rows = [
+        _row(option_dbf_id=dbf, times_offered=100, effect_picks=45)
+        for dbf in (69667, 129792)
+    ]
+    answer = FetchResult(
+        "ok", payload={"series": {"data": {str(F3TCH3R): rows}}}, credits=1
+    )
+    fake = FakeHsReplay(rendered_base, RANKED_STANDARD=answer, RANKED_WILD=answer)
+    result = _refresh(rendered_base, fake)
+    assert result["published_formats"] == ["standard", "wild"], result["failures"]
+
+
+def test_rendered_literal_ampersand_is_not_a_donor(rendered_base):
+    assert not ap.AssembleTexts(rendered_base).resolvable(94250)  # ETC_386
+    # A change in the rendered stats does not turn "Attack & Armor" into a split.
+    card = rendered_base.by_id["ETC_386"]
+    changed = {**card, "text": card["text"].replace("1/1", "2/2")}
+    drift = ap.AssembleTexts(pools.CardBase([changed], standard_sets=[]))
+    assert not drift.resolvable(94250)
+
+
+def test_separators_are_bound_to_the_card_and_exact_text_in_each_locale(rendered_base):
+    card = rendered_base.by_id["TIME_100"]
+    rendered_base.texts_ru["TIME_100"] = rendered_base.texts_ru["TIME_100"].replace(
+        "+1", "+2"
+    )
+    texts = ap.AssembleTexts(rendered_base)
+    assert texts.resolvable(HOURGLASS)
+    assert texts.halves(HOURGLASS, "ru") is None
+    other = {**card, "id": "UNKNOWN", "dbfId": 999999}
+    changed = {**card, "text": card["text"].replace("+1", "+2")}
+    drift = ap.AssembleTexts(pools.CardBase([other, changed], standard_sets=[]))
+    assert not drift.resolvable(HOURGLASS)
+    assert not drift.resolvable(999999)
+
+
+def test_separator_build_checks_the_rendered_text_before_export(tmp_path):
+    for locale in ("enUS", "ruRU"):
+        (tmp_path / locale).mkdir()
+        (tmp_path / locale / "cards.json").write_text(
+            json.dumps([{"id": "TEST", "text": "When X,\xa0draw."}])
+        )
+        (tmp_path / f"CardDefs.{locale}.xml").write_text(
+            '<CardDefs build="123"><Entity CardID="TEST"><Tag name="CARDTEXT">'
+            f"<{locale}>When X,&amp;_draw.~GAMEPLAY_ASPROXY_TEST</{locale}>"
+            "</Tag></Entity></CardDefs>"
+        )
+    command = [sys.executable, ROOT / "scripts/build-assemble-separators.py", tmp_path]
+    result = subprocess.run(command, capture_output=True, check=True)
+    index = json.loads(result.stdout)
+    assert index["en"]["TEST"][0] == index["ru"]["TEST"][0] == len("When X,")
+    (tmp_path / "ruRU/cards.json").write_text(
+        json.dumps([{"id": "TEST", "text": "When Y,\xa0draw."}])
+    )
+    rejected = subprocess.run(command, capture_output=True, check=False)
+    assert rejected.returncode and not rejected.stdout
+    assert b"ruRU" in rejected.stderr and b"TEST" in rejected.stderr
 
 
 # --- live fixture and checks -------------------------------------------------------------------
