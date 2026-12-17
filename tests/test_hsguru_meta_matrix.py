@@ -1916,6 +1916,44 @@ def test_patch_discovery_prefers_advertised_current_named_release() -> None:
     assert evidence["named_periods_found"] == ["black_empire"]
 
 
+def test_patch_discovery_ignores_external_patches() -> None:
+    from app.firecrawl_backend import FirecrawlScrape
+    from app.hsguru_meta_matrix import _discover_hsguru_patch_period
+
+    html = """
+    <a href="https://example.org/meta?period=patch_40.0">40</a>
+    <a href="/other?period=black_empire">Other</a>
+    <a href="/meta?period=arcane_seal_nerf">Arcane Seal Nerf</a>
+    <a href="/meta?period=patch_37.2.2">37.2.2</a>
+    <a href="/meta?period=past_3_hours">Past 3 Hours</a>
+    """
+    response = FirecrawlScrape(
+        html=html,
+        markdown="",
+        screenshot=None,
+        metadata={"creditsUsed": 1},
+        status_code=200,
+        final_url="https://www.hsguru.com/meta",
+    )
+    with (
+        patch(
+            "app.hsguru_meta_matrix.resolve_current_patch_period",
+            return_value="patch_36.2.0",
+        ),
+        patch(
+            "app.hsguru_meta_matrix.scrape_source_with_options",
+            new=AsyncMock(return_value=response),
+        ),
+    ):
+        period, evidence = asyncio.run(_discover_hsguru_patch_period(None))
+
+    assert period == "arcane_seal_nerf"
+    assert evidence is not None
+    assert evidence["selected_patch_period"] == "patch_37.2.2"
+    assert evidence["selected_period"] == "arcane_seal_nerf"
+    assert evidence["named_periods_found"] == []
+
+
 def test_v1_hsguru_meta_filters_unified_dataset_by_min_games() -> None:
     fetched_at = datetime.now(UTC).isoformat()
     dataset = {

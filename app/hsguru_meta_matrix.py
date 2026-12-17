@@ -345,36 +345,32 @@ def _patch_version_key(period: str) -> tuple[int, ...]:
 _BALANCE = re.compile(r"[a-z][a-z0-9_]{0,46}_(?:nerf|buff|hotfix|balance)")
 
 
-def active_balance_window(page_html: str, newest: str) -> str | None:
-    """Only take a labelled balance link preceding the newest numbered release."""
-    candidate = None
+def _menu_periods(page_html: str):
     for link in BeautifulSoup(page_html, "lxml").find_all("a", href=True):
         url = urlparse(str(link["href"]))
-        if url.netloc not in ("", "www.hsguru.com", "hsguru.com") or url.path not in ("", "/meta"):
+        if url.scheme not in ("", "https") or url.netloc not in ("", "www.hsguru.com", "hsguru.com") or url.path not in ("", "/meta"):
             continue
         periods = parse_qs(url.query).get("period", [])
         if len(periods) != 1:
             continue
         value = periods[0]
+        yield value, link.get_text(" ", strip=True)
+
+
+def active_balance_window(page_html: str, newest: str) -> str | None:
+    """Only take a labelled balance link preceding the newest numbered release."""
+    candidate = None
+    for value, label in _menu_periods(page_html):
         if is_patch_period(value):
             return candidate if value == newest else None
         if candidate is None and _BALANCE.fullmatch(value):
-            label = link.get_text(" ", strip=True)
             if re.search(r"\b(nerf|buff|hotfix|balance)\b", label, re.I):
                 candidate = value
     return None
 
 
 def patch_periods_from_html(page_html: str) -> tuple[str, ...]:
-    periods: set[str] = set()
-    soup = BeautifulSoup(page_html, "lxml")
-    for link in soup.find_all("a", href=True):
-        values = (
-            parse_qs(urlparse(str(link.get("href") or "")).query).get("period") or []
-        )
-        for value in values:
-            if re.fullmatch(r"patch_\d+(?:\.\d+){1,3}", value):
-                periods.add(value)
+    periods = {value for value, _ in _menu_periods(page_html) if is_patch_period(value)}
     return tuple(sorted(periods, key=_patch_version_key))
 
 
@@ -385,13 +381,7 @@ def named_periods_from_html(page_html: str) -> tuple[str, ...]:
     bounded allowlist prevents one upstream navigation change from multiplying
     the paid matrix request count unexpectedly.
     """
-    advertised: set[str] = set()
-    soup = BeautifulSoup(page_html, "lxml")
-    for link in soup.find_all("a", href=True):
-        values = (
-            parse_qs(urlparse(str(link.get("href") or "")).query).get("period") or []
-        )
-        advertised.update(value for value in values if value in NAMED_PERIODS)
+    advertised = {value for value, _ in _menu_periods(page_html)}
     return tuple(period for period in NAMED_PERIODS if period in advertised)
 
 
