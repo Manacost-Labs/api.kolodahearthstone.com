@@ -342,16 +342,35 @@ def _patch_version_key(period: str) -> tuple[int, ...]:
     return tuple(int(part) for part in period.removeprefix("patch_").split("."))
 
 
+_BALANCE = re.compile(r"[a-z][a-z0-9_]{0,46}_(?:nerf|buff|hotfix|balance)")
+
+
+def _menu_periods(page_html: str):
+    for link in BeautifulSoup(page_html, "lxml").find_all("a", href=True):
+        url = urlparse(str(link["href"]))
+        if url.scheme not in ("", "https") or url.netloc not in ("", "www.hsguru.com", "hsguru.com") or url.path not in ("", "/meta"):
+            continue
+        periods = parse_qs(url.query).get("period", [])
+        if len(periods) != 1:
+            continue
+        value = periods[0]
+        yield value, link.get_text(" ", strip=True)
+
+
+def active_balance_window(page_html: str, newest: str) -> str | None:
+    """Only take a labelled balance link preceding the newest numbered release."""
+    candidate = None
+    for value, label in _menu_periods(page_html):
+        if is_patch_period(value):
+            return candidate if value == newest else None
+        if candidate is None and _BALANCE.fullmatch(value):
+            if re.search(r"\b(nerf|buff|hotfix|balance)\b", label, re.I):
+                candidate = value
+    return None
+
+
 def patch_periods_from_html(page_html: str) -> tuple[str, ...]:
-    periods: set[str] = set()
-    soup = BeautifulSoup(page_html, "lxml")
-    for link in soup.find_all("a", href=True):
-        values = (
-            parse_qs(urlparse(str(link.get("href") or "")).query).get("period") or []
-        )
-        for value in values:
-            if re.fullmatch(r"patch_\d+(?:\.\d+){1,3}", value):
-                periods.add(value)
+    periods = {value for value, _ in _menu_periods(page_html) if is_patch_period(value)}
     return tuple(sorted(periods, key=_patch_version_key))
 
 
@@ -362,13 +381,7 @@ def named_periods_from_html(page_html: str) -> tuple[str, ...]:
     bounded allowlist prevents one upstream navigation change from multiplying
     the paid matrix request count unexpectedly.
     """
-    advertised: set[str] = set()
-    soup = BeautifulSoup(page_html, "lxml")
-    for link in soup.find_all("a", href=True):
-        values = (
-            parse_qs(urlparse(str(link.get("href") or "")).query).get("period") or []
-        )
-        advertised.update(value for value in values if value in NAMED_PERIODS)
+    advertised = {value for value, _ in _menu_periods(page_html)}
     return tuple(period for period in NAMED_PERIODS if period in advertised)
 
 
@@ -1006,7 +1019,7 @@ def resolve_current_hsguru_period(cached_dataset: dict[str, Any] | None = None) 
         .get("criteria", {})
         .get("period")
     )
-    if isinstance(previous, str) and previous in CURRENT_NAMED_PERIODS:
+    if isinstance(previous, str) and (previous in CURRENT_NAMED_PERIODS or _BALANCE.fullmatch(previous)):
         return previous
     return resolve_current_patch_period(cached_dataset)
 
@@ -1046,14 +1059,15 @@ async def _discover_hsguru_patch_period(
         }
     discovered = patch_periods_from_html(result.html)
     discovered_named = named_periods_from_html(result.html)
-    selected_patch = discovered[-1] if discovered else fallback
-    period = next(
+    selected_patch = discovered[-1] if discovered else resolve_current_patch_period(cached_dataset)
+    balance = active_balance_window(result.html, selected_patch) if discovered else None
+    period = balance or next(
         (
             candidate
             for candidate in reversed(CURRENT_NAMED_PERIODS)
             if candidate in discovered_named
         ),
-        selected_patch,
+        selected_patch if discovered else fallback,
     )
     return period, {
         "kind": "patch_discovery",
@@ -1557,6 +1571,9 @@ async def _refresh_hsguru_meta_matrix_unlocked(
             else resolve_current_patch_period(cached_dataset)
         )
     periods = matrix_periods(matrix_patch_period)
+    if _BALANCE.fullmatch(current_period):
+        # Replace the retired expansion slot rather than increasing the acquisition budget.
+        periods = tuple(current_period if p == "black_empire" else p for p in periods)
     specs = iter_slice_specs(periods)
     reused_slices = {}
     if economy:
