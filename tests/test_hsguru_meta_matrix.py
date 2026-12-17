@@ -2462,3 +2462,19 @@ def test_v1_economy_freshness_accounts_for_job_runtime_and_dst(
     assert meta["stale"] is stale
     assert meta["expected_refresh_hours"] == cadence
     assert meta["stale_after_hours"] == cadence + 4
+
+
+def test_balance_window_follows_menu_order_and_expires() -> None:
+    from app.hsguru_meta_matrix import active_balance_window, resolve_current_hsguru_period
+
+    patch_id = "patch_37.2.2"
+    numeric = '<a href="/meta?period=patch_37.2.2">37.2.2</a>'
+    hotfix = '<a href="/meta?period=arcane_seal_nerf">Arcane Seal Nerf</a>'
+    assert active_balance_window(hotfix + numeric, patch_id) == "arcane_seal_nerf"
+    assert active_balance_window(numeric + hotfix, patch_id) is None
+    assert active_balance_window(hotfix, patch_id) is None
+    assert active_balance_window(hotfix.replace("Arcane Seal Nerf", "Brawl") + numeric, patch_id) is None
+    assert active_balance_window(hotfix.replace("/meta", "https://example.org/meta") + numeric, patch_id) is None
+    catalog = {"criteria": {"period": "arcane_seal_nerf"}}
+    cached = {"data": {"structured": {"current_catalog": catalog}}}
+    assert resolve_current_hsguru_period(cached) == "arcane_seal_nerf"
