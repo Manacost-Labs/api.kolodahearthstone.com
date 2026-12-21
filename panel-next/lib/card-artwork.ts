@@ -13,7 +13,16 @@ export const showsRenders = (cardType: string | undefined): boolean =>
 
 /** True for a column that holds an art and not a finished card: `art_image`, `crop_image_url`, `framed_image`… */
 export const isArtField = (key: string): boolean =>
-  /(^|_)art(_|$)|crop|horizontal|framed|portrait|^file_url$/i.test(key.replace(/ \d+$/, ''));
+  /(^|_)art(_|$)|crop|horizontal|framed|portrait/i.test(key.replace(/ \d+$/, ''));
+
+/**
+ * The same for a nested value named by its path, `wiki · gallery_json 1 · file_url`. Wiki lists keep the link in
+ * `file_url` whatever it shows: only the gallery holds arts, `golden_cards_json` and the like are finished cards.
+ */
+export const isArtPath = (path: string): boolean => {
+  const key = path.split(' · ').at(-1) ?? '';
+  return key === 'file_url' ? /(^| · )gallery/i.test(path) : isArtField(key);
+};
 
 /** The record with the pictures its section may show: a card keeps only its arts, its golden version too. */
 export function artRow(row: Row, cardType: string | undefined): Row {

@@ -107,6 +107,13 @@ foreach (['battlegrounds_cards', 'battlegrounds_heroes', 'hero_skins', 'hearthst
 expect(strpos($sql, "variant_kind = 'base'") !== false, 'Battlegrounds golden variants are not separate cards');
 expect(array_column(card_search_sections(), 'card_type') === ['', 'hero', 'hero_skin', 'pet', 'coin', 'timewarped', 'constructed', 'anomaly', 'quest', 'darkmoon_prize', 'reward', 'trinket'], 'section list and order');
 expect(array_values(array_unique(array_column(card_search_sections(), 'label'))) === array_column(card_search_sections(), 'label'), 'labels are unique');
+$images = array_column(card_search_sections(), 'images', 'card_type');
+foreach (['', 'timewarped', 'constructed', 'anomaly', 'quest', 'darkmoon_prize', 'reward', 'trinket'] as $type) {
+    foreach ($images[$type] as $column) {
+        expect(preg_match('/(^|_)art(_|$)|crop/', $column) === 1, 'a card offers its arts, not a finished card: ' . $type . ' ' . $column);
+    }
+}
+expect($images['hero'][0] === 'hero_image_url' && $images['hero_skin'][0] === 'static_image_url' && $images['pet'] === ['card_image_url'] && $images['coin'][0] === 'image_url', 'heroes, skins, pets and coins keep their pictures');
 
 // 6. A DBF is also an exact match; text that is not a number never reaches the DBF comparison.
 $pdo = new SearchTestPDO([]);

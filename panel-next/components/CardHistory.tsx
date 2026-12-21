@@ -102,9 +102,10 @@ export function CardHistory({
   const changes =
     oldVersion && newVersion ? historyChanges(oldVersion.snapshot, newVersion.snapshot, !dataOnly) : [];
   const feed = historyFeed(loaded, fieldLabel);
-  // Card renders are not drawn: a card gets «До / После» only when an art of it was archived.
-  const comparable = (...pair: HistoryVersion[]) =>
-    showsRenders(entity) || pair.some(version => archivedHistoryImage(version, entity));
+  // Card renders are not drawn: a card gets «До / После» only when its archived art differs between the versions.
+  const comparable = (older: HistoryVersion, newer: HistoryVersion) =>
+    showsRenders(entity) ||
+    archivedHistoryImage(older, entity)?.url !== archivedHistoryImage(newer, entity)?.url;
   const kindOf = (key: string) =>
     !showsRenders(entity) && inferKind(key) === 'image' && !isArtField(key) ? 'link' : undefined;
   const startedAt = data?.coverage?.first_observed_at || loaded[loaded.length - 1]?.observed_at || '';

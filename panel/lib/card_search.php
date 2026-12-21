@@ -41,7 +41,7 @@ function card_search_sections(): array
         ]),
         $section('coin', 'Монетки', 'hearthstone_coins', ['card_name_ru', 'card_name_en', 'coin_name_en'], ['image_url', 'crop_image_url']),
         $section('timewarped', 'Хрономальные', 'battlegrounds_timewarped_cards', ['name_ru', 'name_en'], ['art_image_url'], ['where' => "status = 'ok'"]),
-        $section('constructed', 'Стандарт/Вольный', 'constructed_cards', ['name_ru', 'name_en'], ['local_crop_image_url', 'crop_image_url'], [
+        $section('constructed', 'Стандарт/Вольный', 'constructed_cards', ['name_ru', 'name_en'], ['local_crop_image_url', 'crop_image_url', 'local_wiki_full_art_url'], [
             'where' => 'EXISTS (SELECT 1 FROM constructed_format_cards active_format WHERE active_format.card_id = constructed_cards.card_id AND active_format.in_format = 1)',
         ]),
     ];

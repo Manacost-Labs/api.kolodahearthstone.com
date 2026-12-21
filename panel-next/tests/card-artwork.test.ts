@@ -19,10 +19,15 @@ const card = {
   crop_image_url: base + 'crop/X.jpg',
   framed_image: base + 'framed/X.png',
   golden_variant: { card_id: 'X_G', card_image: base + 'golden/X_G.png', art_image: base + 'art/X_G.jpg' },
-  wiki_json: JSON.stringify({
+  // As the panel sends it: the row of `constructed_card_wiki_meta`, its lists are JSON strings.
+  wiki: {
     related_cards: [{ image_url: base + 'wiki/Y.png' }],
-    gallery: [{ file_url: base + 'wiki/X_full.jpg' }],
-  }),
+    gallery_json: JSON.stringify([{ file_url: base + 'wiki/X_full.jpg' }]),
+    golden_cards_json: JSON.stringify([{ file_url: base + 'wiki/X_Premium1.png' }]),
+    signature_cards_json: JSON.stringify([{ file_url: base + 'wiki/X_Premium3.png' }]),
+    diamond_cards_json: JSON.stringify([{ file_url: base + 'wiki/X_Premium2.png' }]),
+    diamond_animated_json: JSON.stringify([{ file_url: base + 'wiki/X_Premium2.webm' }]),
+  },
 };
 
 test('arts, crops, frames and portraits are arts; finished cards are not', () => {
@@ -34,7 +39,6 @@ test('arts, crops, frames and portraits are arts; finished cards are not', () =>
     'horizontal_image_url',
     'framed_image',
     'portrait_url',
-    'file_url',
   ])
     assert.equal(isArtField(key), true, key);
   for (const key of [

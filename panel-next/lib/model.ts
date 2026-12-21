@@ -1,5 +1,5 @@
 import { cardTypeLabels, parseDate, slugLabel, tribeLabels } from './format.ts';
-import { artRow, isArtField, showsRenders } from './card-artwork.ts';
+import { artRow, isArtPath, showsRenders } from './card-artwork.ts';
 import type { Row } from './types.ts';
 export const text = (value: unknown, fallback = '—'): string =>
   value === null || value === undefined || value === ''
@@ -228,7 +228,7 @@ export function imagesFrom(row: Row, cardType?: string): { label: string; url: s
         url &&
         /(?:image|art|portrait|crop|file_url|animated|golden|framed|horizontal)/i.test(name) &&
         !/\.(?:mp3|ogg|wav)(?:\?|$)/i.test(url) &&
-        (!artOnly || isArtField(name.split(' · ').at(-1) ?? '')) &&
+        (!artOnly || isArtPath(name)) &&
         !seen.has(url)
       ) {
         seen.add(url);

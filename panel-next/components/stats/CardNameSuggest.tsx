@@ -149,19 +149,6 @@ export function CardNameSuggest({
               onMouseMove={() => active !== index && setActive(index)}
               onClick={() => choose(item)}
             >
-              {item.image ? (
-                <img
-                  className="card-suggest__thumb"
-                  src={item.image}
-                  alt=""
-                  width={28}
-                  height={38}
-                  loading="lazy"
-                  onError={event => event.currentTarget.setAttribute('hidden', '')}
-                />
-              ) : (
-                <span className="card-suggest__thumb" aria-hidden="true" />
-              )}
               <span className="card-suggest__names">
                 <span className="card-suggest__ru">{item.name}</span>
                 {item.nameEn && item.nameEn !== item.name && (

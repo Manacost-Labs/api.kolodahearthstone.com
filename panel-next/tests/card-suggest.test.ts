@@ -15,7 +15,6 @@ const row = (ru: string, en: string, set: string, extra: Record<string, unknown>
   card_set: set,
   mana_cost: 2,
   card_type: { slug: 'MINION' },
-  images: { card: 'https://art.example/x.png' },
   ...extra,
 });
 
@@ -37,16 +36,12 @@ test('one suggestion per Russian name, API order kept', () => {
   );
 });
 
-test('rows without a name, a null cost and an unsafe image are handled', () => {
+test('rows without a name, and a null cost are handled', () => {
   const list = parseSuggestions({
-    data: [
-      { name: {} },
-      row('Герой', 'Hero', 'X', { mana_cost: null, images: { card: 'javascript:alert(1)' } }),
-    ],
+    data: [{ name: {} }, row('Герой', 'Hero', 'X', { mana_cost: null })],
   });
   assert.equal(list.length, 1);
   assert.equal(list[0].cost, null);
-  assert.equal(list[0].image, '');
   assert.deepEqual(parseSuggestions(null), []);
   assert.deepEqual(parseSuggestions({ data: 'x' }), []);
 });
