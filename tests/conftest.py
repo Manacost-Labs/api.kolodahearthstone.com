@@ -18,6 +18,11 @@ _TEST_DATA_DIR = tempfile.mkdtemp(prefix="hs-data-api-tests-")
 os.environ["HS_API_DATA_DIR"] = _TEST_DATA_DIR
 os.environ["PYTHON_ENV"] = "test"
 
+# A git hook (pre-push runs `make check`) started from a linked worktree inherits GIT_DIR and friends.
+# Tests that build their own repositories would then write to the real one: its index and `core.bare`.
+for _name in [name for name in os.environ if name.startswith("GIT_")]:
+    del os.environ[_name]
+
 
 def pytest_sessionfinish(session, exitstatus) -> None:  # type: ignore[no-untyped-def]
     shutil.rmtree(_TEST_DATA_DIR, ignore_errors=True)

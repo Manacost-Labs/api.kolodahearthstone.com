@@ -9,6 +9,8 @@
   `uploads/`, ссылки в REST/JSON и загрузка изображений в редакторе остаются.
   Правило — `panel-next/lib/card-artwork.ts`; `card_search` предлагает для карт
   только арты.
+  Тесты больше не наследуют `GIT_*`: pre-push хук из linked worktree портил индекс
+  и `core.bare` настоящего репозитория.
   `semver` в `panel-next` обновлён до 7.8.6 (GHSA-rfgr-cjwv-66j6).
   Деплой: `panel-next` и панель (`deploy-panel.sh`).
 - Патчи (`hs-data-api-docker-refresh-patches`, панель «Патчи игры»): с переходом
