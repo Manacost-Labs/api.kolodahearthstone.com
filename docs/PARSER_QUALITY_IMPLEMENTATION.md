@@ -11,13 +11,16 @@ No additional paid collection or production data repair is included.
 
 The API dependency pins the reproducibly built ParsesUnix 0.10.2 wheel and
 SHA-256 `3ea80ec34a77d8c2d674c3add4918e5a78477aa6323c8042c832d89d803055ed`.
+The ParsesUnix repository was later removed from GitHub, so the same wheel is
+stored in `vendor/` (see `vendor/README.md`).
 It includes T11–T16: JSON/staging/schema fixes, per-class required fields,
 critical-conflict publication guards and real record/identity acceptance checks.
 Quorum-only legacy profiles remain supported. The embedded API transport does
 not instantiate the standalone engine DatasetStore, so its additive staging
 columns do not trigger a production dataset migration here.
 
-The [engine release runbook](https://github.com/Manacost-Labs/ParsesUnix/blob/main/docs/operations/parser-quality-release.md)
+The engine release runbook (`docs/operations/parser-quality-release.md` in the
+ParsesUnix sources)
 defines the artifact, contracts, exact-image rollout and rollback. Production
 uses the smoke-tested immutable image ID, not a subsequent rebuild. The old
 actual running image is retained; host source, runtime image and dependency
