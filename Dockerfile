@@ -28,7 +28,9 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt /app/requirements.txt
-RUN python -m pip install --upgrade pip \
+COPY vendor /app/vendor
+RUN (cd /app/vendor && sha256sum --check --strict SHA256SUMS) \
+    && python -m pip install --upgrade pip \
     && python -m pip install -r /app/requirements.txt \
     && python -m patchright install chromium
 
