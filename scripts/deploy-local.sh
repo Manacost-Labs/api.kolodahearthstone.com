@@ -42,7 +42,8 @@ if [[ ! -x "$INSTALL_DIR/venv/bin/python" ]]; then
   python3 -m venv "$INSTALL_DIR/venv"
 fi
 "$INSTALL_DIR/venv/bin/pip" install -U pip -q
-"$INSTALL_DIR/venv/bin/pip" install -r "$INSTALL_DIR/requirements.txt" -q
+# Пути ./vendor/… в requirements.txt pip считает от текущего каталога.
+(cd "$INSTALL_DIR" && ./venv/bin/pip install -r requirements.txt -q)
 if [[ "${INSTALL_SCRAPER_EXTRAS:-1}" == "1" ]]; then
   VENV="$INSTALL_DIR/venv" INSTALL_DIR="$INSTALL_DIR" "$INSTALL_DIR/scripts/install-scraper-extras.sh"
 fi

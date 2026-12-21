@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `web-scraper-core` 0.10.2 лежит в `vendor/`: репозиторий ParsesUnix удалён с
+  GitHub, поэтому CI и чистая сборка образа падали с 404. Файл побайтно тот же
+  (SHA-256 не изменился), поведение API не меняется, деплой не требуется.
 - `GET /v1/battlegrounds/timewarped`: у строк новые поля `mechanics`
   (объединение `mechanics` и `referencedTags` HearthstoneJSON enUS,
   отсортировано, без повторов, `[]` для неизвестной карты) и `text_ru` (текст
