@@ -37,7 +37,7 @@
 .card-suggest__thumb {
   width: 28px;
   height: 38px;
-  object-fit: contain;
+  object-fit: cover;
 }
 .card-suggest__names {
   display: grid;

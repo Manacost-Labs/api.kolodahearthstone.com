@@ -4,7 +4,8 @@ import Link from 'next/link';
 import { Modal } from './Modal';
 import { Drawer } from './varylo-ui/feedback/Drawer';
 import './RecordDrawer.css';
-import { fieldLabel } from '@/lib/format';
+import { isArtField, showsRenders } from '@/lib/card-artwork';
+import { fieldLabel, inferKind } from '@/lib/format';
 import { imagesFrom, record, text } from '@/lib/model';
 import type { Row } from '@/lib/types';
 import { Artwork } from './Artwork';
@@ -30,12 +31,15 @@ export function RecordHistory({ row, apiBase }: { row: Row; apiBase?: string }) 
 
 export function RecordTabs({
   row,
+  cardType,
   apiBase,
   initialTab = 'data',
   withHistory = true,
   cardFields = false,
 }: {
   row: Row;
+  /** The catalogue section: a card shows its arts, and its renders stay plain links. */
+  cardType?: string;
   apiBase?: string;
   initialTab?: string;
   /** False where the change history already has its own place (the card inspector). */
@@ -45,7 +49,9 @@ export function RecordTabs({
 }) {
   const [tab, setTab] = useState(initialTab);
   const [preview, setPreview] = useState<{ label: string; url: string } | null>(null);
-  const images = imagesFrom(row);
+  const images = imagesFrom(row, cardType);
+  const kindOf = (key: string) =>
+    !showsRenders(cardType) && inferKind(key) === 'image' && !isArtField(key) ? 'link' : undefined;
   const fields: FieldView[] = cardFields
     ? readableFields(row)
     : Object.entries(row).map(([key, value]) => ({ key, label: fieldLabel(key), value }));
@@ -102,7 +108,7 @@ export function RecordTabs({
               <dt>{field.label}</dt>
               <dd>
                 {field.text === undefined ? (
-                  <Value value={field.value} name={field.key} row={row} />
+                  <Value value={field.value} name={field.key} kind={kindOf(field.key)} row={row} />
                 ) : field.text ? (
                   <span className="field-text">{field.text}</span>
                 ) : (

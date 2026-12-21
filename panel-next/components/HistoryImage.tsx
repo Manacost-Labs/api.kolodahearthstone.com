@@ -5,8 +5,16 @@ import { Time } from './ui';
 
 // The two comparison images are what the reader came for: high priority, async decode and a
 // skeleton of the final size until the bytes arrive.
-export function HistoryImage({ version, label }: { version: HistoryVersion; label: string }) {
-  const image = archivedHistoryImage(version);
+export function HistoryImage({
+  version,
+  entity,
+  label,
+}: {
+  version: HistoryVersion;
+  entity: string;
+  label: string;
+}) {
+  const image = archivedHistoryImage(version, entity);
   const [state, setState] = useState<{ url: string; status: 'loaded' | 'failed' } | null>(null);
   const status = state?.url === image?.url ? state?.status : undefined;
   // A cached image can finish before React attaches onLoad.

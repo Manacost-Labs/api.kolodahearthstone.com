@@ -57,6 +57,13 @@ export default async function verify(page, root, output, fixtures, live) {
         body: '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#777"/></svg>',
       }),
     );
+    // The panel's own pictures answer too: a card has only its art, there is no second link to hide a blocked one.
+    await page.route(/\/uploads\/(art|cards)\//, route =>
+      route.fulfill({
+        contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#666"/></svg>',
+      }),
+    );
     const renderOf = (locale, id) => `/uploads/card-renders/${locale}/512x/${id}.webp`;
     await page.context().route('**/api/v1/card-catalog/**', async route => {
       const request = route.request();
@@ -109,7 +116,11 @@ export default async function verify(page, root, output, fixtures, live) {
     // ---- helpers -------------------------------------------------------------------------------
     const settled = () =>
       page.waitForFunction(
-        () => document.querySelector('.catalog-results')?.getAttribute('aria-busy') === 'false',
+        // Exactly one list: while the page streams in, its hidden copy is in the document for a moment.
+        () => {
+          const lists = document.querySelectorAll('.catalog-results');
+          return lists.length === 1 && lists[0].getAttribute('aria-busy') === 'false';
+        },
       );
     const load = async query => {
       // A navigation still settling from the previous step (history.back) can abort this one: try again.
@@ -169,20 +180,9 @@ export default async function verify(page, root, output, fixtures, live) {
     await load('card_type=constructed&view=grid');
     equal(await param('lang'), null, 'Russian has no lang parameter');
     await page.waitForTimeout(300);
-    // Only BE_036 has no picture of its own: it alone asks for its ruRU render; the 24 cards with pictures ask nothing.
-    equal(
-      JSON.stringify(requests.map(r => r.url)),
-      JSON.stringify(['/api/v1/card-catalog/BE_036?locale=ruRU']),
-      'Russian requests',
-    );
+    // A card never asks for a render: not even BE_036, which has no art.
+    equal(JSON.stringify(requests.map(r => r.url)), '[]', 'Russian requests');
     equal(await gridName('BE_036').innerText(), 'МАТРИАРХ', 'panel name');
-    await page.waitForFunction(() =>
-      [...document.querySelectorAll('.card-tile')]
-        .find(tile => tile.querySelector('code')?.textContent === 'BE_036')
-        ?.querySelector('.card-art img')
-        ?.getAttribute('src')
-        ?.includes('/card-renders/ruRU/512x/BE_036'),
-    );
     ensure((await srcOf(gridArt('BG_FIXTURE_1'))).includes('BG26_146'), 'a card with a picture kept it');
     const panelArt = await srcOf(gridArt('BG_FIXTURE_1'));
     requests.length = 0;
@@ -229,6 +229,22 @@ export default async function verify(page, root, output, fixtures, live) {
     equal(await gridName('BG_FIXTURE_2').getAttribute('lang'), 'en', 'a fallback name is English');
     await page.screenshot({ path: output + '/locale-grid-pl.png' });
     checks.gridPolish = true;
+
+    // A card keeps its art in every language; the render of the answer is not drawn.
+    equal(await srcOf(gridArt('BG_FIXTURE_1')), panelArt, 'a card changed its art with the language');
+    equal(await page.locator('img[src*="card-renders"]').count(), 0, 'a card render in the catalogue');
+    checks.cardArtStays = true;
+
+    // Heroes, skins, pets and coins keep their localised pictures.
+    await load('card_type=coin&view=grid&lang=ru');
+    await waitNamed(() =>
+      [...document.querySelectorAll('.card-tile')]
+        .find(tile => tile.querySelector('code')?.textContent === 'BE_036')
+        ?.querySelector('.card-art img')
+        ?.getAttribute('src')
+        ?.includes('/card-renders/ruRU/512x/BE_036'),
+    );
+    requests.length = 0;
 
     // ---- the picture follows the language in the cards and the table ----------------------------------
     for (const [label, locale] of [
@@ -317,6 +333,9 @@ export default async function verify(page, root, output, fixtures, live) {
     equal(duplicates(), '', 'a request was repeated while switching back and forth');
     ensure(peak <= 6, 'more than 6 requests at once: ' + peak);
     checks.renderFollowsLanguage = true;
+    await load('card_type=constructed&view=grid&lang=pl');
+    await page.waitForTimeout(700); // every name is answered: a view switch must not ask again
+    requests.length = 0;
 
     // ---- the three views keep the language ---------------------------------------------------------
     const view = label =>
@@ -506,6 +525,7 @@ export default async function verify(page, root, output, fixtures, live) {
         .first()
         .waitFor();
       await closeInspector();
+      await load('card_type=coin&view=grid&lang=pl');
       await gridName('BG_FIXTURE_6').click();
       await page.waitForFunction(() =>
         document.querySelector('.inspector-art img')?.getAttribute('src')?.includes('test-render.webp'),
@@ -529,7 +549,7 @@ export default async function verify(page, root, output, fixtures, live) {
     await page.waitForTimeout(700);
     await choose('Русский', page.getByRole('radiogroup', { name: 'Язык карт' }).first());
     await page.waitForTimeout(300);
-    const settledCount = requests.length; // Russian asked once for BE_036, which has no picture
+    const settledCount = requests.length;
     await choose('Польский', page.getByRole('radiogroup', { name: 'Язык карт' }).first());
     await choose('Русский', page.getByRole('radiogroup', { name: 'Язык карт' }).first());
     await choose('Польский', page.getByRole('radiogroup', { name: 'Язык карт' }).first());

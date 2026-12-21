@@ -39,6 +39,7 @@ import {
   withRender,
   type RowLocale,
 } from '@/lib/card-locale';
+import { showsRenders } from '@/lib/card-artwork';
 import { catalogColumns, nameKey, type Cell } from '@/lib/catalog-columns';
 import { categories as navigationCategories } from '@/lib/navigation';
 import { normalizedCard, queryHref, entityApiBase, text } from '@/lib/model';
@@ -61,11 +62,12 @@ export function Catalog({
   const { pending, params, search, changeSearch, go, mode, view } = useCatalogQuery(query);
   const { lang, setLang } = useCardLang();
   const resultView = catalogView(new URLSearchParams(query).get('view'));
-  // Russian is the panel's own data; only a card or table row without a picture asks `ruRU` for its render.
+  // Russian is the panel's own data; only a hero, skin, pet or coin without a picture asks `ruRU` for its render.
+  const renders = showsRenders(data.cardType);
   const locales = useRowLocales(
     data.records,
     lang,
-    resultView === 'tiles'
+    resultView === 'tiles' || !renders
       ? undefined
       : row => normalizedCard(row, data.cardType, data.tribes).images.length === 0,
   );
@@ -162,7 +164,9 @@ export function Catalog({
   // A failed or missing translation is not pending: it shows the panel name with its mark.
   const pendingOf = (card: (typeof cards)[number]) => textEntryOf(card.row).state === 'loading';
   // The picture in the chosen language; until the translation is there (or without one) the panel's own.
-  const imagesOf = (card: (typeof cards)[number]) => withRender(card.images, entryOf(card.row));
+  // Cards show their arts only, whatever the language.
+  const imagesOf = (card: (typeof cards)[number]) =>
+    renders ? withRender(card.images, entryOf(card.row)) : card.images;
   const langOf = (row: Row) => shownLang(lang, textEntryOf(row));
   const noteOf = (row: Row) => {
     const entry = textEntryOf(row);

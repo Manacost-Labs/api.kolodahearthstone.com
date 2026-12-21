@@ -1,3 +1,4 @@
+import { isArtField, showsRenders } from './card-artwork.ts';
 import { plainCardText } from './card-text.ts';
 import { formatValue, inferKind } from './format.ts';
 import type { Row } from './types.ts';
@@ -27,7 +28,7 @@ export type CardHistoryData = {
   pagination: { page: number; total: number; total_pages: number };
 };
 
-export function archivedHistoryImage(version: HistoryVersion) {
+export function archivedHistoryImage(version: HistoryVersion, entity?: string) {
   // The source image of the version comes first: its archive is what the card looked like when it
   // was observed. `local_*` is our own mirror; at the moment of a change it still points to the old
   // file, so it is only a fallback.
@@ -47,6 +48,7 @@ export function archivedHistoryImage(version: HistoryVersion) {
     return rank(a) - rank(b);
   });
   for (const [field, image] of media) {
+    if (!showsRenders(entity) && !isArtField(field)) continue;
     const match = image.archive_url?.match(
       /^\/uploads\/card-history-media\/([a-f0-9]{64})\.(png|jpg|webp|gif)$/,
     );

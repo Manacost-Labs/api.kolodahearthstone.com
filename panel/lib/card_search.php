@@ -20,7 +20,7 @@ const CARD_SEARCH_MAX_LIMIT = 10;
 
 /**
  * The sections in the menu order. `names` are the searched and shown name columns (the first non-empty is
- * the title), `images` the thumbnail candidates, `key` the identifier `?card=` takes (see cardKey in
+ * the title), `images` the thumbnail candidates (cards offer arts only, never a finished card picture), `key` the identifier `?card=` takes (see cardKey in
  * panel-next/lib/card-detail.ts), `where` the section's own condition (the same as its list in panel_data.php).
  *
  * @return list<array{card_type: string, label: string, table: string, names: list<string>, card_id: string, dbf: string, key: string, images: list<string>, where: string, params: array<string, string>}>
@@ -32,7 +32,7 @@ function card_search_sections(): array
         'card_id' => 'card_id', 'dbf' => 'dbf', 'key' => 'card_id', 'images' => $images, 'where' => '', 'params' => [],
     ];
     $sections = [
-        $section('', 'Поля сражений', 'battlegrounds_cards', ['name', 'name_en'], ['art_image', 'card_image'], ['where' => "variant_kind = 'base'"]),
+        $section('', 'Поля сражений', 'battlegrounds_cards', ['name', 'name_en'], ['art_image'], ['where' => "variant_kind = 'base'"]),
         $section('hero', 'Герой', 'battlegrounds_heroes', ['name_ru', 'name_en'], ['hero_image_url', 'hero_full_art_url']),
         $section('hero_skin', 'Скины героев', 'hero_skins', ['name_en'], ['static_image_url', 'full_art_url'], ['where' => "status IN ('ok', 'partial')"]),
         $section('pet', 'Питомцы', 'hearthstone_pets', ['variant_name', 'pet_name'], ['card_image_url'], [
@@ -40,15 +40,15 @@ function card_search_sections(): array
             'key' => "COALESCE(NULLIF(card_id, ''), CAST(variant_id AS CHAR))",
         ]),
         $section('coin', 'Монетки', 'hearthstone_coins', ['card_name_ru', 'card_name_en', 'coin_name_en'], ['image_url', 'crop_image_url']),
-        $section('timewarped', 'Хрономальные', 'battlegrounds_timewarped_cards', ['name_ru', 'name_en'], ['art_image_url', 'card_image_url'], ['where' => "status = 'ok'"]),
-        $section('constructed', 'Стандарт/Вольный', 'constructed_cards', ['name_ru', 'name_en'], ['local_crop_image_url', 'crop_image_url', 'local_image_url', 'image_url'], [
+        $section('timewarped', 'Хрономальные', 'battlegrounds_timewarped_cards', ['name_ru', 'name_en'], ['art_image_url'], ['where' => "status = 'ok'"]),
+        $section('constructed', 'Стандарт/Вольный', 'constructed_cards', ['name_ru', 'name_en'], ['local_crop_image_url', 'crop_image_url'], [
             'where' => 'EXISTS (SELECT 1 FROM constructed_format_cards active_format WHERE active_format.card_id = constructed_cards.card_id AND active_format.in_format = 1)',
         ]),
     ];
     foreach ([
         'anomaly' => 'Аномалии', 'quest' => 'Квесты', 'darkmoon_prize' => 'Призы Ярмарки', 'reward' => 'Награды', 'trinket' => 'Аксессуары',
     ] as $type => $label) {
-        $sections[] = $section($type, $label, 'battlegrounds_library_cards', ['name_ru', 'name_en'], ['crop_image_url', 'local_full_art_url', 'image_url'], [
+        $sections[] = $section($type, $label, 'battlegrounds_library_cards', ['name_ru', 'name_en'], ['crop_image_url', 'local_full_art_url'], [
             'where' => 'library = :library', 'params' => ['library' => $type],
         ]);
     }

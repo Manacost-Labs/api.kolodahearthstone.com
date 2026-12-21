@@ -338,7 +338,7 @@ export default async function verify(page, root, output) {
     await page.setViewportSize({ width, height });
     uploads.length = 0;
     clips.length = 0;
-    await load('card_type=constructed&view=grid&card=CORE_EX1_012');
+    await load('card_type=coin&view=grid&card=CORE_EX1_012');
     const dialog = page.getByRole('dialog');
     await dialog.waitFor();
     const group = dialog.getByRole('radiogroup', { name: 'Арты карты' });
@@ -473,7 +473,7 @@ export default async function verify(page, root, output) {
   }
   // A card with one picture: the picture alone, no empty thumbnails.
   await page.setViewportSize({ width: 1440, height: 900 });
-  await load('card_type=constructed&view=grid&q=PLAIN&card=CORE_PLAIN_001');
+  await load('card_type=coin&view=grid&q=PLAIN&card=CORE_PLAIN_001');
   const plain = page.getByRole('dialog');
   await plain.waitFor();
   await plain.locator('.inspector-art img').first().waitFor();
@@ -483,6 +483,33 @@ export default async function verify(page, root, output) {
   await page.keyboard.press('Escape');
   await plain.waitFor({ state: 'detached' });
   checks.cardGallery = true;
+  // The same record in a card section: only its arts, and no render or clip is requested.
+  uploads.length = 0;
+  await load('card_type=constructed&view=grid&card=CORE_EX1_012');
+  const artOnly = page.getByRole('dialog');
+  await artOnly.waitFor();
+  await artOnly.locator('.inspector-art img').first().waitFor();
+  ensure(
+    (
+      await artOnly
+        .getByRole('radio')
+        .filter({ hasText: /арт|Обычная|Золотая|анимация/ })
+        .allInnerTexts()
+    )
+      .map(text => text.trim())
+      .join('|') === 'Полный арт|Горизонтальный арт',
+    'A card shows more than its arts',
+  );
+  await artOnly.getByRole('tab', { name: /^Изображения/ }).click();
+  await page.waitForTimeout(500);
+  ensure(
+    uploads.length > 0 && uploads.every(name => /^(art|crop)\//.test(name)),
+    'A card requested a finished picture: ' + uploads.join(', '),
+  );
+  await page.screenshot({ path: output + '/card-arts-1440.png' });
+  await page.keyboard.press('Escape');
+  await artOnly.waitFor({ state: 'detached' });
+  checks.cardArtsOnly = true;
   // ---- Table view (#243): the server orders the whole section, «Колонки», «Карта», «Код DBF» ----
   const tableRows = () =>
     page.evaluate(() =>

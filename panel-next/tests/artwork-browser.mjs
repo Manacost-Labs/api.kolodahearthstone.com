@@ -70,7 +70,7 @@ export default async function verify(page, root, output) {
     await page.setViewportSize({ width: 1440, height: 760 });
 
     // 1. Working art: every tile, including those far below the first screen, shows its picture.
-    await load('view=grid&per_page=50');
+    await load('card_type=hero_skin&view=grid&per_page=50');
     const total = await tiles().count();
     ensure(total >= 20, 'fixture catalogue is too short for a scroll test: ' + total);
     ensure(
@@ -88,7 +88,7 @@ export default async function verify(page, root, output) {
 
     // 2. The first link is 404, the second works: every tile shows the second one.
     mode.art = '404';
-    await load('view=grid&per_page=50');
+    await load('card_type=hero_skin&view=grid&per_page=50');
     await scrollThrough();
     await page.waitForTimeout(1500);
     await page.screenshot({ path: output + '/artwork-404-then-200.png' });
@@ -100,7 +100,7 @@ export default async function verify(page, root, output) {
 
     // 3. Every link is 404: «Нет изображения» on every tile, nothing is left loading.
     mode.card = '404';
-    await load('view=grid&per_page=50');
+    await load('card_type=hero_skin&view=grid&per_page=50');
     await scrollThrough();
     await waitFor(
       n => document.querySelectorAll('.card-tile .artwork[data-state="missing"]').length === n,
@@ -118,7 +118,7 @@ export default async function verify(page, root, output) {
     mode.art = 'ok';
     mode.card = 'ok';
     mode.artDelay = 3000;
-    await load('view=grid&per_page=50');
+    await load('card_type=hero_skin&view=grid&per_page=50');
     await page.waitForTimeout(1200);
     ensure((await page.locator('.art-empty').count()) === 0, 'slow: «Нет изображения» during loading');
     ensure((await count('loading')) > 0, 'slow: no shimmer while the picture is on its way');
@@ -133,7 +133,7 @@ export default async function verify(page, root, output) {
     // 5. Broken pictures on one page do not leave «Нет изображения» on the next page.
     mode.art = '404';
     mode.card = '404';
-    await load('view=grid&per_page=15');
+    await load('card_type=hero_skin&view=grid&per_page=15');
     await waitFor(
       () => document.querySelectorAll('.card-tile .artwork[data-state="missing"]').length > 0,
       null,
@@ -149,6 +149,24 @@ export default async function verify(page, root, output) {
     });
     ensure((await page.locator('.art-empty').count()) === 0, 'next page: stale «Нет изображения»');
     checks.pageChangeClean = true;
+
+    // 6. A card shows its art and never falls back to the finished card, in any view or in the window.
+    for (const art of ['ok', '404']) {
+      mode.art = art;
+      hits.art = 0;
+      hits.card = 0;
+      for (const view of ['grid', 'list', 'tiles']) {
+        await load('view=' + view);
+        await page.waitForTimeout(500);
+      }
+      await load('view=grid&card=BG_FIXTURE_1');
+      await page.locator('.inspector-art').waitFor();
+      await page.waitForTimeout(500);
+      ensure(hits.art > 0, 'cards: the art was not requested');
+      ensure(hits.card === 0, 'cards: a finished card was requested, art ' + art + ': ' + hits.card);
+      if (art === 'ok') await page.screenshot({ path: output + '/card-art-only.png' });
+    }
+    checks.cardsShowArtOnly = true;
 
     ensure(pageErrors.length === 0, 'uncaught errors: ' + pageErrors.join('; '));
     checks.noErrors = true;

@@ -58,6 +58,8 @@ export function cardMedia(row: Row, render?: MediaRender | null): MediaItem[] {
       row.local_wiki_full_art_url,
       row.wiki_full_art_url,
       row.hero_full_art_url,
+      row.art_image_url,
+      row.local_full_art_url,
     ),
     horizontal: list(row.horizontal_image_url, row.local_crop_image_url, row.crop_image_url),
     golden: list(

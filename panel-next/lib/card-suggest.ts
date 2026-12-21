@@ -41,7 +41,7 @@ interface CatalogRow {
   name?: { ru?: unknown; en?: unknown };
   mana_cost?: unknown;
   card_type?: { slug?: unknown };
-  images?: { card?: unknown };
+  images?: { horizontal?: unknown };
 }
 
 const str = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
@@ -66,7 +66,7 @@ export function parseSuggestions(payload: unknown): CardSuggestion[] {
       cardId: str(row?.card_id),
       cost: row?.mana_cost === null || row?.mana_cost === undefined || !Number.isFinite(cost) ? null : cost,
       type: typeNames[type] ?? '',
-      image: mediaUrl(row?.images?.card),
+      image: mediaUrl(row?.images?.horizontal),
     });
     if (result.length >= maxSuggestions) break;
   }
