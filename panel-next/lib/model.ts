@@ -1,4 +1,5 @@
 import { cardTypeLabels, parseDate, slugLabel, tribeLabels } from './format.ts';
+import { artRow, isArtPath, showsRenders } from './card-artwork.ts';
 import type { Row } from './types.ts';
 export const text = (value: unknown, fallback = '—'): string =>
   value === null || value === undefined || value === ''
@@ -52,21 +53,25 @@ export function normalizedCard(row: Row, cardType: string, tribes: Record<string
   const id = text(row.card_id || row.hero_card_id || row.skin_id || row.pet_id || row.id);
   // Each category stores art under its own column (see panel/sql/schema.mysql.sql); the curated
   // horizontal art keeps priority, the hero, timewarped and pet columns only fill a missing thumbnail.
+  // A card has no render here, only its arts (see card-artwork.ts).
+  const pictures = artRow(row, cardType);
   const art = mediaUrl(
-    row.art_image ||
-      row.full_art_url ||
-      row.local_crop_image_url ||
-      row.crop_image_url ||
-      row.horizontal_image_url ||
-      row.local_image_url ||
-      row.static_image_url ||
-      row.card_image ||
-      row.image_url ||
-      row.hero_full_art_url ||
-      row.art_image_url ||
-      row.hero_image_url ||
-      row.card_image_url ||
-      row.portrait_url,
+    pictures.art_image ||
+      pictures.full_art_url ||
+      pictures.local_crop_image_url ||
+      pictures.crop_image_url ||
+      pictures.horizontal_image_url ||
+      pictures.local_image_url ||
+      pictures.static_image_url ||
+      pictures.card_image ||
+      pictures.image_url ||
+      pictures.hero_full_art_url ||
+      pictures.art_image_url ||
+      pictures.hero_image_url ||
+      pictures.card_image_url ||
+      pictures.portrait_url ||
+      pictures.local_full_art_url ||
+      pictures.local_wiki_full_art_url,
   );
   const tribe = row.creature_type
     ? tribes[text(row.creature_type, '')] || slugLabel(tribeLabels, row.creature_type)
@@ -74,12 +79,12 @@ export function normalizedCard(row: Row, cardType: string, tribes: Record<string
   const images = [
     art,
     mediaUrl(
-      row.card_image ||
-        row.local_image_url ||
-        row.image_url ||
-        row.card_image_url ||
-        row.hero_image_url ||
-        row.wiki_image_url,
+      pictures.card_image ||
+        pictures.local_image_url ||
+        pictures.image_url ||
+        pictures.card_image_url ||
+        pictures.hero_image_url ||
+        pictures.wiki_image_url,
     ),
   ]
     .filter(Boolean)
@@ -211,9 +216,10 @@ export function deckTile(row: Row, cardType = 'constructed') {
 export function tileNameScale(name: string): number {
   return Math.round(Math.min(1, Math.max(0.72, 18 / Math.max(1, [...name].length))) * 100) / 100;
 }
-export function imagesFrom(row: Row): { label: string; url: string }[] {
+export function imagesFrom(row: Row, cardType?: string): { label: string; url: string }[] {
   const images: { label: string; url: string }[] = [];
   const seen = new Set<string>();
+  const artOnly = !showsRenders(cardType);
   function visit(value: unknown, name: string, depth: number) {
     if (depth > 5) return;
     if (typeof value === 'string') {
@@ -222,6 +228,7 @@ export function imagesFrom(row: Row): { label: string; url: string }[] {
         url &&
         /(?:image|art|portrait|crop|file_url|animated|golden|framed|horizontal)/i.test(name) &&
         !/\.(?:mp3|ogg|wav)(?:\?|$)/i.test(url) &&
+        (!artOnly || isArtPath(name)) &&
         !seen.has(url)
       ) {
         seen.add(url);

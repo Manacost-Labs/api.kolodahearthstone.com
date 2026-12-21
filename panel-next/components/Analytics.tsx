@@ -1,6 +1,7 @@
 'use client';
-import { useEffect, useRef, useState, useTransition } from 'react';
+import { useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
+import { withoutRenders } from '@/lib/card-artwork';
 import { extraLabel, formatNumber, toneOf } from '@/lib/format';
 import { maxPage, pageNumber, statsPageSize } from '@/lib/analytics-query';
 import type { Freshness } from '@/lib/freshness';
@@ -30,7 +31,7 @@ import { StatsFilters } from './stats/StatsFilters';
 import { StatsPager } from './stats/StatsPager';
 import './stats/stats-error.css';
 export function Analytics({
-  data,
+  data: source,
   modules,
   module,
   query,
@@ -49,6 +50,8 @@ export function Analytics({
   /** The note shared with the Overview tile; the warning shows only when `stale`. */
   freshness?: Freshness | null;
 }) {
+  // Tables, tiles and record details of the statistics draw arts and portraits, not finished cards.
+  const data = useMemo(() => withoutRenders(source), [source]);
   const router = useRouter();
   const [pending, start] = useTransition();
   const [selected, setSelected] = useState<Row | null>(null);

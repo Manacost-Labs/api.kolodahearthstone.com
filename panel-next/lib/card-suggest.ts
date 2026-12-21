@@ -3,7 +3,6 @@
 //
 // The suggested value is the RUSSIAN name: the statistics module looks the name up verbatim, and about 99 %
 // of the stored card history rows (hs_parses.db `card_popularity_history`) carry the Russian name.
-import { mediaUrl } from './model.ts';
 
 export const minQueryLength = 2;
 export const debounceMs = 200;
@@ -19,7 +18,6 @@ export interface CardSuggestion {
   cardId: string;
   cost: number | null;
   type: string;
-  image: string;
 }
 
 const typeNames: Record<string, string> = {
@@ -41,7 +39,6 @@ interface CatalogRow {
   name?: { ru?: unknown; en?: unknown };
   mana_cost?: unknown;
   card_type?: { slug?: unknown };
-  images?: { card?: unknown };
 }
 
 const str = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
@@ -66,7 +63,6 @@ export function parseSuggestions(payload: unknown): CardSuggestion[] {
       cardId: str(row?.card_id),
       cost: row?.mana_cost === null || row?.mana_cost === undefined || !Number.isFinite(cost) ? null : cost,
       type: typeNames[type] ?? '',
-      image: mediaUrl(row?.images?.card),
     });
     if (result.length >= maxSuggestions) break;
   }

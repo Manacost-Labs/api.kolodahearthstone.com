@@ -1,14 +1,17 @@
 'use client';
 import { useEffect, useState } from 'react';
 import {
+  archivedHistoryImage,
   type CardHistoryData,
+  type HistoryVersion,
   dataVersions,
   historyChanges,
   historyFeed,
   latestDataChange,
   versionLabeler,
 } from '@/lib/card-history';
-import { fieldLabel, formatLocalDateTime } from '@/lib/format';
+import { isArtField, showsRenders } from '@/lib/card-artwork';
+import { fieldLabel, formatLocalDateTime, inferKind } from '@/lib/format';
 import { Time, Value } from './ui';
 import { HistoryImage } from './HistoryImage';
 import './card-history.css';
@@ -99,6 +102,12 @@ export function CardHistory({
   const changes =
     oldVersion && newVersion ? historyChanges(oldVersion.snapshot, newVersion.snapshot, !dataOnly) : [];
   const feed = historyFeed(loaded, fieldLabel);
+  // Card renders are not drawn: a card gets «До / После» only when its archived art differs between the versions.
+  const comparable = (older: HistoryVersion, newer: HistoryVersion) =>
+    showsRenders(entity) ||
+    archivedHistoryImage(older, entity)?.url !== archivedHistoryImage(newer, entity)?.url;
+  const kindOf = (key: string) =>
+    !showsRenders(entity) && inferKind(key) === 'image' && !isArtField(key) ? 'link' : undefined;
   const startedAt = data?.coverage?.first_observed_at || loaded[loaded.length - 1]?.observed_at || '';
   const singleVersion = !!data && !hasMore && loaded.length === 1;
   const showMore = (
@@ -195,12 +204,14 @@ export function CardHistory({
                     </li>
                   ))}
                 </ul>
-                {entry.previous && entry.changes.some(change => change.kind === 'image') && (
-                  <div className="history-image-comparison">
-                    <HistoryImage version={entry.previous} label="До" />
-                    <HistoryImage version={entry.version} label="После" />
-                  </div>
-                )}
+                {entry.previous &&
+                  entry.changes.some(change => change.kind === 'image') &&
+                  comparable(entry.previous, entry.version) && (
+                    <div className="history-image-comparison">
+                      <HistoryImage entity={entity} version={entry.previous} label="До" />
+                      <HistoryImage entity={entity} version={entry.version} label="После" />
+                    </div>
+                  )}
               </li>
             ))}
           </ul>
@@ -258,10 +269,12 @@ export function CardHistory({
           </div>
           {oldVersion && newVersion && (
             <section aria-label="Различия версий">
-              <div className="history-image-comparison">
-                <HistoryImage version={oldVersion} label="До" />
-                <HistoryImage version={newVersion} label="После" />
-              </div>
+              {comparable(oldVersion, newVersion) && (
+                <div className="history-image-comparison">
+                  <HistoryImage entity={entity} version={oldVersion} label="До" />
+                  <HistoryImage entity={entity} version={newVersion} label="После" />
+                </div>
+              )}
               <p>
                 {versionLabel(oldVersion)} → {versionLabel(newVersion)}
               </p>
@@ -283,10 +296,10 @@ export function CardHistory({
                         <tr key={change.key}>
                           <th scope="row">{fieldLabel(change.key)}</th>
                           <td>
-                            <Value value={change.before} name={change.key} />
+                            <Value value={change.before} name={change.key} kind={kindOf(change.key)} />
                           </td>
                           <td>
-                            <Value value={change.after} name={change.key} />
+                            <Value value={change.after} name={change.key} kind={kindOf(change.key)} />
                           </td>
                         </tr>
                       ))}

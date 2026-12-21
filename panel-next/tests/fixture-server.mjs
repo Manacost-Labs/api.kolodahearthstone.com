@@ -703,7 +703,7 @@ export const server = http.createServer(async (req, res) => {
             name: nameOf(row),
             card_id: row.card_id,
             dbf: row.dbf,
-            image: row.art_image || row.card_image || '',
+            image: row.art_image || '',
           })),
         },
       });
@@ -723,15 +723,19 @@ export const server = http.createServer(async (req, res) => {
   if (action === 'analytics_registry') return send({ ok: true, modules: registry.modules });
   const type = input.get('card_type') || '';
   const perPage = Math.max(1, Number(input.get('per_page') || 8));
-  const filtered = (
-    type === 'constructed' ? [...constructedRows, ...rows, ...(input.get('q') ? [plainRow] : [])] : rows
-  ).filter(
-    row =>
-      (!input.get('q') ||
-        (row.name + ' ' + row.card_id).toLowerCase().includes(input.get('q').toLowerCase())) &&
-      (!input.get('creature_type') || row.creature_type === input.get('creature_type')) &&
-      (!input.get('tier') || row.tavern_tier === Number(input.get('tier'))),
-  );
+  const filtered =
+    // «Монетки» answer the same rows: a section that keeps every picture, for the gallery and language scenarios.
+    (
+      ['constructed', 'coin'].includes(type)
+        ? [...constructedRows, ...rows, ...(input.get('q') ? [plainRow] : [])]
+        : rows
+    ).filter(
+      row =>
+        (!input.get('q') ||
+          (row.name + ' ' + row.card_id).toLowerCase().includes(input.get('q').toLowerCase())) &&
+        (!input.get('creature_type') || row.creature_type === input.get('creature_type')) &&
+        (!input.get('tier') || row.tavern_tier === Number(input.get('tier'))),
+    );
   // `sort`/`dir` as panel/lib/catalog_sort.php reads them: a whitelisted column, empty values last in both directions.
   const sortFields = {
     name: row => row.name_ru || row.name,

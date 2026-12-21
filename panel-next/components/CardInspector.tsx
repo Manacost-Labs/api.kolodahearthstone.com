@@ -8,6 +8,7 @@ import { CaretRightIcon } from '@phosphor-icons/react/dist/ssr/CaretRight';
 import { ChartBarIcon } from '@phosphor-icons/react/dist/ssr/ChartBar';
 import { PencilSimpleIcon } from '@phosphor-icons/react/dist/ssr/PencilSimple';
 import { cardDetail } from '@/lib/card-detail';
+import { artRow, showsRenders } from '@/lib/card-artwork';
 import { cardMedia } from '@/lib/card-media';
 import { fallbackNote, missingNote, shownLang, type CardLang } from '@/lib/card-locale';
 import { parseCardText } from '@/lib/card-text';
@@ -104,11 +105,16 @@ export function CardInspector({
   const translated = entry.state === 'ok' ? entry : null;
   const shown = shownLang(lang, entry) ?? lang;
   const title = translated ? translated.value.name : detail.name;
-  // The render in the chosen language leads the gallery; the other versions are not localised.
+  // A card shows its arts; for a hero, skin, pet or coin the render in the chosen language leads the gallery.
   const media = useMemo(
     () =>
-      cardMedia(row, translated?.value.renderUrl ? { url: translated.value.renderUrl, lang: shown } : null),
-    [row, translated, shown],
+      cardMedia(
+        artRow(row, cardType),
+        showsRenders(cardType) && translated?.value.renderUrl
+          ? { url: translated.value.renderUrl, lang: shown }
+          : null,
+      ),
+    [row, cardType, translated, shown],
   );
   const subtitle = translated ? { value: detail.name, lang: 'ru' } : { value: detail.nameEn, lang: 'en' };
   const mainText = translated
@@ -288,7 +294,7 @@ export function CardInspector({
               </div>
             </div>
             <section className="inspector-more" aria-label="Все поля, изображения и JSON API">
-              <RecordTabs row={row} apiBase={apiBase} withHistory={false} cardFields />
+              <RecordTabs row={row} cardType={cardType} apiBase={apiBase} withHistory={false} cardFields />
             </section>
             <footer className="inspector-footer">
               {(onPrev || onNext) && (

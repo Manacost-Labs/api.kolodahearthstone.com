@@ -216,6 +216,7 @@ export default async function verify(page, root, output) {
 
     // 11. 390 px: the open list does not widen the page.
     await open('card', 390);
+    await page.getByRole('button', { name: 'Фильтры', exact: true }).click();
     await field().click();
     await field().pressSequentially('тал', { delay: 30 });
     await options().first().waitFor();

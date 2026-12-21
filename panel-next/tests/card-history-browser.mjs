@@ -123,10 +123,10 @@ export default async function verify(page, root, output, fixtures) {
       ensure(!textRow.includes(mark), 'markup in the text change: ' + mark);
     ensure(textRow.includes('дает 3 здоровья'), 'plain text after: ' + textRow);
     checks.feed = true;
-    equal(await page.locator('.history-feed .history-image').count(), 2, 'before and after picture');
-    await page.locator('.history-feed .history-image-comparison').scrollIntoViewIfNeeded();
+    // The archive of a card holds its render: the feed names the change and draws no picture.
+    equal(await page.locator('.history-image').count(), 0, 'a card render in the history');
     await page.screenshot({ path: output + '/history-feed-1440.png' });
-    checks.images = true;
+    checks.noCardRenders = true;
 
     // ---- the comparison is still there ---------------------------------------------------------
     await page.getByRole('button', { name: 'Сравнить версии' }).click();
