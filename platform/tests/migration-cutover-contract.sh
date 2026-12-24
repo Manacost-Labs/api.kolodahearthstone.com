@@ -65,6 +65,9 @@ assert_contains scripts/bootstrap-shadow.php \
 assert_contains scripts/bootstrap-shadow.php \
   "sqlite://.*analyticsSnapshot" \
   'pgloader must read the sanitized snapshot instead of the live API database'
+assert_contains scripts/bootstrap-shadow.php \
+  'prefetch rows = 1000' \
+  'the default pgloader queue holds whole catalogue tables and exhausts its heap'
 assert_contains scripts/sync-shadow.php \
   'DROP SCHEMA IF EXISTS catalog_stage CASCADE' \
   'each synchronization must remove stale catalogue staging tables'

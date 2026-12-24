@@ -287,21 +287,19 @@ BEGIN
               INTO key_condition
               FROM unnest(primary_keys) WITH ORDINALITY AS keys(key_name, key_position);
 
-            -- The catalogue replaces provisional blizzard:<dbf> card ids with
-            -- canonical ids. Remove only obsolete identities that collide on
-            -- dbf before the upsert; the normal snapshot cleanup would remove
-            -- these same rows afterwards, too late for the unique dbf index.
-            -- A source that still contains the old card_id must fail instead
-            -- of silently choosing between two authoritative identities.
-            IF target_schema = 'catalog' AND table_record.table_name = 'constructed_cards' THEN
-                DELETE FROM catalog.constructed_cards AS target
-                USING catalog_stage.constructed_cards AS source
-                WHERE target.dbf = source.dbf
-                  AND target.card_id <> source.card_id
-                  AND NOT EXISTS (
-                      SELECT 1 FROM catalog_stage.constructed_cards AS retained
-                      WHERE retained.card_id = target.card_id
-                  );
+            -- Remove rows whose key left the source before the upsert, not after
+            -- it. The catalogue replaces provisional blizzard:<dbf> ids with
+            -- canonical ones and recreates rows under new surrogate ids, so the
+            -- obsolete row still holds the unique value the new row needs.
+            -- When both keys are still in the source the upsert must fail
+            -- instead of silently choosing between two authoritative identities.
+            IF NOT format('%s.%s', target_schema, table_record.table_name) = ANY(append_only_tables) THEN
+                EXECUTE format(
+                    'DELETE FROM %I.%I AS target WHERE NOT EXISTS ('
+                    'SELECT 1 FROM %I.%I AS source WHERE %s)',
+                    target_schema, table_record.table_name,
+                    source_schema, table_record.table_name, key_condition
+                );
             END IF;
 
             IF update_list IS NULL THEN
@@ -320,15 +318,6 @@ BEGIN
                     update_list, update_condition
                 );
             END IF;
-            IF format('%s.%s', target_schema, table_record.table_name) = ANY(append_only_tables) THEN
-                CONTINUE;
-            END IF;
-            EXECUTE format(
-                'DELETE FROM %I.%I AS target WHERE NOT EXISTS ('
-                'SELECT 1 FROM %I.%I AS source WHERE %s)',
-                target_schema, table_record.table_name,
-                source_schema, table_record.table_name, key_condition
-            );
         END LOOP;
     END LOOP;
 END

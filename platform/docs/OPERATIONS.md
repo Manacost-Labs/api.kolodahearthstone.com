@@ -51,9 +51,16 @@ directly bypasses the shared scheduling lock. PostgreSQL is backed up daily;
 validated backups are kept for 14 days. Direct MariaDB/SQLite bootstrap into
 the target schemas remains manual; the scheduled shadow job instead loads
 staging schemas and merges them transactionally, followed by `verify-data.php`.
-The catalogue merge removes only obsolete card identities that collide on dbf
-before inserting canonical identities. It retains the existing authoritative
-snapshot and append-only history rules and rolls back on inconsistent input.
+The catalogue merge first removes rows whose primary key left the source, then
+upserts, so a card that got its permanent id can take over the unique `dbf` of
+its provisional `blizzard:<dbf>` row. Append-only history tables skip the
+removal. If both keys are still in the source and collide on a unique value, the
+merge rolls back instead of choosing one.
+
+The catalogue load limits pgloader to `prefetch rows = 1000`. Its default queue
+of 100000 rows held whole tables in memory: peak use was about 3.7 GB of the 4 GB
+Lisp heap and loads failed with `Heap exhausted during garbage collection`; with
+the limit it is about 1.2 GB.
 
 ## Incremental SQLite shadow transfer
 

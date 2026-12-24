@@ -42,6 +42,7 @@ The normalized statistics contract is documented in
 |---|---|
 | `scripts/apply-migrations.sh [--dry-run]` | Create/update the `hs_data` database; applies each `sql/NNN_*.sql` once via `platform.schema_migrations`, so re-runs are safe |
 | `tests/statistics-retention.test.py` | Thin and rewrite game statistics in a throwaway PostgreSQL (`make platform-migrations-check`, CI) |
+| `tests/catalog-merge.test.py` | Run the catalogue merge of `sync-shadow.php` in a throwaway PostgreSQL (`make platform-migrations-check`, CI) |
 | `tests/migrations-idempotency.sh` | Apply all migrations to a throwaway PostgreSQL and require a no-op re-run (`make platform-migrations-check`, CI) |
 | `scripts/bootstrap-shadow.php all` | Copy MariaDB and SQLite into PostgreSQL |
 | `scripts/import-datasets.php` | Import validated parser JSON snapshots as JSONB |
