@@ -210,6 +210,25 @@ Environment=HS_DATA_THIN_BATCH=0
 
 After `drop-old`, removed snapshots come from a backup or from `raw.datasets`.
 
+## Catch up after a long shadow outage
+
+A scheduled shadow run must finish its merge in 15 minutes. After an outage of
+several weeks that is not enough: the merge times out, rolls back and repeats
+forever. In December 2026 a backlog of 13 million rows took about 20 minutes to
+merge, most of it in the indexes of `analytics.card_popularity_history`.
+Run the same synchronization once with a 2 hour merge limit and a 3 hour budget.
+Stop both timers, because other jobs wait only 15 minutes for the shared lock,
+and do not overlap the 03:20 UTC backup:
+
+```bash
+sudo systemctl stop hs-data-platform-import.timer hs-data-platform-shadow-sync.timer
+sudo /srv/hs-data-platform/scripts/run-scheduled-sync catch-up
+sudo systemctl start hs-data-platform-import.timer hs-data-platform-shadow-sync.timer
+```
+
+It is one transaction: until it commits the API reads the old rows, and a
+failure changes nothing. Success prints `Atomic shadow synchronization completed.`
+
 ## Shared sync lock and media offload
 
 `/run/hs-data-platform-sync/sync.lock` serialises `run-scheduled-sync`

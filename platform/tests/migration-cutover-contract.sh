@@ -93,6 +93,9 @@ assert_contains scripts/sync-shadow.php \
 assert_contains scripts/sync-shadow.php \
   '= ANY\(authoritative_replace_tables\)' \
   'authoritative replacement must run before generic primary-key upsert'
+assert_contains scripts/sync-shadow.php \
+  "SET LOCAL work_mem = '512MB'" \
+  'large merge joins must stay in memory instead of rewriting target pages in random order'
 assert_not_contains scripts/merge-analytics.sql \
   'BETWEEN c\.bucket' \
   'a range test compares every target row with every changed chunk and times out on a backlog'

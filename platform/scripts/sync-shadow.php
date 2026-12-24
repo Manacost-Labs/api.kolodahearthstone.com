@@ -72,6 +72,9 @@ BEGIN;
 SET LOCAL session_replication_role = replica;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '15min';
+-- With the server's 4 MB default a large join splits into batches and touches
+-- the target pages in random order, rewriting each page many times.
+SET LOCAL work_mem = '512MB';
 
 -- MySQL's unsigned foreign key becomes numeric in pgloader. Version identifiers
 -- use the same signed bigint contract as the mirrored parent table; an overflow
@@ -329,6 +332,13 @@ DROP SCHEMA analytics_stage CASCADE;
 DROP SCHEMA analytics_sync_stage CASCADE;
 COMMIT;
 SQL;
+    // A backlog of several weeks cannot merge within the scheduled limit.
+    if (in_array('--catch-up', $argv, true)) {
+        $mergeSql = str_replace("statement_timeout = '15min'", "statement_timeout = '2h'", $mergeSql, $timeouts);
+        if ($timeouts !== 1) {
+            throw new RuntimeException('Expected exactly one merge statement timeout');
+        }
+    }
     $analyticsMergeSql = file_get_contents(__DIR__ . '/merge-analytics.sql');
     if (!is_string($analyticsMergeSql) || $analyticsMergeSql === '') {
         throw new RuntimeException('Analytics merge SQL is missing');

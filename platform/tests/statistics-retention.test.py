@@ -404,6 +404,11 @@ class Schedule(unittest.TestCase):
     def test_compact_is_a_separate_manual_job(self):
         self.assertEqual([['statistics-retention.py', 'compact']], self.sync.STEPS['compact'])
 
+    def test_catch_up_is_the_shadow_sync_with_a_longer_budget(self):
+        self.assertEqual([['sync-shadow.php']], self.sync.STEPS['shadow'])
+        self.assertEqual([['sync-shadow.php', '--catch-up']], self.sync.STEPS['catch-up'])
+        self.assertGreater(self.sync.RUN_TIMEOUT['catch-up'], self.sync.RUN_TIMEOUT['shadow'])
+
     def test_every_job_has_a_budget_and_existing_executables(self):
         self.assertEqual(set(self.sync.STEPS), set(self.sync.RUN_TIMEOUT))
         for steps in self.sync.STEPS.values():
