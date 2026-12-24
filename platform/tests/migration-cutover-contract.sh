@@ -65,6 +65,9 @@ assert_contains scripts/bootstrap-shadow.php \
 assert_contains scripts/bootstrap-shadow.php \
   "sqlite://.*analyticsSnapshot" \
   'pgloader must read the sanitized snapshot instead of the live API database'
+assert_contains scripts/bootstrap-shadow.php \
+  'prefetch rows = 1000' \
+  'the default pgloader queue holds whole catalogue tables and exhausts its heap'
 assert_contains scripts/sync-shadow.php \
   'DROP SCHEMA IF EXISTS catalog_stage CASCADE' \
   'each synchronization must remove stale catalogue staging tables'
@@ -90,6 +93,12 @@ assert_contains scripts/sync-shadow.php \
 assert_contains scripts/sync-shadow.php \
   '= ANY\(authoritative_replace_tables\)' \
   'authoritative replacement must run before generic primary-key upsert'
+assert_contains scripts/sync-shadow.php \
+  "SET LOCAL work_mem = '512MB'" \
+  'large merge joins must stay in memory instead of rewriting target pages in random order'
+assert_not_contains scripts/merge-analytics.sql \
+  'BETWEEN c\.bucket' \
+  'a range test compares every target row with every changed chunk and times out on a backlog'
 assert_contains scripts/verify-platform.sh \
   "public_status.* == '302'.*public_status.* == '307'" \
   'the protected panel root must be monitored as a GitHub OAuth redirect'

@@ -15,11 +15,13 @@ import uuid
 PLATFORM_DIR = Path('/srv/hs-data-platform')
 LOCK_DIR = Path('/run/hs-data-platform-sync')
 LOCK_WAIT_SECONDS = 900
-RUN_TIMEOUT = {'import': 1200, 'shadow': 1800, 'compact': 3600}
+RUN_TIMEOUT = {'import': 1200, 'shadow': 1800, 'catch-up': 10800, 'compact': 3600}
 STEPS = {
     'import': [['import-datasets.php'], ['import-statistics.php'], ['import-bg-matches.py'],
                ['index-media-assets.php'], ['statistics-retention.py', 'thin']],
     'shadow': [['sync-shadow.php']],
+    # Manual only: the shadow sync after a long outage (OPERATIONS.md).
+    'catch-up': [['sync-shadow.php', '--catch-up']],
     # Manual only: rewrites the statistics table to return disk space (OPERATIONS.md).
     'compact': [['statistics-retention.py', 'compact']],
 }
@@ -123,7 +125,7 @@ def stop_group(process):
 
 def main(job):
     if job not in RUN_TIMEOUT:
-        print('Usage: run-scheduled-sync import|shadow|compact', file=sys.stderr)
+        print('Usage: run-scheduled-sync import|shadow|catch-up|compact', file=sys.stderr)
         return 64
     if os.geteuid() != 0:
         raise RuntimeError('Run scheduled synchronization as root')

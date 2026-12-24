@@ -51,9 +51,17 @@ directly bypasses the shared scheduling lock. PostgreSQL is backed up daily;
 validated backups are kept for 14 days. Direct MariaDB/SQLite bootstrap into
 the target schemas remains manual; the scheduled shadow job instead loads
 staging schemas and merges them transactionally, followed by `verify-data.php`.
-The catalogue merge removes only obsolete card identities that collide on dbf
-before inserting canonical identities. It retains the existing authoritative
-snapshot and append-only history rules and rolls back on inconsistent input.
+The catalogue merge first removes rows whose primary key left the source, then
+upserts, so a card that got its permanent id can take over the unique `dbf` of
+its provisional `blizzard:<dbf>` row. Append-only history tables skip the
+removal. One case still stops the merge: two cards that both stay in the source
+exchange a unique value, for example `dbf`. The run fails with `duplicate key
+value`, changes nothing, and repeats until the target rows are corrected.
+
+The catalogue load limits pgloader to `prefetch rows = 1000`. Its default queue
+of 100000 rows held whole tables in memory: peak use was about 3.7 GB of the 4 GB
+Lisp heap and loads failed with `Heap exhausted during garbage collection`; with
+the limit it is about 1.2 GB.
 
 ## Incremental SQLite shadow transfer
 
@@ -86,7 +94,8 @@ still commit together. `platform.analytics_shadow_state` and
 A failed stage or merge does not advance the checkpoints.
 
 The merge updates only different canonical rows. Authoritative tables reconcile
-missing keys within changed or removed ranges; the ten existing history tables
+missing keys within changed or removed ranges (matched by range number, so the
+check stays fast after a long outage); the ten existing history tables
 retain rows no longer present in SQLite. Identical history row counts no longer
 hide source corrections. Existing `verify-data.php` count/lag checks remain
 in place; they can still report a target-ahead history mismatch after a source
@@ -200,6 +209,42 @@ Environment=HS_DATA_THIN_BATCH=0
 ```
 
 After `drop-old`, removed snapshots come from a backup or from `raw.datasets`.
+
+## Catch up after a long shadow outage
+
+A scheduled shadow run must finish its merge in 15 minutes. After an outage of
+several weeks that is not enough: the merge times out, rolls back and repeats
+forever. In December 2026 a backlog of 13 million rows took about 20 minutes to
+merge, most of it in the indexes of `analytics.card_popularity_history`.
+Run the same synchronization once with a 2 hour merge limit and a 3 hour budget:
+
+- Start it only after the 03:20 UTC backup has finished, and early enough to end
+  before the next one. A `pg_dump` that starts during the merge makes it fail
+  with a deadlock and roll back.
+- Do not deploy until it ends: it reads the scripts while it runs, and a
+  migration on the same tables would wait for the merge and block API reads.
+- Stop the services as well as the timers. A running job keeps the shared lock,
+  and `catch-up` gives up after 15 minutes with exit code 75.
+
+```bash
+sudo systemctl stop hs-data-platform-import.timer hs-data-platform-shadow-sync.timer
+sudo systemctl stop hs-data-platform-import.service hs-data-platform-shadow-sync.service
+# a separate unit survives a dropped SSH session
+sudo systemd-run --unit=hs-data-platform-catch-up --wait \
+  -p KillMode=mixed -p TimeoutStopSec=90s \
+  -p StandardOutput=append:/var/log/hs-data-platform/shadow-sync.log \
+  -p StandardError=append:/var/log/hs-data-platform/shadow-sync.log \
+  /srv/hs-data-platform/scripts/run-scheduled-sync catch-up
+# check the result below, then:
+sudo systemctl start hs-data-platform-import.timer hs-data-platform-shadow-sync.timer
+```
+
+The merge is one transaction, and the API reads the old rows until it commits.
+In the log, `analytics_delta_completed` means it committed, and
+`Atomic shadow synchronization completed.` means the final verification passed
+too. With the first line but not the second, the data is in place and only a
+count differed, usually because a parser wrote during the merge; the next
+scheduled run settles it. Without the first line nothing changed.
 
 ## Shared sync lock and media offload
 

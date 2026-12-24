@@ -72,6 +72,9 @@ BEGIN;
 SET LOCAL session_replication_role = replica;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '15min';
+-- With the server's 4 MB default a large join splits into batches and touches
+-- the target pages in random order, rewriting each page many times.
+SET LOCAL work_mem = '512MB';
 
 -- MySQL's unsigned foreign key becomes numeric in pgloader. Version identifiers
 -- use the same signed bigint contract as the mirrored parent table; an overflow
@@ -287,21 +290,19 @@ BEGIN
               INTO key_condition
               FROM unnest(primary_keys) WITH ORDINALITY AS keys(key_name, key_position);
 
-            -- The catalogue replaces provisional blizzard:<dbf> card ids with
-            -- canonical ids. Remove only obsolete identities that collide on
-            -- dbf before the upsert; the normal snapshot cleanup would remove
-            -- these same rows afterwards, too late for the unique dbf index.
-            -- A source that still contains the old card_id must fail instead
-            -- of silently choosing between two authoritative identities.
-            IF target_schema = 'catalog' AND table_record.table_name = 'constructed_cards' THEN
-                DELETE FROM catalog.constructed_cards AS target
-                USING catalog_stage.constructed_cards AS source
-                WHERE target.dbf = source.dbf
-                  AND target.card_id <> source.card_id
-                  AND NOT EXISTS (
-                      SELECT 1 FROM catalog_stage.constructed_cards AS retained
-                      WHERE retained.card_id = target.card_id
-                  );
+            -- Remove rows whose key left the source before the upsert, not after
+            -- it. The catalogue replaces provisional blizzard:<dbf> ids with
+            -- canonical ones and recreates rows under new surrogate ids, so the
+            -- obsolete row still holds the unique value the new row needs.
+            -- Two rows that both stay in the source and exchange a unique value
+            -- still fail in the upsert, which rolls the whole merge back.
+            IF NOT format('%s.%s', target_schema, table_record.table_name) = ANY(append_only_tables) THEN
+                EXECUTE format(
+                    'DELETE FROM %I.%I AS target WHERE NOT EXISTS ('
+                    'SELECT 1 FROM %I.%I AS source WHERE %s)',
+                    target_schema, table_record.table_name,
+                    source_schema, table_record.table_name, key_condition
+                );
             END IF;
 
             IF update_list IS NULL THEN
@@ -320,15 +321,6 @@ BEGIN
                     update_list, update_condition
                 );
             END IF;
-            IF format('%s.%s', target_schema, table_record.table_name) = ANY(append_only_tables) THEN
-                CONTINUE;
-            END IF;
-            EXECUTE format(
-                'DELETE FROM %I.%I AS target WHERE NOT EXISTS ('
-                'SELECT 1 FROM %I.%I AS source WHERE %s)',
-                target_schema, table_record.table_name,
-                source_schema, table_record.table_name, key_condition
-            );
         END LOOP;
     END LOOP;
 END
@@ -340,6 +332,13 @@ DROP SCHEMA analytics_stage CASCADE;
 DROP SCHEMA analytics_sync_stage CASCADE;
 COMMIT;
 SQL;
+    // A backlog of several weeks cannot merge within the scheduled limit.
+    if (in_array('--catch-up', $argv, true)) {
+        $mergeSql = str_replace("statement_timeout = '15min'", "statement_timeout = '2h'", $mergeSql, $timeouts);
+        if ($timeouts !== 1) {
+            throw new RuntimeException('Expected exactly one merge statement timeout');
+        }
+    }
     $analyticsMergeSql = file_get_contents(__DIR__ . '/merge-analytics.sql');
     if (!is_string($analyticsMergeSql) || $analyticsMergeSql === '') {
         throw new RuntimeException('Analytics merge SQL is missing');

@@ -199,13 +199,16 @@ try {
                 $mysql['database'],
             );
 
+            // Catalogue rows reach tens of kilobytes. The default queue of 100000
+            // rows per reader held whole tables and exhausted the 4 GB Lisp heap.
             $specification = <<<PGLOAD
 LOAD DATABASE
      FROM {$sourceUri}
      INTO {$targetUri}
 
  WITH include drop, create tables, create indexes, reset sequences, foreign keys,
-      workers = 4, concurrency = 2, multiple readers per thread, rows per range = 50000
+      workers = 4, concurrency = 2, multiple readers per thread, rows per range = 50000,
+      prefetch rows = 1000
 
  SET PostgreSQL PARAMETERS
      application_name to '{$syncApplication}',
