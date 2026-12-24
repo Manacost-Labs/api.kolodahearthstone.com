@@ -191,9 +191,13 @@ INSERT INTO analytics.game_stat_rows
 SELECT * FROM analytics.game_stat_rows_before_compact ON CONFLICT DO NOTHING;
 ```
 
-The next import would thin them again. To keep them, first set
-`Environment=HS_DATA_THIN_BATCH=0` with
-`sudo systemctl edit hs-data-platform-import.service`, then start the timers.
+The next import would thin them again. To keep them, first switch thinning off
+with `sudo systemctl edit hs-data-platform-import.service`, then start the timers:
+
+```ini
+[Service]
+Environment=HS_DATA_THIN_BATCH=0
+```
 
 After `drop-old`, removed snapshots come from a backup or from `raw.datasets`.
 
