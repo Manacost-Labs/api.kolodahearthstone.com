@@ -82,24 +82,24 @@ function hs_parses_graphs_sanitize_api_url( $url ) {
 	return '' === $url ? hs_parses_graphs_get_default_api_url() : $url;
 }
 
-function hs_parses_graphs_sanitize_archetypes_api_url( $url ) {
-	$url = untrailingslashit( esc_url_raw( $url ) );
+/**
+ * The known service that the address names, or the default one.
+ *
+ * Only the host is read from the request. The scheme, port and path are ours, so
+ * a visitor cannot send the server to another address.
+ */
+function hs_parses_graphs_canonical_translation_base( $url ) {
+	$host    = strtolower( (string) wp_parse_url( (string) $url, PHP_URL_HOST ) );
+	$origins = array(
+		'api.kolodahearthstone.com' => 'https://api.kolodahearthstone.com',
+		'api.decks.hs-manacost.ru'  => 'https://api.decks.hs-manacost.ru',
+	);
 
-	return '' === $url ? hs_parses_graphs_get_default_archetypes_api_url() : $url;
-}
-
-function hs_parses_graphs_is_allowed_translation_host( $url ) {
-	$host = wp_parse_url( $url, PHP_URL_HOST );
-
-	return in_array( $host, array( 'api.kolodahearthstone.com', 'api.blizzcore.ru', '135.125.171.168' ), true );
+	return $origins[ $host ] ?? hs_parses_graphs_get_default_archetypes_api_url();
 }
 
 function hs_parses_graphs_get_archetype_translations_url( $api_url ) {
-	$api_url = hs_parses_graphs_sanitize_archetypes_api_url( $api_url );
-
-	if ( ! hs_parses_graphs_is_allowed_translation_host( $api_url ) ) {
-		$api_url = hs_parses_graphs_get_default_archetypes_api_url();
-	}
+	$api_url = hs_parses_graphs_canonical_translation_base( $api_url );
 
 	return add_query_arg(
 		'base',
@@ -528,11 +528,7 @@ function hs_parses_graphs_fetch_json( $url, $timeout = 20 ) {
 
 function hs_parses_graphs_rest_archetype_translations( WP_REST_Request $request ) {
 	$base = rawurldecode( (string) $request->get_param( 'base' ) );
-	$base = hs_parses_graphs_sanitize_archetypes_api_url( $base );
-
-	if ( ! hs_parses_graphs_is_allowed_translation_host( $base ) ) {
-		$base = hs_parses_graphs_get_default_archetypes_api_url();
-	}
+	$base = hs_parses_graphs_canonical_translation_base( $base );
 
 	$cache_key = 'hs_parses_arch_v2_' . md5( $base );
 	$cached    = get_transient( $cache_key );
