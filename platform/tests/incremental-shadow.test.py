@@ -389,6 +389,17 @@ class IncrementalShadowFixture(unittest.TestCase):
         self.assertEqual(scalar(f"SELECT value FROM analytics.decks WHERE id = {minimum};"), "minimum corrected")
         self.assertEqual(scalar(f"SELECT count(*) FROM analytics.decks WHERE id = {maximum};"), "0")
 
+    def test_negative_keys_are_deleted_from_their_own_range(self) -> None:
+        # -1 and -8192 share range -1, while -8193 opens range -2.
+        self.sync()
+        for key in (-1, -8192, -8193):
+            self.sqlite("INSERT INTO decks VALUES (?, ?)", (key, f"key {key}"))
+        self.sync()
+        self.sqlite("DELETE FROM decks WHERE id IN (-1, -8193)")
+        changed = self.sync()
+        self.assertEqual(report_table(changed, "decks")["chunks_changed"], 2)
+        self.assertEqual(rows("SELECT id FROM analytics.decks ORDER BY id;"), [["-8192"], ["1"]])
+
     def test_history_deletion_is_preserved(self) -> None:
         self.sync()
         self.sqlite("DELETE FROM card_popularity_history WHERE id = 1")

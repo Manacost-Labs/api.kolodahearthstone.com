@@ -216,18 +216,35 @@ A scheduled shadow run must finish its merge in 15 minutes. After an outage of
 several weeks that is not enough: the merge times out, rolls back and repeats
 forever. In December 2026 a backlog of 13 million rows took about 20 minutes to
 merge, most of it in the indexes of `analytics.card_popularity_history`.
-Run the same synchronization once with a 2 hour merge limit and a 3 hour budget.
-Stop both timers, because other jobs wait only 15 minutes for the shared lock,
-and do not overlap the 03:20 UTC backup:
+Run the same synchronization once with a 2 hour merge limit and a 3 hour budget:
+
+- Start it only after the 03:20 UTC backup has finished, and early enough to end
+  before the next one. A `pg_dump` that starts during the merge makes it fail
+  with a deadlock and roll back.
+- Do not deploy until it ends: it reads the scripts while it runs, and a
+  migration on the same tables would wait for the merge and block API reads.
+- Stop the services as well as the timers. A running job keeps the shared lock,
+  and `catch-up` gives up after 15 minutes with exit code 75.
 
 ```bash
 sudo systemctl stop hs-data-platform-import.timer hs-data-platform-shadow-sync.timer
-sudo /srv/hs-data-platform/scripts/run-scheduled-sync catch-up
+sudo systemctl stop hs-data-platform-import.service hs-data-platform-shadow-sync.service
+# a separate unit survives a dropped SSH session
+sudo systemd-run --unit=hs-data-platform-catch-up --wait \
+  -p KillMode=mixed -p TimeoutStopSec=90s \
+  -p StandardOutput=append:/var/log/hs-data-platform/shadow-sync.log \
+  -p StandardError=append:/var/log/hs-data-platform/shadow-sync.log \
+  /srv/hs-data-platform/scripts/run-scheduled-sync catch-up
+# check the result below, then:
 sudo systemctl start hs-data-platform-import.timer hs-data-platform-shadow-sync.timer
 ```
 
-It is one transaction: until it commits the API reads the old rows, and a
-failure changes nothing. Success prints `Atomic shadow synchronization completed.`
+The merge is one transaction, and the API reads the old rows until it commits.
+In the log, `analytics_delta_completed` means it committed, and
+`Atomic shadow synchronization completed.` means the final verification passed
+too. With the first line but not the second, the data is in place and only a
+count differed, usually because a parser wrote during the merge; the next
+scheduled run settles it. Without the first line nothing changed.
 
 ## Shared sync lock and media offload
 
