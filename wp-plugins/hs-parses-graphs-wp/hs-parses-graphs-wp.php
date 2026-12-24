@@ -91,7 +91,7 @@ function hs_parses_graphs_sanitize_archetypes_api_url( $url ) {
 function hs_parses_graphs_is_allowed_translation_host( $url ) {
 	$host = wp_parse_url( $url, PHP_URL_HOST );
 
-	return in_array( $host, array( 'api.kolodahearthstone.com', 'api.blizzcore.ru', '135.125.171.168' ), true );
+	return in_array( $host, array( 'api.kolodahearthstone.com', 'api.decks.hs-manacost.ru', '135.125.171.168' ), true );
 }
 
 function hs_parses_graphs_get_archetype_translations_url( $api_url ) {
