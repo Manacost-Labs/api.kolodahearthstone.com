@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted on 2026-08-07.
+Accepted on 2026-08-07. Amended by
+[ADR-004](004-statistics-retention.md): snapshots older than 14 days are thinned.
 
 ## Context
 

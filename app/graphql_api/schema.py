@@ -1047,7 +1047,10 @@ class Query:
         )
 
     @strawberry.field(
-        description="All stored snapshots for one statistic entity across patches."
+        description=(
+            "Stored snapshots for one statistic entity across patches: every snapshot "
+            "of the last 14 days, the last one of each day before that."
+        )
     )
     async def statistic_history(
         self,

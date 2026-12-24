@@ -25,7 +25,7 @@ to the new hostname first and adopt GraphQL separately.
 | `cards` / `card` | Constructed and Battlegrounds card catalogue |
 | `battlegroundHeroes` | Heroes, hero art, powers, buddies and availability |
 | `statistics` | Normalized statistics for cards, heroes, modes and other entities |
-| `statisticHistory` | Every stored snapshot for one entity, optionally filtered by patch |
+| `statisticHistory` | Stored snapshots for one entity, optionally filtered by patch: every snapshot of the last 14 days, the last one of each UTC day (and patch) before that |
 | `compareStatisticPatches` | Before/after values and deltas for two patches |
 | `archetypes` | Latest archetype data split by rank, format and region |
 | `battlegroundMinions` | Minion performance split by tier, MMR and time range |
