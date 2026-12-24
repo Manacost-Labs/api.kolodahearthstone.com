@@ -11,7 +11,7 @@ Writers must be excluded: run through `run-scheduled-sync` (import, compact).
 
 Environment (defaults target the production platform compose stack):
   PLATFORM_DOCKER, PLATFORM_PSQL_CONTAINER  as in apply-migrations.sh
-  HS_DATA_THIN_BATCH             snapshots deleted per run (5000)
+  HS_DATA_THIN_BATCH             snapshots deleted per run (5000); 0 stops thinning
   HS_DATA_COMPACT_RESERVE_GIB    disk space that must stay free (10)
   HS_DATA_COMPACT_SWAP_ATTEMPTS  tries to get the table for the swap (60)
 """
@@ -35,6 +35,9 @@ CREATE TEMP TABLE expired ON COMMIT DROP AS
 CREATE TEMP TABLE batch ON COMMIT DROP AS
     SELECT snapshot_id FROM expired ORDER BY snapshot_id LIMIT {batch};
 ANALYZE batch;
+-- The planner underestimates how many snapshots the table holds and would scan
+-- all of it; the primary key finds a batch directly.
+SET LOCAL enable_seqscan = off;
 CREATE TEMP TABLE gone ON COMMIT DROP AS
 WITH deleted AS (
     DELETE FROM analytics.game_stat_rows AS stored USING batch
@@ -50,11 +53,14 @@ SELECT jsonb_build_object(
 COMMIT;
 """
 
+# Only snapshots with rows take space; right after `compact` most expired ones have none.
 SPACE = """
 SELECT jsonb_build_object(
     'bytes', pg_total_relation_size('analytics.game_stat_rows'),
-    'snapshots', (SELECT count(*) FROM analytics.game_stat_snapshots),
-    'expired', (SELECT count(*) FROM analytics.expired_game_stat_snapshots()));
+    'snapshots', count(*), 'expired', count(expired.snapshot_id))
+  FROM analytics.game_stat_snapshots AS header
+  LEFT JOIN analytics.expired_game_stat_snapshots() AS expired ON expired.snapshot_id = header.id
+ WHERE EXISTS (SELECT 1 FROM analytics.game_stat_rows AS stored WHERE stored.snapshot_id = header.id);
 """
 
 # One transaction: any failure, timeout or lost connection leaves the original
@@ -170,7 +176,8 @@ BEGIN
     PERFORM set_config('lock_timeout', '3s', true);
     FOR attempt IN 1..{attempts} LOOP
         BEGIN
-            -- Views first, tables second: the order in which a reader of the view locks them.
+            -- Lock in the order readers do (views, snapshots, rows): otherwise a
+            -- request in flight and this swap wait for each other and one is killed.
             FOR item IN
                 SELECT DISTINCT rule.ev_class::regclass AS view, pg_get_viewdef(rule.ev_class) AS definition
                   FROM pg_depend d JOIN pg_rewrite rule ON rule.oid = d.objid
@@ -181,6 +188,7 @@ BEGIN
                 EXECUTE format('CREATE OR REPLACE VIEW %s AS %s', item.view, regexp_replace(
                     item.definition, '\manalytics\.game_stat_rows\M', 'analytics.game_stat_rows_compact', 'g'));
             END LOOP;
+            LOCK TABLE analytics.game_stat_snapshots, analytics.game_stat_rows IN ACCESS EXCLUSIVE MODE;
             ALTER TABLE analytics.game_stat_rows DROP CONSTRAINT game_stat_rows_snapshot_id_fkey;
             ALTER TABLE analytics.game_stat_rows RENAME TO game_stat_rows_before_compact;
             ALTER TABLE analytics.game_stat_rows_compact RENAME TO game_stat_rows;

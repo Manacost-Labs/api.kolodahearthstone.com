@@ -152,6 +152,14 @@ class ExpiryRule(Fixture):
         add_snapshot('late', '2026-12-01T05:00:00Z')
         self.assertEqual({'early'}, expired())
 
+    def test_a_day_that_ends_with_an_empty_snapshot_keeps_its_data(self):
+        add_snapshot('data-early', '2026-12-01T01:00:00Z')
+        add_snapshot('data-late', '2026-12-01T05:00:00Z')
+        add_snapshot('empty-middle', '2026-12-01T09:00:00Z', cards=0)
+        add_snapshot('empty-last', '2026-12-01T20:00:00Z', cards=0)
+        # The empty last one stays too: it may be what the API serves as latest.
+        self.assertEqual({'data-early', 'empty-middle'}, expired())
+
     def test_the_snapshot_served_as_latest_never_expires(self):
         # A stalled source: both imports carry one source timestamp, the second is re-imported.
         add_snapshot('current', '2026-11-01T05:00:00Z')
@@ -264,6 +272,8 @@ class Compact(Fixture):
                               (ROOT / 'docs/OPERATIONS.md').read_text(), re.S | re.M)[0]
         psql(statement)
         self.assertEqual(before, rows())
+        retention('thin', HS_DATA_THIN_BATCH='0')  # the documented switch keeps them
+        self.assertEqual(before, rows())
 
     def test_a_second_compact_never_overwrites_the_copy(self):
         retention('compact')
@@ -295,26 +305,82 @@ class Compact(Fixture):
         self.addCleanup(psql, 'DROP MATERIALIZED VIEW public.surprise')
         self.assert_refused('cannot be moved')
 
+    def test_the_space_estimate_ignores_headers_without_rows(self):
+        retention('compact')
+        retention('drop-old')
+        # Two of four headers are expired but already empty; every stored row stays.
+        self.assertEqual({'snapshots': 2, 'expired': 0}, self.space())
+
+    def test_the_space_estimate_counts_expired_snapshots_with_rows(self):
+        self.assertEqual({'snapshots': 4, 'expired': 2}, self.space())
+
+    def space(self):
+        loader = importlib.machinery.SourceFileLoader('statistics_retention', str(SCRIPT))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(module)
+        estimate = json.loads(psql(module.SPACE))
+        del estimate['bytes']
+        return estimate
+
     def test_too_little_disk_space_stops_the_rewrite(self):
         self.assert_refused('free disk space', HS_DATA_COMPACT_RESERVE_GIB='1000000')
 
+    def session(self, sql):
+        """A concurrent client; its output is read with communicate()."""
+        client = subprocess.Popen(
+            [*DOCKER, 'exec', '-i', CONTAINER, 'psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1',
+             '-U', 'platform', '-d', 'hs_data'],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        client.stdin.write("SET application_name = 'concurrent';\n" + sql)
+        client.stdin.close()
+        client.stdin = None
+        self.addCleanup(client.communicate)
+        self.addCleanup(psql, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                              "WHERE application_name = 'concurrent'")
+        return client
+
+    def wait_for(self, condition):
+        for _ in range(300):
+            if psql(f'SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE {condition})') == 't':
+                return
+            time.sleep(0.1)
+        self.fail(f'never happened: {condition}')
+
     def test_a_busy_table_rolls_everything_back(self):
-        reader = subprocess.Popen(
-            [*DOCKER, 'exec', '-i', CONTAINER, 'psql', '-X', '-q', '-U', 'platform', '-d', 'hs_data'],
-            stdin=subprocess.PIPE, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        reader.stdin.write('BEGIN; SELECT count(*) FROM hub.game_stat_latest; SELECT pg_sleep(60);\n')
-        reader.stdin.flush()
-        try:
-            for _ in range(50):
-                if psql("SELECT count(*) FROM pg_stat_activity WHERE query LIKE '%pg_sleep(60)%' "
-                        "AND pid <> pg_backend_pid()") != '0':
-                    break
-                time.sleep(0.1)
-            self.assert_refused('busy', HS_DATA_COMPACT_SWAP_ATTEMPTS='1')
-        finally:
-            psql("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query LIKE '%pg_sleep(60)%' "
-                 "AND pid <> pg_backend_pid()")
-            reader.communicate(timeout=20)
+        self.session('BEGIN; SELECT count(*) FROM hub.game_stat_latest; SELECT pg_sleep(60);')
+        self.wait_for("application_name = 'concurrent' AND wait_event = 'PgSleep'")
+        self.assert_refused('busy', HS_DATA_COMPACT_SWAP_ATTEMPTS='1')
+
+    def test_between_attempts_reads_work_writes_wait_and_the_swap_is_retried(self):
+        before = rows(self.kept)
+        self.session('BEGIN; SELECT count(*) FROM hub.game_stat_latest; SELECT pg_sleep(6);')
+        self.wait_for("application_name = 'concurrent' AND wait_event = 'PgSleep'")
+        compact = subprocess.Popen([str(SCRIPT), 'compact'], env=ENV, text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.wait_for("application_name = 'hsdp-statistics-retention' AND wait_event = 'PgSleep'")
+        self.assertEqual('8', psql('SELECT count(*) FROM analytics.game_stat_rows'))
+        self.assertIn('lock timeout', psql("SET lock_timeout = '100ms'; DELETE FROM analytics.game_stat_rows",
+                                           fail=True))
+        output, errors = compact.communicate(timeout=60)
+        self.assertEqual(0, compact.returncode, output + errors)
+        self.assertEqual(before, rows())
+
+    def test_a_history_request_in_flight_is_not_killed_by_the_swap(self):
+        # statisticHistory locks snapshots, then rows. The swap must take them in that order.
+        reader = self.session("""DO $$ BEGIN
+            PERFORM 1 FROM analytics.game_stat_snapshots LIMIT 1;
+            PERFORM set_config('application_name', 'concurrent-holding', false);
+            FOR i IN 1..600 LOOP
+                EXIT WHEN EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted);
+                PERFORM pg_sleep(0.05);
+            END LOOP;
+            PERFORM pg_sleep(1.2);  -- longer than deadlock_timeout, so this session is the victim
+            PERFORM 1 FROM analytics.game_stat_rows LIMIT 1;
+        END $$; SELECT 'answered';""")
+        self.wait_for("application_name = 'concurrent-holding'")
+        retention('compact')
+        output, errors = reader.communicate(timeout=60)
+        self.assertEqual('answered', output.strip(), errors)
 
 
 class DropOld(Fixture):
@@ -335,7 +401,7 @@ class Schedule(unittest.TestCase):
     def test_every_import_thins_statistics_last(self):
         self.assertEqual(['statistics-retention.py', 'thin'], self.sync.STEPS['import'][-1])
 
-    def test_compact_runs_alone_under_the_shared_lock(self):
+    def test_compact_is_a_separate_manual_job(self):
         self.assertEqual([['statistics-retention.py', 'compact']], self.sync.STEPS['compact'])
 
     def test_every_job_has_a_budget_and_existing_executables(self):
