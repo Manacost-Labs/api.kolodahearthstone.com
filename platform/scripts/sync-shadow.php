@@ -291,8 +291,8 @@ BEGIN
             -- it. The catalogue replaces provisional blizzard:<dbf> ids with
             -- canonical ones and recreates rows under new surrogate ids, so the
             -- obsolete row still holds the unique value the new row needs.
-            -- When both keys are still in the source the upsert must fail
-            -- instead of silently choosing between two authoritative identities.
+            -- Two rows that both stay in the source and exchange a unique value
+            -- still fail in the upsert, which rolls the whole merge back.
             IF NOT format('%s.%s', target_schema, table_record.table_name) = ANY(append_only_tables) THEN
                 EXECUTE format(
                     'DELETE FROM %I.%I AS target WHERE NOT EXISTS ('

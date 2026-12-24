@@ -101,7 +101,7 @@ class CatalogMerge(unittest.TestCase):
         self.assertEqual('1\n2\n3\n4', psql('SELECT id FROM catalog.catalog_card_versions ORDER BY 1'))
 
     def test_two_live_cards_swapping_a_dbf_abort_the_merge_untouched(self):
-        # Both identities are authoritative, so the merge must not pick one.
+        # A known limit: it must fail as a whole, never half-applied.
         psql("INSERT INTO catalog.battlegrounds_heroes VALUES ('A', 1, 'a'), ('B', 2, 'b'), ('GONE', 3, 'c')")
         stage('battlegrounds_heroes', 'card_id, dbf, name_ru', "'A', 2, 'a'", "'B', 1, 'b'")
         self.assertIn('duplicate key value', merge(fail=True))

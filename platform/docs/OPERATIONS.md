@@ -54,8 +54,9 @@ staging schemas and merges them transactionally, followed by `verify-data.php`.
 The catalogue merge first removes rows whose primary key left the source, then
 upserts, so a card that got its permanent id can take over the unique `dbf` of
 its provisional `blizzard:<dbf>` row. Append-only history tables skip the
-removal. If both keys are still in the source and collide on a unique value, the
-merge rolls back instead of choosing one.
+removal. One case still stops the merge: two cards that both stay in the source
+exchange a unique value, for example `dbf`. The run fails with `duplicate key
+value`, changes nothing, and repeats until the target rows are corrected.
 
 The catalogue load limits pgloader to `prefetch rows = 1000`. Its default queue
 of 100000 rows held whole tables in memory: peak use was about 3.7 GB of the 4 GB
@@ -93,7 +94,8 @@ still commit together. `platform.analytics_shadow_state` and
 A failed stage or merge does not advance the checkpoints.
 
 The merge updates only different canonical rows. Authoritative tables reconcile
-missing keys within changed or removed ranges; the ten existing history tables
+missing keys within changed or removed ranges (matched by range number, so the
+check stays fast after a long outage); the ten existing history tables
 retain rows no longer present in SQLite. Identical history row counts no longer
 hide source corrections. Existing `verify-data.php` count/lag checks remain
 in place; they can still report a target-ahead history mismatch after a source

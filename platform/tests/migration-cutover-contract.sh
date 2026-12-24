@@ -93,6 +93,9 @@ assert_contains scripts/sync-shadow.php \
 assert_contains scripts/sync-shadow.php \
   '= ANY\(authoritative_replace_tables\)' \
   'authoritative replacement must run before generic primary-key upsert'
+assert_not_contains scripts/merge-analytics.sql \
+  'BETWEEN c\.bucket' \
+  'a range test compares every target row with every changed chunk and times out on a backlog'
 assert_contains scripts/verify-platform.sh \
   "public_status.* == '302'.*public_status.* == '307'" \
   'the protected panel root must be monitored as a GitHub OAuth redirect'

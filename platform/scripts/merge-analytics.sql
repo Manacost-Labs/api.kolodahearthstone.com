@@ -193,10 +193,13 @@ BEGIN
                 IF plan.bucket_column IS NULL THEN
                     deletion_scope := format('EXISTS (SELECT 1 FROM analytics_sync_stage.changed_chunks c WHERE c.table_name=%L)', plan.table_name);
                 ELSE
+                    -- Equality lets PostgreSQL hash the changed ranges. A BETWEEN
+                    -- test compared every target row with every range, which after a
+                    -- long outage exceeded the statement timeout.
                     deletion_scope := format(
-                        'EXISTS (SELECT 1 FROM analytics_sync_stage.changed_chunks c WHERE c.table_name=%L '
-                        'AND target.%I BETWEEN c.bucket * 8192 AND c.bucket * 8192 + 8191)',
-                        plan.table_name, plan.bucket_column);
+                        '(CASE WHEN target.%1$I < 0 THEN (target.%1$I + 1) / 8192 - 1 ELSE target.%1$I / 8192 END) '
+                        'IN (SELECT c.bucket FROM analytics_sync_stage.changed_chunks c WHERE c.table_name=%2$L)',
+                        plan.bucket_column, plan.table_name);
                 END IF;
             END IF;
             EXECUTE format(
