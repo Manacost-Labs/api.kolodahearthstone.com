@@ -151,6 +151,46 @@ real importer SQL, rollback, correction without a version change, history and
 deletion boundaries, numeric precision, and complete PHP imports with private
 test adapters for the database and external source boundaries.
 
+## Statistics retention
+
+`analytics.game_stat_rows` keeps every snapshot for 14 full UTC days and one
+snapshot per day after that ([ADR-004](decisions/004-statistics-retention.md)).
+The last step of every import, `statistics-retention.py thin`, deletes at most
+5000 expired snapshots and logs `statistics_thin_completed` with
+`snapshots_deleted`, `rows_deleted` and `snapshots_left`. Normally there is work
+once a day, after midnight UTC; a growing `snapshots_left` means the step fails.
+
+See what would be removed without removing it:
+
+```sql
+SELECT count(*) FROM analytics.expired_game_stat_snapshots();
+```
+
+Deleted rows free space for new rows, not for the disk. To shrink the file,
+rewrite the table. The rewrite needs a fresh backup and room for the kept rows
+(it checks and refuses otherwise), and must not overlap the 03:20 UTC backup:
+
+```bash
+sudo systemctl stop hs-data-platform-import.timer
+sudo /srv/hs-data-platform/scripts/run-scheduled-sync compact
+# check statistics in the API, then:
+sudo /srv/hs-data-platform/scripts/statistics-retention.py drop-old
+sudo systemctl start hs-data-platform-import.timer
+```
+
+`compact` is one transaction: a failure leaves the original table in place.
+API reads continue; they wait only during the final renames. The replaced table
+stays as `analytics.game_stat_rows_before_compact`, readable only by its owner,
+and the disk space returns when `drop-old` removes it. Until then, and while
+the import timer is stopped, this restores every removed row:
+
+```sql
+INSERT INTO analytics.game_stat_rows
+SELECT * FROM analytics.game_stat_rows_before_compact ON CONFLICT DO NOTHING;
+```
+
+After `drop-old`, removed snapshots come from a backup or from `raw.datasets`.
+
 ## Shared sync lock and media offload
 
 `/run/hs-data-platform-sync/sync.lock` serialises `run-scheduled-sync`

@@ -80,7 +80,7 @@ curl -fsS https://api.kolodahearthstone.com/v1/graphql \
 | `cards`, `card` | Public | Constructed и Battlegrounds cards |
 | `battlegroundHeroes` | Public | BG‑герои, изображения, силы героев и buddies |
 | `statistics` | Public | Нормализованная статистика режимов и сущностей |
-| `statisticHistory` | Public | История показателей одной сущности по snapshots и патчам |
+| `statisticHistory` | Public | История показателей одной сущности по snapshots и патчам: последние 14 дней целиком, раньше — один snapshot в день |
 | `compareStatisticPatches` | Public | Сравнение метрик сущности между двумя патчами |
 | `archetypes` | Public | Архетипы по формату, рангу и региону |
 | `battlegroundMinions` | Public | BG‑существа по tier, MMR и периоду |

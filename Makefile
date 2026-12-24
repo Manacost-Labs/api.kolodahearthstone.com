@@ -57,9 +57,11 @@ platform-check:
 	@find platform/scripts -type f -name '*.php' -print0 | xargs -0 -n1 php -l >/dev/null
 	@find platform/scripts -type f -name '*.sh' -print0 | xargs -0 -n1 bash -n
 
-# Needs docker: applies every migration to a throwaway PostgreSQL twice.
+# Needs docker: applies every migration to a throwaway PostgreSQL twice, then
+# checks statistics retention on another one.
 platform-migrations-check:
 	platform/tests/migrations-idempotency.sh
+	python3 platform/tests/statistics-retention.test.py
 
 provider-check:
 	@test -x $(PYTHON) || { printf 'Run make setup first.\n' >&2; exit 1; }

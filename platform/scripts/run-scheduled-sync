@@ -15,7 +15,14 @@ import uuid
 PLATFORM_DIR = Path('/srv/hs-data-platform')
 LOCK_DIR = Path('/run/hs-data-platform-sync')
 LOCK_WAIT_SECONDS = 900
-RUN_TIMEOUT = {'import': 1200, 'shadow': 1800}
+RUN_TIMEOUT = {'import': 1200, 'shadow': 1800, 'compact': 3600}
+STEPS = {
+    'import': [['import-datasets.php'], ['import-statistics.php'], ['import-bg-matches.py'],
+               ['index-media-assets.php'], ['statistics-retention.py', 'thin']],
+    'shadow': [['sync-shadow.php']],
+    # Manual only: rewrites the statistics table to return disk space (OPERATIONS.md).
+    'compact': [['statistics-retention.py', 'compact']],
+}
 DB_COMMAND = [
     '/usr/bin/docker', 'compose', '--project-directory', '/srv/hs-data-platform/postgres',
     '-f', '/srv/hs-data-platform/postgres/docker-compose.yml', 'exec', '-T',
@@ -116,7 +123,7 @@ def stop_group(process):
 
 def main(job):
     if job not in RUN_TIMEOUT:
-        print('Usage: run-scheduled-sync import|shadow', file=sys.stderr)
+        print('Usage: run-scheduled-sync import|shadow|compact', file=sys.stderr)
         return 64
     if os.geteuid() != 0:
         raise RuntimeError('Run scheduled synchronization as root')
@@ -156,10 +163,8 @@ def main(job):
         print(f'Scheduled sync {job}: acquired shared lock; run={tag}', flush=True)
         env = os.environ.copy()
         env['HS_DATA_SYNC_APPLICATION_NAME'] = tag
-        steps = (['import-datasets.php', 'import-statistics.php', 'import-bg-matches.py', 'index-media-assets.php']
-                 if job == 'import' else ['sync-shadow.php'])
         deadline = time.monotonic() + RUN_TIMEOUT[job]
-        for name in steps:
+        for name, *step_args in STEPS[job]:
             if stop_signal:
                 return 128 + stop_signal
             if time.monotonic() >= deadline:
@@ -167,7 +172,7 @@ def main(job):
             # Persist intent before spawning: a hard kill during this tiny
             # launch window must leave the next owner blocked, not guessing.
             save_host_state()
-            process = subprocess.Popen([str(PLATFORM_DIR / 'scripts' / name)], env=env,
+            process = subprocess.Popen([str(PLATFORM_DIR / 'scripts' / name), *step_args], env=env,
                                        start_new_session=True, pass_fds=(fd,))
             try:
                 save_host_state(process)
