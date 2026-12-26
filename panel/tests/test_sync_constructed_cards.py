@@ -1,7 +1,6 @@
 import sys
 import unittest
 from contextlib import ExitStack
-from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
@@ -13,99 +12,107 @@ import sync_constructed_cards as sync
 
 
 class HearthstoneJsonFormatFallbackTest(unittest.TestCase):
+    EVENT_CARDS = {
+        132666: "BE_EVENT_104",
+        132665: "BE_EVENT_105",
+        132663: "BE_EVENT_106",
+        132533: "BE_EVENT_107",
+        132536: "BE_EVENT_108",
+    }
+
     def setUp(self):
-        self.ru = {
-            129959: {
-                "id": "JAIL_EVENT_100",
-                "dbfId": 129959,
-                "name": "Кватсон",
-                "text": "Русский текст",
-                "set": "EVENT",
+        self.ru, self.en = {}, {}
+        for dbf, card_id in self.EVENT_CARDS.items():
+            self.add_hsj(dbf, card_id, "EVENT")
+        self.expansion_dbf = self.add_hsj(130001, "BE_009", "BE")
+
+    def add_hsj(self, dbf, card_id, card_set, **fields):
+        for cards, locale in ((self.ru, "ru"), (self.en, "en")):
+            cards[dbf] = {
+                "id": card_id,
+                "dbfId": dbf,
+                "name": f"{card_id} {locale}",
+                "set": card_set,
                 "type": "MINION",
-                "rarity": "LEGENDARY",
-                "cardClass": "NEUTRAL",
-                "cost": 2,
                 "collectible": True,
+                **fields,
             }
-        }
-        self.en = {
-            129959: {
-                "id": "JAIL_EVENT_100",
-                "dbfId": 129959,
-                "name": "Watfin",
-                "text": "English text",
-                "set": "EVENT",
-                "type": "MINION",
-                "rarity": "LEGENDARY",
-                "cardClass": "NEUTRAL",
-                "cost": 2,
-                "collectible": True,
-            }
-        }
+        return dbf
 
-    def test_current_event_card_is_used_only_while_blizzard_omits_it(self):
-        fallback = sync.hsj_format_fallback_cards(
-            "standard",
-            self.ru,
-            self.en,
-            blizzard_dbfs=set(),
-            today=date(2026, 8, 25),
-        )
+    def fallback_ids(self, blizzard_dbfs):
+        return [row["id"] for row in sync.hsj_format_fallback_cards(self.ru, self.en, blizzard_dbfs)]
 
-        self.assertEqual([card["id"] for card in fallback], ["JAIL_EVENT_100"])
-        self.assertEqual(fallback[0]["ru"]["name"], "Кватсон")
-        self.assertEqual(fallback[0]["en"]["name"], "Watfin")
-        normalized = sync.normalize_card(
-            129959,
-            fallback[0]["ru"],
-            fallback[0]["en"],
-            fallback[0]["ru"],
-            fallback[0]["en"],
-        )
-        self.assertEqual(normalized["name_en"], "Watfin")
+    def sync_format(self, format_slug, blizzard_dbfs):
+        """Run the real format sync; return the saved format rows and the kept IDs."""
+        blizzard = {dbf: {"id": dbf, "name": self.ru[dbf]["name"], "collectible": 1} for dbf in blizzard_dbfs}
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(sync, "fetch_blizzard_cards", return_value=blizzard))
+            stack.enter_context(patch.object(sync, "fetch_official_reveals", return_value={}))
+            stack.enter_context(patch.object(sync, "existing_card_id_by_dbf", return_value=None))
+            stack.enter_context(patch.object(sync, "current_hash", return_value=None))
+            stack.enter_context(patch.object(sync, "save_card", return_value="changed"))
+            formats = stack.enter_context(patch.object(sync, "save_format"))
+            removed = stack.enter_context(patch.object(sync, "mark_removed", return_value=0))
+            sync.sync_format(object(), format_slug, "us", "token", self.ru, self.en, False)
+        return formats.call_args_list, removed.call_args.args[2]
+
+    def test_sync_adds_event_cards_to_both_formats_and_never_removes_them(self):
+        expected = {"BE_009", *self.EVENT_CARDS.values()}
+        for format_slug in ("standard", "wild"):
+            with self.subTest(format_slug):
+                saved, kept = self.sync_format(format_slug, {self.expansion_dbf})
+                self.assertEqual({call.args[2]["card_id"] for call in saved}, expected)
+                self.assertEqual({call.args[1] for call in saved}, {format_slug})
+                self.assertTrue(all("availability_status" not in call.kwargs for call in saved))
+                self.assertEqual(kept, expected)
+
+    def test_fallback_card_keeps_both_locales_and_a_render(self):
+        row = sync.hsj_format_fallback_cards(self.ru, self.en, {self.expansion_dbf})[0]
+        card = sync.normalize_card(row["dbf"], row["ru"], row["en"], row["ru"], row["en"])
+
+        self.assertEqual((card["name_ru"], card["name_en"]), ("BE_EVENT_104 ru", "BE_EVENT_104 en"))
         self.assertEqual(
-            normalized["image_url"],
-            "https://art.hearthstonejson.com/v1/render/latest/ruRU/512x/JAIL_EVENT_100.png",
+            card["image_url"],
+            "https://art.hearthstonejson.com/v1/render/latest/ruRU/512x/BE_EVENT_104.png",
         )
 
-        self.assertEqual(
-            sync.hsj_format_fallback_cards(
-                "standard", self.ru, self.en, blizzard_dbfs={129959}
-            ),
-            [],
-        )
-        self.assertEqual(
-            sync.hsj_format_fallback_cards(
-                "standard",
-                self.ru,
-                self.en,
-                blizzard_dbfs=set(),
-                today=date(2026, 8, 26),
-            ),
-            [],
-        )
+    def test_card_delivered_by_blizzard_needs_no_fallback(self):
+        self.assertNotIn("BE_EVENT_106", self.fallback_ids({self.expansion_dbf, 132663}))
+        self.assertEqual(self.fallback_ids({self.expansion_dbf, *self.EVENT_CARDS}), [])
+
+    def test_fallback_leaves_standard_with_the_expansion_and_stays_in_wild(self):
+        next_expansion = self.add_hsj(140001, "NEXT_001", "NEXT_EXPANSION")
+
+        _, standard = self.sync_format("standard", {next_expansion})
+        _, wild = self.sync_format("wild", {next_expansion, self.expansion_dbf})
+
+        self.assertEqual(standard, {"NEXT_001"})
+        self.assertEqual(wild, {"NEXT_001", "BE_009", *self.EVENT_CARDS.values()})
+
+    def test_event_and_core_cards_do_not_prove_that_the_expansion_is_in_the_format(self):
+        # Core reprints may keep the ID of a rotated expansion, like TTN_851.
+        earlier_event = self.add_hsj(132669, "BE_EVENT_100", "EVENT")
+        core_reprint = self.add_hsj(130002, "BE_010", "CORE")
+        renamed_reprint = self.add_hsj(140002, "CORE_BE_009", "CORE")
+
+        self.assertEqual(self.fallback_ids({earlier_event, core_reprint, renamed_reprint}), [])
 
     def test_unlisted_hsj_cards_are_never_injected_into_a_format(self):
-        self.ru[999999] = {
-            **self.ru[129959],
-            "id": "UNRELATED_001",
-            "dbfId": 999999,
-        }
-        self.en[999999] = {
-            **self.en[129959],
-            "id": "UNRELATED_001",
-            "dbfId": 999999,
-        }
+        self.add_hsj(999998, "BE_EVENT_999", "EVENT")
+        self.add_hsj(999999, "UNRELATED_001", "EVENT")
 
-        fallback = sync.hsj_format_fallback_cards(
-            "standard",
-            self.ru,
-            self.en,
-            blizzard_dbfs=set(),
-            today=date(2026, 8, 25),
+        self.assertEqual(
+            self.fallback_ids({self.expansion_dbf}),
+            sorted(self.EVENT_CARDS.values()),
         )
 
-        self.assertEqual([card["id"] for card in fallback], ["JAIL_EVENT_100"])
+    def test_non_collectible_record_is_never_injected_into_a_format(self):
+        self.add_hsj(132663, "BE_EVENT_106", "EVENT", collectible=False)
+
+        fallback = self.fallback_ids({self.expansion_dbf})
+
+        self.assertNotIn("BE_EVENT_106", fallback)
+        self.assertEqual(len(fallback), 4)
 
 
 class OfficialExpansionRevealTest(unittest.TestCase):

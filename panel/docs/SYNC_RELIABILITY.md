@@ -30,6 +30,23 @@ A failed run rolls back the whole batch and then commits a separate
 `constructed_import_runs` row with `status = 'error'` and the exception text,
 so failures stay visible instead of disappearing with the rollback.
 
+## Event cards missing from the Game Data API
+
+New event rewards are playable before the Blizzard Game Data API delivers them.
+`HSJ_FORMAT_FALLBACK_IDS` in `sync_constructed_cards.py` lists such cards by ID;
+only collectible HearthstoneJSON records from this list may join a format. For
+Standard and Wild separately, a listed card is added while both are true:
+
+- Blizzard's response for the format does not contain the card itself;
+- the same response still contains cards of its expansion, that is the same ID
+  prefix (`BE_EVENT_106` needs a `BE_…` card). Cards of the `EVENT` and `CORE`
+  sets do not count: Core reprints can keep the ID of a rotated expansion, as
+  `TTN_851` does.
+
+There is no end date. After the rotation the cards leave Standard together with
+the expansion and stay in Wild. To add a new event card, add its ID and a test;
+an ID that Blizzard already delivers has no effect and can be deleted.
+
 ## Pre-release fallback card IDs
 
 Before HearthstoneJSON knows a new expansion, a card can only be stored as
