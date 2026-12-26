@@ -89,6 +89,20 @@ available source locales. It does not change stats, pool membership or source
 hashes. Publish the API vocabulary and scanner together; then verify
 `/api/v1/cards?creature_type=aberration&in_pool=1` and the library's client filters.
 
+## Nginx configuration
+
+`scripts/deploy-panel.sh` copies the templates into the panel release. Install
+the host configuration separately. Before enabling the updated `/uploads/`
+location, check `nginx -V` for `--with-threads` and allow three threads per
+worker. Include `nginx/koloda-images-main.conf` once at the top level of
+`nginx.conf`, before `http {}`. Keep it outside the HTTP `conf.d` directory.
+Reuse the same `koloda_images` pool across sites. Run `nginx -t` with the pool
+and vhost together before reloading. On rollback, remove the pool only after
+all sites have stopped referencing it.
+
+The pool handles file reads. A slow filesystem lookup during `try_files`
+can still block the worker.
+
 The public compatibility API's Nginx cache needs both
 `nginx/api.kolodahearthstone.com.conf` (server configuration) and
 `nginx/koloda-rest-cache.conf` (install as
