@@ -1511,6 +1511,26 @@ def _firecrawl_primary_enabled(source_id: str, parsesunix_mode: str) -> bool:
     )
 
 
+def _phoenix_primary_page(source: Source, mode: str | None = None) -> bool:
+    """Use the same decision while preparing a browser phase and fetching it."""
+    if not phoenix_transport.supports(source.fetch_url) or is_direct_only_candidate_confirmation():
+        return False
+    if mode is None:
+        mode = _configured_parsesunix_mode(source.id)
+    if mode == "parsesunix":
+        return False
+    if source.id in firecrawl_primary_source_ids():
+        return True
+    # Prefer the local route for public HSGuru pages. HSReplay API jobs
+    # retain their own channel and publication contracts.
+    return (
+        source.site == "hsguru"
+        and source.id in firecrawl_fallback_source_ids()
+        and allows_browser_fallback(source.id, default=True)
+        and not blocks_browser_fallback(source.id)
+    )
+
+
 async def _try_parsesunix_free_browser_primary(
     source: Source,
 ) -> _GenericHtmlFetch | None:
@@ -2970,17 +2990,7 @@ async def _fetch_source_with_active_lifecycle(
         return status
 
     parsesunix_mode = _configured_parsesunix_mode(source.id)
-    # For public HSGuru pages use the configured local transport first.
-    # Preserve explicit direct-only confirmations, active ParsesUnix routes
-    # and HSReplay API jobs, which have their own publication contracts.
-    phoenix_page = (
-        source.site == "hsguru"
-        and parsesunix_mode != "parsesunix"
-        and phoenix_transport.supports(source.fetch_url)
-        and source.id in firecrawl_fallback_source_ids()
-        and allows_browser_fallback(source.id, default=True)
-        and not blocks_browser_fallback(source.id)
-    )
+    phoenix_page = _phoenix_primary_page(source, parsesunix_mode)
     if phoenix_page or _firecrawl_primary_enabled(source.id, parsesunix_mode):
         firecrawl_status = await _try_firecrawl_html(
             source,
@@ -2988,7 +2998,7 @@ async def _fetch_source_with_active_lifecycle(
             reason="primary",
         )
         if firecrawl_status is not None:
-            if parsesunix_mode == "shadow" and not phoenix_transport.supports(source.fetch_url):
+            if parsesunix_mode == "shadow" and not phoenix_page:
                 shadow = await _complete_parsesunix_shadow(
                     asyncio.create_task(
                         fetch_with_parsesunix(
@@ -4408,6 +4418,7 @@ async def _run_tier_serial_browser(
     proxy_info: dict[str, str],
     use_flaresolverr: bool,
     apply_delay: bool,
+    use_patchright: bool = False,
     proxy_circuit: _RefreshProxyCircuit | None = None,
 ) -> list[dict[str, Any]]:
     if not sources:
@@ -4419,8 +4430,10 @@ async def _run_tier_serial_browser(
     circuit = proxy_circuit or _RefreshProxyCircuit()
     sync_rotator_circuit = proxy_circuit is not None
     fs_session: FlareSolverrSession | None = None
+    pool_started = False
     try:
-        for source in sources:
+        for index, source in enumerate(sources):
+            delay_after = apply_delay and index + 1 < len(sources)
             try:
                 if (
                     circuit.is_open
@@ -4443,10 +4456,17 @@ async def _run_tier_serial_browser(
                         },
                     )
                     results.append(_attach_proxy_egress(status, proxy_info))
-                    if apply_delay:
+                    if delay_after:
                         await _browser_inter_source_delay()
                     continue
-                if use_flaresolverr and not fetch_direct_enabled():
+                # A local socket read must not depend on a different browser
+                # service. Initialize optional clients lazily, inside the
+                # per-source exception boundary, even in a mixed phase.
+                local_page = _phoenix_primary_page(source)
+                if use_patchright and not local_page and not pool_started:
+                    await PatchrightPool.get()
+                    pool_started = True
+                if use_flaresolverr and not local_page and not fetch_direct_enabled():
                     if flaresolverr_session_per_source() or fs_session is None:
                         if fs_session is not None:
                             previous_session = fs_session
@@ -4481,7 +4501,7 @@ async def _run_tier_serial_browser(
                 if rotator_error is not None:
                     circuit.open(rotator_error)
             results.append(_attach_proxy_egress(status, proxy_info))
-            if apply_delay:
+            if delay_after:
                 await _browser_inter_source_delay()
     finally:
         if fs_session is not None:
@@ -5063,10 +5083,9 @@ async def _run_browser_phase(
     use_patchright: bool,
     proxy_circuit: _RefreshProxyCircuit | None = None,
 ) -> list[dict[str, Any]]:
-    if use_patchright:
-        await PatchrightPool.get()
     return await _run_tier_serial_browser(
         sources,
+        use_patchright=use_patchright,
         phase=phase,
         client=client,
         proxy_info=proxy_info,

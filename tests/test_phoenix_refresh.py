@@ -281,3 +281,70 @@ def test_explicit_transport_selection_does_not_change(local, monkeypatch):
     _fetch(META)
     local.legacy.assert_awaited_once()
     local.exchange.assert_not_called()
+
+
+def _serial(sources, *, pool=True, resolver=True):
+    return asyncio.run(
+        fetcher._run_browser_phase(
+            sources,
+            phase="browser_protected",
+            client=None,
+            proxy_info={},
+            use_flaresolverr=resolver,
+            use_patchright=pool,
+            apply_delay=True,
+        )
+    )
+
+
+@pytest.mark.parametrize("source", [STREAM, META])
+@pytest.mark.parametrize("pool,resolver", [(True, False), (False, True), (True, True)])
+def test_phoenix_can_run_without_unrelated_browser_services(
+    local, monkeypatch, source, pool, resolver
+):
+    start = AsyncMock(side_effect=OSError("other browser unavailable"))
+    session = Mock(side_effect=OSError("other service unavailable"))
+    delay = AsyncMock()
+    monkeypatch.setattr(fetcher.PatchrightPool, "get", start)
+    monkeypatch.setattr(fetcher, "fetch_direct_enabled", lambda: False)
+    monkeypatch.setattr(fetcher, "FlareSolverrSession", session)
+    monkeypatch.setattr(fetcher, "_browser_inter_source_delay", delay)
+    results = _serial([source], pool=pool, resolver=resolver)
+    assert [r["stop_reason"] for r in results] == ["phoenix_paused"]
+    start.assert_not_awaited()
+    session.assert_not_called()
+    delay.assert_not_awaited()
+    local.exchange.assert_called_once()
+    _exclusive_failure(local)
+
+
+def test_one_missing_browser_does_not_block_independent_sources(local, monkeypatch):
+    other = SOURCE_BY_ID["heartharena_tierlist"]
+    start = AsyncMock(side_effect=OSError("fixture: browser unavailable"))
+    delay = AsyncMock()
+    monkeypatch.setattr(fetcher.PatchrightPool, "get", start)
+    monkeypatch.setattr(fetcher, "_browser_inter_source_delay", delay)
+    results = _serial([other, STREAM], resolver=False)
+    assert [r["state"] for r in results] == ["fetch_error", "fetch_error"]
+    assert results[1]["stop_reason"] == "phoenix_paused"
+    local.exchange.assert_called_once()
+    start.assert_awaited_once()
+    delay.assert_awaited_once()
+
+
+def test_preserve_browser_pool_reuse_and_spacing_for_other_sources(local, monkeypatch):
+    other = SOURCE_BY_ID["heartharena_tierlist"]
+    start = AsyncMock()
+    delay = AsyncMock()
+    monkeypatch.setattr(fetcher.PatchrightPool, "get", start)
+    monkeypatch.setattr(fetcher, "_browser_inter_source_delay", delay)
+    monkeypatch.setattr(
+        fetcher,
+        "fetch_source",
+        AsyncMock(return_value={"source_id": other.id, "state": "ok"}),
+    )
+    results = _serial([other, other], resolver=False)
+    assert len(results) == 2
+    start.assert_awaited_once()
+    delay.assert_awaited_once()
+    local.exchange.assert_not_called()
