@@ -1,0 +1,283 @@
+"""Exercise the actual refresh lifecycle with local responses and no provider I/O."""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from app import fetcher, firecrawl_backend, parser_control, publish_gate
+from app import phoenix_transport as phoenix
+from app.sources import SOURCE_BY_ID
+
+STREAM = SOURCE_BY_ID["hsguru_streamer_decks_legend_1000"]
+META = SOURCE_BY_ID["hsguru_meta_standard_legend"]
+HEROES = SOURCE_BY_ID["hsreplay_battlegrounds_heroes"]
+PRIOR = "2026-11-10T00:00:00+00:00"
+
+
+@pytest.fixture
+def local(tmp_path, monkeypatch):
+    monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", str(tmp_path / "test.sock"))
+    monkeypatch.setattr(fetcher, "firecrawl_primary_source_ids", lambda: {STREAM.id})
+    monkeypatch.setattr(
+        fetcher, "firecrawl_fallback_source_ids", lambda: {HEROES.id, META.id}
+    )
+    monkeypatch.setattr(fetcher, "_configured_parsesunix_mode", lambda _: "legacy")
+    monkeypatch.setattr(fetcher, "is_direct_only_candidate_confirmation", lambda: False)
+    monkeypatch.setattr(fetcher, "load_status", lambda _: None)
+    monkeypatch.setattr(parser_control, "load_resolved_public_dataset", lambda _: None)
+    monkeypatch.setattr(fetcher, "log_action", Mock())
+    monkeypatch.setattr(fetcher, "ai_review_mode", lambda: "off")
+    monkeypatch.setattr(
+        fetcher,
+        "_review_candidate_with_ai",
+        AsyncMock(return_value=(None, False, None)),
+    )
+    monkeypatch.setattr(
+        fetcher, "_diagnose_candidate_with_ai", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(fetcher, "send_telegram_alert", AsyncMock())
+    exchange = Mock(return_value={"status": 429, "error": "paused"})
+    save = Mock()
+    monkeypatch.setattr(phoenix, "_exchange", exchange)
+    monkeypatch.setattr(phoenix.provider_usage, "record_call", Mock(return_value=4))
+    monkeypatch.setattr(phoenix.provider_usage, "mark_rejected", Mock())
+    monkeypatch.setattr(fetcher, "save_status", save)
+    store = Mock(return_value=(False, None, {}))
+    monkeypatch.setattr(fetcher, "_save_dataset_with_checks", store)
+    legacy = AsyncMock(side_effect=AssertionError("legacy browser must not run"))
+    monkeypatch.setattr(fetcher, "_fetch_generic_html", legacy)
+    shadow = AsyncMock(side_effect=AssertionError("shadow request must not run"))
+    monkeypatch.setattr(fetcher, "fetch_with_parsesunix", shadow)
+    paid = Mock(side_effect=AssertionError("no billable requests"))
+    monkeypatch.setattr(firecrawl_backend, "_scrape_via_scrape_do", paid)
+    return SimpleNamespace(
+        exchange=exchange,
+        save=save,
+        store=store,
+        legacy=legacy,
+        shadow=shadow,
+        paid=paid,
+    )
+
+
+def _fetch(source=STREAM):
+    return asyncio.run(fetcher.fetch_source(None, source))
+
+
+def _exclusive_failure(local):
+    local.store.assert_not_called()
+    local.paid.assert_not_called()
+    local.shadow.assert_not_awaited()
+    local.legacy.assert_not_awaited()
+    local.save.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("response", "stop", "failure"),
+    [
+        ({"status": 429, "error": "paused"}, "phoenix_paused", "rate_limited"),
+        (
+            {"status": 429, "error": "daily_limit"},
+            "phoenix_daily_limit",
+            "rate_limited",
+        ),
+        ({"status": 429}, "phoenix_rate_limited", "rate_limited"),
+        ({"status": 403}, "phoenix_access_denied", "access_blocked"),
+        ({"status": 401}, "phoenix_access_denied", "access_blocked"),
+        ({"status": 503, "error": "overloaded"}, "phoenix_overloaded", "unavailable"),
+        ({"status": 502}, "phoenix_upstream", "upstream_5xx"),
+        ({"status": 418, "error": "private text"}, "phoenix_upstream", "upstream_4xx"),
+    ],
+)
+def test_primary_refusal_is_terminal(local, response, stop, failure):
+    local.exchange.return_value = response
+    status = _fetch()
+    local.exchange.assert_called_once()
+    _exclusive_failure(local)
+    assert status["state"] == "fetch_error"
+    assert status["http_status"] == response["status"]
+    assert status["backend"] == status["transport_backend"] == "phoenix"
+    assert status["used_residential_proxy"] is False
+    assert status["failure_reason_code"] == failure
+    assert status["stop_reason"] == stop
+    assert "private text" not in repr(status)
+
+
+@pytest.mark.parametrize("source", [STREAM, META])
+@pytest.mark.parametrize("mode", ["legacy", "shadow"])
+def test_public_page_keeps_one_route(source, mode, local, monkeypatch):
+    monkeypatch.setattr(fetcher, "_configured_parsesunix_mode", lambda _: mode)
+    status = _fetch(source)
+    local.exchange.assert_called_once()
+    _exclusive_failure(local)
+    assert status["stop_reason"] == "phoenix_paused"
+
+
+def test_recovery_keeps_publication_and_distinct_attempt_time(local, monkeypatch):
+    publication = {
+        "backend": "scrape_do",
+        "fetched_at": PRIOR,
+        "http_status": 200,
+        "data": {"structured": {"type": "streamer_decks", "rows": [{}]}},
+    }
+    monkeypatch.setattr(
+        parser_control, "load_resolved_public_dataset", lambda _: publication
+    )
+    monkeypatch.setattr(
+        fetcher,
+        "validate_existing_publication_for_serving",
+        lambda *a, **kw: publish_gate.PublishGateResult(True, "", {}),
+    )
+    monkeypatch.setattr(fetcher, "quality_metrics", lambda *a: {})
+    status = _fetch()
+    local.exchange.assert_called_once()
+    _exclusive_failure(local)
+    assert status["serving_cached_dataset"] and not status["fresh_candidate_published"]
+    assert status["state"] == "ok" and status["last_refresh_state"] == "fetch_error"
+    assert status["fetched_at"] == PRIOR and status["last_refresh_at"] != PRIOR
+    assert (
+        status["backend"] == "scrape_do" and status["last_refresh_backend"] == "phoenix"
+    )
+    assert status["http_status"] == 200 and status["last_refresh_http_status"] == 429
+    assert status["last_refresh_stop_reason"] == "phoenix_paused"
+    assert status["failure_reason_code"] == "rate_limited"
+
+
+def test_missing_socket_does_not_open_any_other_route(local):
+    local.exchange.side_effect = FileNotFoundError("unnecessary detail")
+    status = _fetch()
+    _exclusive_failure(local)
+    local.exchange.assert_called_once()
+    assert status["stop_reason"] == "phoenix_FileNotFoundError"
+    assert status["failure_reason_code"] == "transport"
+    assert "unnecessary detail" not in repr(status)
+
+
+def test_failed_validation_preserves_quality_error_and_usage(local):
+    local.exchange.return_value = {
+        "status": 200,
+        "body": "bad",
+        "url": STREAM.fetch_url,
+    }
+    status = _fetch()
+    _exclusive_failure(local)
+    local.exchange.assert_called_once()
+    phoenix.provider_usage.mark_rejected.assert_called_once_with(4)
+    assert status["state"] == "quality_error"
+    assert status["http_status"] == 200
+    assert status["failure_reason_code"] == "contract"
+    assert status["stop_reason"] == "phoenix_content_validation"
+
+
+def test_unexpected_error_does_not_leak_details_or_fall_back(local, monkeypatch):
+    monkeypatch.setattr(
+        firecrawl_backend,
+        "scrape_source",
+        AsyncMock(side_effect=RuntimeError("private text")),
+    )
+    status = _fetch()
+    _exclusive_failure(local)
+    assert status["stop_reason"] == "phoenix_internal_error"
+    assert "private text" not in repr(status)
+
+
+@pytest.mark.parametrize(
+    "status_code, expected", [(403, "access_blocked"), (429, "rate_limited")]
+)
+def test_api_route_preserves_phoenix_refusal(local, monkeypatch, status_code, expected):
+    api = AsyncMock(side_effect=phoenix.PhoenixError("upstream", status_code))
+    monkeypatch.setattr(fetcher, "_fetch_hsreplay_api_source", api)
+    status = _fetch(HEROES)
+    api.assert_awaited_once()
+    local.exchange.assert_not_called()
+    _exclusive_failure(local)
+    assert status["failure_reason_code"] == expected
+    assert status["http_status"] == status_code
+    assert status["backend"] == "phoenix"
+
+
+def test_phoenix_html_is_not_structured_api_data(local, monkeypatch):
+    from app.scrapers import quality
+
+    monkeypatch.setattr(quality, "validate_parsed_data", lambda *a: (True, "ok"))
+    for name in ("phoenix", " Phoenix "):
+        result = publish_gate.validate_candidate_for_publish(HEROES, {}, backend=name)
+        assert not result.ok and not result.extra["backend_allowed"]
+    assert publish_gate.validate_candidate_for_publish(STREAM, {}, backend="phoenix").ok
+    assert publish_gate.validate_candidate_for_publish(
+        HEROES, {}, backend="hsreplay_api"
+    ).ok
+    assert fetcher._sanitize_transport_backend("phoenix") == "phoenix"
+
+
+def test_disabled_socket_keeps_existing_chain(local, monkeypatch):
+    monkeypatch.delenv("HS_PHOENIX_SOCKET")
+    monkeypatch.setattr(
+        firecrawl_backend,
+        "scrape_source",
+        AsyncMock(side_effect=RuntimeError("fixture")),
+    )
+    result = asyncio.run(
+        fetcher._try_firecrawl_html(STREAM, fetched_at=PRIOR, reason="primary")
+    )
+    assert result is None
+    local.exchange.assert_not_called()
+    local.save.assert_not_called()
+
+
+def test_direct_only_confirmation_never_uses_phoenix(local, monkeypatch):
+    monkeypatch.setattr(fetcher, "is_direct_only_candidate_confirmation", lambda: True)
+    result = asyncio.run(
+        fetcher._try_firecrawl_html(STREAM, fetched_at=PRIOR, reason="primary")
+    )
+    assert result is None
+    local.exchange.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "filename, fresh",
+    [
+        ("streamer_decks_norender.html", True),
+        ("streamer_decks_empty.html", False),
+    ],
+)
+def test_actual_streamer_parser_through_refresh(local, filename, fresh):
+    from pathlib import Path
+
+    path = Path(__file__).parent / "fixtures" / "hsguru_streamers" / filename
+    local.exchange.return_value = {
+        "status": 200,
+        "body": path.read_text(),
+        "url": STREAM.fetch_url,
+    }
+    status = _fetch()
+    local.exchange.assert_called_once()
+    local.save.assert_called_once()
+    local.legacy.assert_not_awaited()
+    local.paid.assert_not_called()
+    assert status["backend"] == "phoenix"
+    assert status["scrape_do_credits_used"] == 0
+    assert status["firecrawl_credits_used"] == 0
+    if fresh:
+        assert status["state"] == "ok"
+        local.store.assert_called_once()
+        data = local.store.call_args.args[1]
+        assert len(data["data"]["structured"]["rows"]) == 4
+        assert data["backend"] == "phoenix"
+    else:
+        assert status["state"] == "quality_error"
+        assert status["empty_window_verified"] is True
+        local.store.assert_not_called()
+
+
+def test_explicit_transport_selection_does_not_change(local, monkeypatch):
+    local.legacy.side_effect = fetcher.ParsesUnixExecutionError("fixture")
+    monkeypatch.setattr(fetcher, "_configured_parsesunix_mode", lambda _: "parsesunix")
+    _fetch(META)
+    local.legacy.assert_awaited_once()
+    local.exchange.assert_not_called()

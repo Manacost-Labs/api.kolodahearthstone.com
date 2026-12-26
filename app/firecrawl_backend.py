@@ -1136,6 +1136,10 @@ def _require_accepted_provider_result(
         except Exception:  # noqa: BLE001,S110 - telemetry must not break acquisition
             pass
     if not accepted:
+        if scraped.backend == "phoenix":
+            from .phoenix_transport import PhoenixError
+
+            raise PhoenixError("content_validation", scraped.status_code)
         raise RuntimeError(f"{provider} response failed content validation")
     return scraped
 

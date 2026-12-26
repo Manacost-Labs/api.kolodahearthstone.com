@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from .ai_review_evidence import PreparedAIReviewEvidence
 
 from .firestone_constructed_sources import FIRESTONE_CONSTRUCTED_FORMATS
+from . import phoenix_transport
 from .api_only_sources import blocks_browser_fallback
 from .config import (
     ai_review_candidate_max_concurrency,
@@ -966,6 +967,8 @@ _TRANSPORT_BACKENDS = frozenset(
     {
         "brightdata_web_unlocker",
         "firecrawl",
+        "phoenix",
+        "hsreplay_phoenix",
         "proxyless_curl_cffi",
         "proxyless_direct",
         "proxyless_flaresolverr",
@@ -1150,6 +1153,8 @@ def _preserve_cached_ok_status(source: Source, failed_status: dict[str, Any]) ->
         status["latest_ai_diagnosis"] = failed_status["ai_diagnosis"]
     if failed_status.get("failure_class"):
         status["last_refresh_failure_class"] = failed_status["failure_class"]
+    if failed_status.get("backend") == "phoenix" and failed_status.get("stop_reason"):
+        status["last_refresh_stop_reason"] = failed_status["stop_reason"]
     if failed_status.get("empty_window_verified") is True:
         status["last_refresh_empty_window_verified"] = True
     if isinstance(failed_status.get("http_status"), int):
@@ -2426,6 +2431,54 @@ def _record_scrape_do_budget_refusal(
     return _save_failure_status(source, status)
 
 
+def _record_phoenix_failure(
+    source: Source, fetched_at: str, exc: Exception
+) -> dict[str, Any]:
+    """A Phoenix attempt owns its result, including errors and local refusals."""
+    http_status = None
+    failure = "unknown"
+    reason = "phoenix_internal_error"
+    state = SourceState.FETCH_ERROR
+    if isinstance(exc, phoenix_transport.PhoenixError):
+        http_status = exc.status_code or None
+        stop = phoenix_transport.batch_stop(exc)
+        if stop:
+            reason, failure = stop.reason, stop.failure
+        elif exc.reason == "content_validation":
+            state = SourceState.QUALITY_ERROR
+            reason, failure = "phoenix_content_validation", "contract"
+        elif exc.reason == "timeout":
+            reason, failure = "phoenix_timeout", "timeout"
+        elif exc.reason == "upstream" and 400 <= exc.status_code < 600:
+            reason = "phoenix_upstream"
+            failure = "upstream_4xx" if exc.status_code < 500 else "upstream_5xx"
+        else:
+            reason, failure = "phoenix_transport_error", "transport"
+    status = _status_payload(
+        source,
+        state,
+        fetched_at=fetched_at,
+        http_status=http_status,
+        error=type(exc).__name__,
+        detail=reason,
+        backend="phoenix",
+        transport_backend="phoenix",
+        used_residential_proxy=False,
+    )
+    status.update(stop_reason=reason, failure_reason_code=failure)
+    log_action(
+        "phoenix.fetch.fail",
+        source_id=source.id,
+        backend="phoenix",
+        state=state,
+        level="warn",
+        http_status=http_status,
+        error_type=type(exc).__name__,
+        detail=reason,
+    )
+    return _save_failure_status(source, status)
+
+
 async def _try_firecrawl_html(
     source: Source,
     *,
@@ -2566,7 +2619,7 @@ async def _try_firecrawl_html(
                     "ai_review": ai_telemetry,
                 },
             )
-            if is_primary and not empty_window:
+            if is_primary and not empty_window and backend != "phoenix":
                 return None
             ai_diagnosis = None
             if not ai_quarantine and not empty_window:
@@ -2703,6 +2756,9 @@ async def _try_firecrawl_html(
     except ScrapeDoBudgetExceeded as exc:
         return _record_scrape_do_budget_refusal(source, fetched_at, exc)
     except Exception as exc:
+        if phoenix_transport.supports(source.fetch_url):
+            # None asks the caller to reopen the entire legacy browser chain.
+            return _record_phoenix_failure(source, fetched_at, exc)
         log_action(
             "firecrawl.fetch.fail",
             source_id=source.id,
@@ -2914,14 +2970,25 @@ async def _fetch_source_with_active_lifecycle(
         return status
 
     parsesunix_mode = _configured_parsesunix_mode(source.id)
-    if _firecrawl_primary_enabled(source.id, parsesunix_mode):
+    # For public HSGuru pages use the configured local transport first.
+    # Preserve explicit direct-only confirmations, active ParsesUnix routes
+    # and HSReplay API jobs, which have their own publication contracts.
+    phoenix_page = (
+        source.site == "hsguru"
+        and parsesunix_mode != "parsesunix"
+        and phoenix_transport.supports(source.fetch_url)
+        and source.id in firecrawl_fallback_source_ids()
+        and allows_browser_fallback(source.id, default=True)
+        and not blocks_browser_fallback(source.id)
+    )
+    if phoenix_page or _firecrawl_primary_enabled(source.id, parsesunix_mode):
         firecrawl_status = await _try_firecrawl_html(
             source,
             fetched_at=fetched_at,
             reason="primary",
         )
         if firecrawl_status is not None:
-            if parsesunix_mode == "shadow":
+            if parsesunix_mode == "shadow" and not phoenix_transport.supports(source.fetch_url):
                 shadow = await _complete_parsesunix_shadow(
                     asyncio.create_task(
                         fetch_with_parsesunix(
@@ -3354,6 +3421,8 @@ async def _fetch_source_with_active_lifecycle(
                 tier=source_tier,
                 level="warn",
             )
+        except phoenix_transport.PhoenixError as exc:
+            return _finish(_record_phoenix_failure(source, fetched_at, exc))
         except ScrapeDoBudgetExceeded as exc:
             if (
                 source.site != "hsreplay"

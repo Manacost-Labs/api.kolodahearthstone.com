@@ -26,6 +26,7 @@ _UNSTRUCTURED_PAGE_BACKENDS = frozenset(
         "firecrawl",
         "flaresolverr",
         "patchright",
+        "phoenix",
         "playwright",
         "scrapfly",
         "scrapling",
