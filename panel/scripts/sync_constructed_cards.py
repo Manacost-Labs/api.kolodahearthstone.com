@@ -11,7 +11,7 @@ import subprocess
 import sys
 import urllib.parse
 import urllib.request
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -56,15 +56,21 @@ PATCH_IMAGE_OVERRIDES: dict[str, dict[str, str]] = {
         "image_url": "https://art.hearthstonejson.com/v1/render/latest/ruRU/512x/BE_349.png",
     },
 }
-# These event rewards are playable in Standard and Wild from August 4 through
-# August 25, but Hearthstone's Game Data API did not expose them at patch 36.2
-# launch. Keep the fallback deliberately narrow and date-bound so unrelated or
-# retired HearthstoneJSON records can never leak into a live format.
-TEMPORARY_HSJ_FORMAT_FALLBACKS = {
-    "standard": {"JAIL_EVENT_100", "JAIL_EVENT_101", "JAIL_EVENT_102"},
-    "wild": {"JAIL_EVENT_100", "JAIL_EVENT_101", "JAIL_EVENT_102"},
+# Event rewards are playable before Hearthstone's Game Data API delivers them,
+# while HearthstoneJSON already has them. The list is explicit so that unrelated
+# or retired HearthstoneJSON records can never leak into a live format. It needs
+# no end date: see hsj_format_fallback_cards(). An ID may be deleted from here
+# once Blizzard delivers the card.
+HSJ_FORMAT_FALLBACK_IDS = {
+    "BE_EVENT_104",
+    "BE_EVENT_105",
+    "BE_EVENT_106",
+    "BE_EVENT_107",
+    "BE_EVENT_108",
 }
-TEMPORARY_HSJ_FORMAT_FALLBACK_EXPIRES_ON = date(2026, 8, 26)
+# Cards of these HearthstoneJSON sets do not show that an expansion is in a
+# format: Core reprints may keep the ID of a rotated expansion (TTN_851).
+NON_EXPANSION_SETS = {"CORE", "EVENT"}
 SOURCE = "blizzard"
 REVEAL_SOURCE = "blizzard_card_library"
 REVEAL_SET_SLUG = "reign-of-the-black-empire"
@@ -339,21 +345,32 @@ def fetch_hsj(url: str) -> dict[int, dict[str, Any]]:
     return result
 
 
+def id_prefix(card_id: Any) -> str:
+    return str(card_id or "").split("_", 1)[0]
+
+
 def hsj_format_fallback_cards(
-    format_slug: str,
     hsj_ru: dict[int, dict[str, Any]],
     hsj_en: dict[int, dict[str, Any]],
     blizzard_dbfs: set[int],
-    today: date | None = None,
 ) -> list[dict[str, Any]]:
-    """Return only currently approved HSJSON-only event cards."""
-    allowed_ids = TEMPORARY_HSJ_FORMAT_FALLBACKS.get(format_slug, set())
-    if not allowed_ids or (today or datetime.now(timezone.utc).date()) >= TEMPORARY_HSJ_FORMAT_FALLBACK_EXPIRES_ON:
-        return []
+    """Return the listed event cards that Blizzard does not deliver in a format yet.
+
+    ``blizzard_dbfs`` is Blizzard's own answer for that format. An event card is
+    legal as long as its expansion, so the fallback holds only while that answer
+    has expansion cards with the same ID prefix (BE_EVENT_106 needs a BE_ card).
+    It ends by itself when the expansion leaves Standard.
+    """
+    expansion_prefixes = {
+        id_prefix(card.get("id")) for dbf in blizzard_dbfs
+        if (card := hsj_ru.get(dbf)) and card.get("set") not in NON_EXPANSION_SETS
+    }
     rows: list[dict[str, Any]] = []
     for dbf, ru in hsj_ru.items():
         card_id = str(ru.get("id") or "")
-        if dbf in blizzard_dbfs or card_id not in allowed_ids or ru.get("collectible") is not True:
+        if dbf in blizzard_dbfs or card_id not in HSJ_FORMAT_FALLBACK_IDS or ru.get("collectible") is not True:
+            continue
+        if id_prefix(card_id) not in expansion_prefixes:
             continue
         en = hsj_en.get(dbf)
         if not en or str(en.get("id") or "") != card_id:
@@ -803,7 +820,7 @@ def sync_format(conn, format_slug: str, region: str, token: str, hsj_ru: dict[in
         stats["inserted" if not exists else "updated"] += 1
         if outcome == "changed":
             stats["changed"] += 1
-    for fallback in hsj_format_fallback_cards(format_slug, hsj_ru, hsj_en, set(ru_cards)):
+    for fallback in hsj_format_fallback_cards(hsj_ru, hsj_en, set(ru_cards)):
         dbf = int(fallback["dbf"])
         card = normalize_card(dbf, fallback["ru"], fallback["en"], fallback["ru"], fallback["en"])
         existing_card_id = existing_card_id_by_dbf(conn, dbf)
