@@ -442,6 +442,15 @@ def _parse_time(value: Any) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+def source_date_regressed(previous: Any, incoming: Any) -> bool:
+    """A dated publication must not be superseded by older or undated data."""
+    baseline = _parse_time(previous)
+    if baseline is None:
+        return False
+    candidate = _parse_time(incoming)
+    return candidate is None or candidate < baseline
+
+
 def ttl_hours(target: Mapping[str, Any]) -> float:
     base = PERIOD_TTL_HOURS.get(str(target["period"]), 72)
     return float(base * TIER_TTL_FACTOR.get(int(target["tier"]), WILD_TIER))
@@ -553,7 +562,7 @@ def _denied(status: int | None, message: str) -> bool:
 
 @dataclass
 class ScrapeDoClient:
-    """Bounded-concurrency Scrape.do JSON reads with a hard credit cap.
+    """Bounded JSON reads. Phoenix limits request count, legacy mode limits credits.
 
     A call is sent only while spent credits plus every in-flight reservation
     plus one stay inside ``credit_cap``; render=false costs exactly one
@@ -565,6 +574,7 @@ class ScrapeDoClient:
     call: JsonFetcher | None = None
     # Provider usage is booked to this source (other HSReplay collectors reuse the client).
     usage_source: str = SOURCE_ID
+    include_opponent_groups: bool = False
     requests: int = 0
     credits: int = 0
     _in_flight: int = 0
@@ -592,7 +602,7 @@ class ScrapeDoClient:
     async def fetch(self, url: str) -> FetchResult:
         if self._gate is None:
             self._gate = asyncio.Semaphore(
-                max(1, min(self.concurrency, MAX_CONCURRENCY))
+                phoenix.job_concurrency(min(self.concurrency, MAX_CONCURRENCY))
             )
         async with self._gate:
             if not await self._reserve():
@@ -620,11 +630,23 @@ class ScrapeDoClient:
 
         if phoenix.enabled():
             try:
-                page = await phoenix.replay(url, self.usage_source)
+                page = await phoenix.replay(
+                    url,
+                    self.usage_source,
+                    include_opponent_groups=self.include_opponent_groups,
+                )
             except phoenix.PhoenixError as exc:
                 status = exc.status_code
-                outcome = "denied" if status in {401, 403} else "unsupported" if status in {400, 404} else "error"
-                return FetchResult(outcome, status=status, detail=f"phoenix_http_{status}")
+                outcome = (
+                    "denied"
+                    if status in {401, 403}
+                    else "unsupported"
+                    if status in {400, 404}
+                    else "error"
+                )
+                return FetchResult(
+                    outcome, status=status, detail=f"phoenix_http_{status}"
+                )
             except Exception as exc:
                 return FetchResult("error", detail=type(exc).__name__)
             if page.status_code == 204:
@@ -806,12 +828,19 @@ async def _refresh_deck_pools(
             report["failed"][key] = result.outcome
             return
         try:
-            decks, _as_of = select_decks(
+            decks, as_of = select_decks(
                 result.payload,
                 format_name=format_name,
                 settings=settings,
                 archetype_names=names,
             )
+            previous_date = store.deck_pool_as_of(
+                conn, format_name=format_name, rank=rank
+            )
+            if source_date_regressed(previous_date, as_of):
+                raise PayloadRejected(
+                    "deck pool as_of predates or omits the published date"
+                )
         except PayloadRejected as exc:
             report["failed"][key] = f"contract: {exc}"
             return
@@ -877,6 +906,15 @@ async def _refresh_unlocked(
                 **previous,
                 "detail": f"{previous['detail']} (kept: {premium['detail']})",
             }
+
+        # A public answer contains only ALL. Use the existing first-party client
+        # for per-class groups only after the account has actually been verified.
+        def premium_blocked() -> bool:
+            return premium["state"] in PREMIUM_BAD_STATES or (
+                phoenix.enabled() and premium["state"] != "ok"
+            )
+
+        client.include_opponent_groups = phoenix.enabled() and not premium_blocked()
         premium_denials = 0
         premium_ok_in_run = False
         alerted = premium["state"] in PREMIUM_BAD_STATES
@@ -888,7 +926,7 @@ async def _refresh_unlocked(
             counted,
             settings=settings,
             now=started,
-            premium_ok=premium["state"] not in PREMIUM_BAD_STATES,
+            premium_ok=not premium_blocked(),
         )
         premium_denials += sum(
             1 for outcome in pools["failed"].values() if outcome == "denied"
@@ -913,9 +951,6 @@ async def _refresh_unlocked(
         failures_in_row = 0
         lock = asyncio.Lock()
 
-        def premium_blocked() -> bool:
-            return premium["state"] in PREMIUM_BAD_STATES
-
         async def handle(target: dict[str, Any]) -> None:
             nonlocal failures_in_row, premium_denials, premium_ok_in_run, stop_reason
             url = mulligan_api_url(target)
@@ -936,6 +971,34 @@ async def _refresh_unlocked(
                         if result.outcome == "ok"
                         else []
                     )
+                    if groups and target.get("latest_snapshot_id"):
+                        previous_snapshot = store.snapshot(
+                            conn, target["latest_snapshot_id"]
+                        )
+                        overall = next(
+                            g
+                            for g in groups
+                            if g["opponent_class"] == store.ALL_OPPONENTS
+                        )
+                        if source_date_regressed(
+                            (previous_snapshot or {}).get("as_of"), overall.get("as_of")
+                        ):
+                            raise PayloadRejected(
+                                "as_of predates or omits the published date"
+                            )
+                    if (
+                        phoenix.enabled()
+                        and groups
+                        and not any(
+                            g["opponent_class"] != store.ALL_OPPONENTS for g in groups
+                        )
+                        and store.has_opponent_groups(
+                            conn, target.get("latest_snapshot_id")
+                        )
+                    ):
+                        raise PayloadRejected(
+                            "missing opponent breakdown from an existing snapshot"
+                        )
                 except PayloadRejected as exc:
                     result = FetchResult("error", detail=f"contract: {exc}")
                 else:
@@ -1017,19 +1080,31 @@ async def _refresh_unlocked(
                         stop_reason = "deadline"
                         return
                     target = queue.pop(0)
-                    if target["premium"] and premium_blocked():
+                    if premium_blocked() and (
+                        target["premium"]
+                        or (
+                            phoenix.enabled()
+                            and store.has_opponent_groups(
+                                conn, target.get("latest_snapshot_id")
+                            )
+                        )
+                    ):
                         counts["skipped_premium"] += 1
                         continue
                 await handle(target)
 
-        await asyncio.gather(*(worker() for _ in range(settings.concurrency)))
-        if premium_blocked() and not alerted:
+        workers = phoenix.job_concurrency(settings.concurrency)
+        await asyncio.gather(*(worker() for _ in range(workers)))
+        if premium["state"] in PREMIUM_BAD_STATES and not alerted:
             await _alert_premium(str(premium["detail"]))
         pruned = store.prune(conn, now=started, snapshot_days=settings.snapshot_days)
         coverage = store.coverage(conn)
         succeeded = counts["changed"] + counts["unchanged"]
         if not planned or (counts["failed"] and not succeeded):
             state = SourceState.FETCH_ERROR
+        elif not succeeded and (stop_reason or counts["processing"] or pools["failed"]):
+            # No completed slice. Keep the prior dataset and its observation time.
+            state = SourceState.PARTIAL
         elif counts["failed"] or premium_blocked():
             state = SourceState.PARTIAL
         else:
@@ -1064,7 +1139,7 @@ async def _refresh_unlocked(
     with_data = sum(int(row["with_data"] or 0) for row in coverage if row["active"])
     active_total = sum(int(row["targets"] or 0) for row in coverage if row["active"])
     remaining_due = max(0, len(due) - counts["attempted"])
-    published = bool(planned) and (succeeded > 0 or not counts["failed"])
+    published = bool(planned) and succeeded > 0
     structured = {
         "type": SOURCE_ID,
         "fetched_at": finished_at,
@@ -1091,7 +1166,7 @@ async def _refresh_unlocked(
     previous = load_dataset(SOURCE_ID) or {}
     premium_note = (
         f"; PREMIUM SESSION {premium['state'].upper()}: {premium['detail']}"
-        if premium["state"] in PREMIUM_BAD_STATES
+        if premium_blocked()
         else ""
     )
     status = {
@@ -1100,9 +1175,7 @@ async def _refresh_unlocked(
         "category": "archetype_analysis",
         "url": f"{HSREPLAY}/decks/",
         "state": str(state if premium_blocked() or not published else SourceState.OK),
-        "fetched_at": finished_at
-        if published
-        else previous.get("fetched_at") or finished_at,
+        "fetched_at": finished_at if published else previous.get("fetched_at"),
         "http_status": 200 if succeeded else None,
         "backend": phoenix.backend(),
         "rows_total": with_data,
@@ -1110,8 +1183,8 @@ async def _refresh_unlocked(
             f"HSReplay mulligan: {succeeded}/{counts['attempted']} slices ok, "
             f"{counts['processing']} still computing upstream, "
             f"{counts['skipped_premium']} premium skipped, {remaining_due} still due, "
-            f"stop={stop_reason or 'done'}, {phoenix.backend()} credits "
-            f"{counters['credits']}/{credit_cap}{premium_note}"
+            f"stop={stop_reason or 'done'}, "
+            f"{phoenix.usage_note(counters['requests'], counters['credits'], credit_cap)}{premium_note}"
         ),
         "premium_session": premium,
         "serving_cached_dataset": not published and bool(previous),
@@ -1129,7 +1202,7 @@ async def _refresh_unlocked(
         "published": published,
         "serving_cached_dataset": status["serving_cached_dataset"],
         "source_id": SOURCE_ID,
-        "fetched_at": finished_at,
+        "fetched_at": status["fetched_at"],
         "premium_session": premium,
         "deck_pools": pools,
         "decks": decks_total,

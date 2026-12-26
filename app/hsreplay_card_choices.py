@@ -41,11 +41,13 @@ from . import card_choice_pools as pools
 from . import hsreplay_card_choices_store as store
 from .db import get_db_connection, init_db
 from .hsreplay_mulligan import (
+    FREE_RANK,
     PREMIUM_BAD_STATES,
     FetchResult,
     JsonFetcher,
     ScrapeDoClient,
     _parse_time,
+    source_date_regressed,
     _retry_after,
     _utc_day_start,
     premium_session_from_run,
@@ -431,10 +433,19 @@ async def _refresh_unlocked(
         }
         outcomes: dict[str, int] = {}
         stop_reason: str | None = None
+        restricted = premium["state"] in PREMIUM_BAD_STATES or (
+            phoenix.enabled() and premium["state"] != "ok"
+        )
         if premium["state"] in PREMIUM_BAD_STATES:
-            stop_reason = "premium_session"
             await _alert_premium(str(premium["detail"]))
-        queue = list(due)
+        # Keep all ranks in the plan. Removing premium targets here would
+        # deactivate their validated snapshots in the incremental store.
+        queue = [
+            target
+            for target in due
+            if not restricted or (phoenix.enabled() and target["rank"] == FREE_RANK)
+        ]
+        counts["skipped_premium"] = len(due) - len(queue)
         lock = asyncio.Lock()
         failures_in_row = 0
 
@@ -460,6 +471,16 @@ async def _refresh_unlocked(
                         if result.outcome == "ok"
                         else ([], 0, None)
                     )
+                    if rows and target.get("latest_snapshot_id"):
+                        previous_snapshot = store.snapshot(
+                            conn, target["latest_snapshot_id"]
+                        )
+                        if source_date_regressed(
+                            (previous_snapshot or {}).get("as_of"), as_of
+                        ):
+                            raise PayloadRejected(
+                                "as_of predates or omits the published date"
+                            )
                 except PayloadRejected as exc:
                     result = FetchResult("error", detail=f"contract: {exc}")
                 else:
@@ -524,13 +545,19 @@ async def _refresh_unlocked(
                     target = queue.pop(0)
                 await handle(target)
 
-        await asyncio.gather(*(worker() for _ in range(settings.concurrency)))
+        workers = phoenix.job_concurrency(settings.concurrency)
+        await asyncio.gather(*(worker() for _ in range(workers)))
+        if restricted and stop_reason is None:
+            stop_reason = "premium_session"
         pruned = store.prune(conn, now=started, snapshot_days=settings.snapshot_days)
         coverage = store.coverage(conn)
         succeeded = counts["changed"] + counts["unchanged"]
         if not planned or (counts["failed"] and not succeeded):
             state = SourceState.FETCH_ERROR
-        elif counts["failed"] or premium["state"] in PREMIUM_BAD_STATES:
+        elif not succeeded and (stop_reason or counts["processing"]):
+            # No completed slice. Keep the prior dataset and its observation time.
+            state = SourceState.PARTIAL
+        elif counts["failed"] or restricted:
             state = SourceState.PARTIAL
         else:
             state = SourceState.OK
@@ -552,6 +579,7 @@ async def _refresh_unlocked(
                 "premium": premium,
                 "outcomes": outcomes,
                 "processing": counts["processing"],
+                "skipped_premium": counts["skipped_premium"],
                 "scrape_do_credit_cap": credit_cap,
                 "scrape_do_spent_today_before_run": spent_today,
                 "patch_at": patch.isoformat() if patch else None,
@@ -565,7 +593,7 @@ async def _refresh_unlocked(
     with_data = sum(int(row["with_data"] or 0) for row in coverage if row["active"])
     active_total = sum(int(row["targets"] or 0) for row in coverage if row["active"])
     remaining_due = max(0, len(due) - counts["attempted"])
-    published = bool(planned) and (succeeded > 0 or not counts["failed"])
+    published = bool(planned) and succeeded > 0
     if published:
         save_dataset(
             SOURCE_ID,
@@ -595,24 +623,19 @@ async def _refresh_unlocked(
         "site": "hsreplay",
         "category": "ranked_cards",
         "url": f"{HSREPLAY}/cards/",
-        "state": str(
-            state
-            if premium["state"] in PREMIUM_BAD_STATES or not published
-            else SourceState.OK
-        ),
-        "fetched_at": finished_at
-        if published
-        else previous_dataset.get("fetched_at") or finished_at,
+        "state": str(state if restricted or not published else SourceState.OK),
+        "fetched_at": finished_at if published else previous_dataset.get("fetched_at"),
         "http_status": 200 if succeeded else None,
         "backend": phoenix.backend(),
         "rows_total": with_data,
         "detail": (
             f"HSReplay card choices: {succeeded}/{counts['attempted']} targets ok, "
             f"{counts['no_data']} without data, {remaining_due} still due, "
-            f"stop={stop_reason or 'done'}, {phoenix.backend()} credits {counters['credits']}/{credit_cap}"
+            f"stop={stop_reason or 'done'}, "
+            f"{phoenix.usage_note(counters['requests'], counters['credits'], credit_cap)}"
             + (
                 f"; PREMIUM SESSION {premium['state'].upper()}: {premium['detail']}"
-                if premium["state"] in PREMIUM_BAD_STATES
+                if restricted
                 else ""
             )
         ),
@@ -621,7 +644,7 @@ async def _refresh_unlocked(
         "last_refresh_state": str(state),
         "last_refresh_at": finished_at,
     }
-    if counts["failed"] or premium["state"] in PREMIUM_BAD_STATES:
+    if counts["failed"] or restricted:
         status["last_refresh_failure_class"] = str(SourceState.FETCH_ERROR)
     save_status(SOURCE_ID, status)
     return {
@@ -629,7 +652,7 @@ async def _refresh_unlocked(
         "state": str(state),
         "published": published,
         "source_id": SOURCE_ID,
-        "fetched_at": finished_at,
+        "fetched_at": status["fetched_at"],
         "premium_session": premium,
         "targets": active_total,
         "targets_with_data": with_data,

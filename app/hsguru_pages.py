@@ -1,13 +1,8 @@
 """Shared page acquisition and table helpers for the HSGuru coverage datasets.
 
-HSGuru pages are Phoenix LiveView dead renders: the server sends the complete
-first render, so most pages need no browser. Pages are read through Scrape.do
-(a plain page first, one rendered retry when it fails validation; no super
-proxy, as for the deck catalogs); the few pages whose rows arrive over the
-LiveView socket ask for a rendered page directly.
-
-Scrape.do allows 50 concurrent requests per account and the mulligan queue uses
-40 of them, so a reader never runs more than five pages at once.
+The first HTML render often contains the complete table. With Phoenix enabled
+all page reads share one browser. A domain-wide refusal stops the remaining
+pages of the current run. Legacy provider profiles apply only without Phoenix.
 """
 
 from __future__ import annotations
@@ -23,6 +18,7 @@ from urllib.parse import unquote
 
 from lxml import html as lxml_html
 
+from . import phoenix_transport as phoenix
 from .sources import Source
 
 HSGURU = "https://www.hsguru.com"
@@ -80,7 +76,7 @@ def _scrape_page(source_id: str, url: str, validate: Validator, render: bool) ->
 
 
 def scrape_do_fetcher(source_id: str) -> PageFetcher:
-    """The production fetcher: Scrape.do through the shared provider cascade."""
+    """Compatibility name for the shared provider router, including Phoenix."""
 
     async def fetch(url: str, validate: Validator, render: bool) -> Page:
         call = functools.partial(
@@ -109,9 +105,13 @@ class PageReader:
     backends: dict[str, int] = field(default_factory=dict)
     errors: list[dict[str, str]] = field(default_factory=list)
     _semaphore: asyncio.Semaphore | None = None
+    stop_reason: str | None = None
+    pages_skipped: int = 0
 
     def __post_init__(self) -> None:
-        self.concurrency = max(1, min(int(self.concurrency), MAX_CONCURRENCY))
+        self.concurrency = phoenix.job_concurrency(
+            min(int(self.concurrency), MAX_CONCURRENCY)
+        )
         if self.fetcher is None:
             self.fetcher = scrape_do_fetcher(self.source_id)
 
@@ -122,10 +122,15 @@ class PageReader:
             self._semaphore = asyncio.Semaphore(self.concurrency)
         assert self.fetcher is not None
         async with self._semaphore:
+            if self.stop_reason:
+                self.pages_skipped += 1
+                return None
             try:
                 page = await self.fetcher(url, validate, render)
             except Exception as exc:  # noqa: BLE001 - one page never ends a run
                 self.pages_failed += 1
+                if isinstance(exc, phoenix.PhoenixError) and exc.stop_reason:
+                    self.stop_reason = exc.stop_reason
                 self.errors.append(
                     {"url": url, "error": f"{type(exc).__name__}: {str(exc)[:240]}"}
                 )
@@ -152,6 +157,8 @@ class PageReader:
         return {
             "pages_ok": self.pages_ok,
             "pages_failed": self.pages_failed,
+            "pages_skipped": self.pages_skipped,
+            "stop_reason": self.stop_reason,
             "scrape_do_credits": self.credits,
             "backends": dict(self.backends),
             "errors": self.errors[:50],

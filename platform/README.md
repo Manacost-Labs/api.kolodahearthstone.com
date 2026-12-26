@@ -63,3 +63,12 @@ The normalized statistics contract is documented in
 5. Back up PostgreSQL before upgrades or data migrations.
 
 Operational checks and restore guidance are in [OPERATIONS.md](docs/OPERATIONS.md).
+
+### HSGuru mulligan samples
+
+For mulligan impact reports, use `hub.hsguru_mulligan_30plus` or the REST filter
+`min_mull_count=30`. Both require at least 30 mulligan observations per row.
+This reporting threshold alone does not establish statistical significance.
+For drawn, kept and not-drawn impact, apply a separate filter to the corresponding
+count. For raw coverage and debugging, `hub.hsguru_mulligan_latest` retains all
+sample sizes. Include `active`, `checked_at` and `changed_at` in freshness checks.

@@ -114,9 +114,13 @@ def test_auth_stays_in_first_party_client(monkeypatch):
     monkeypatch.setattr(phoenix, "_exchange", lambda *_: pytest.fail("public worker"))
 
     async def local_fetch(url, **kwargs):
-        return '{"is_premium":false}'
+        import httpx
 
-    monkeypatch.setattr(hsreplay_client, "_download_text_direct_unproxied", local_fetch)
+        return httpx.Response(200, json={"is_premium": False})
+
+    monkeypatch.setattr(
+        hsreplay_client, "_download_response_direct_unproxied", local_fetch
+    )
     assert phoenix.requires_account(JSON + "?LeagueRankRange=LEGEND")
     assert not phoenix.requires_account(JSON + "?LeagueRankRange=BRONZE_THROUGH_GOLD")
     assert asyncio.run(
@@ -218,3 +222,200 @@ def test_primary_sites_do_not_depend_on_an_optional_secondary_service():
 )
 def test_account_scoped_dimensions_never_enter_public_transport(arg):
     assert phoenix.requires_account(JSON + "?" + arg)
+
+
+@pytest.mark.parametrize(
+    ("payload", "reason", "stop"),
+    [
+        (
+            {"status": 403, "error": "upstream"},
+            "access_denied",
+            "phoenix_access_denied",
+        ),
+        ({"status": 429, "error": "paused"}, "paused", "phoenix_paused"),
+        ({"status": 429, "error": "daily_limit"}, "daily_limit", "phoenix_daily_limit"),
+        (
+            {"status": 502, "error": "browser_error"},
+            "browser_error",
+            "phoenix_browser_error",
+        ),
+        ({"status": 504, "error": "timeout"}, "timeout", None),
+        ({"status": 500, "error": "private text"}, "upstream", None),
+    ],
+)
+def test_transport_reasons_distinguish_local_refusals(
+    monkeypatch, payload, reason, stop
+):
+    events = []
+    monkeypatch.setattr(phoenix, "_exchange", lambda *_: payload)
+    monkeypatch.setattr(
+        phoenix.provider_usage, "record_call", lambda *a, **kw: events.append(kw)
+    )
+    with pytest.raises(phoenix.PhoenixError) as caught:
+        phoenix.read(HTML, kind="html")
+    assert caught.value.reason == reason
+    assert caught.value.stop_reason == stop
+    assert "private text" not in str(caught.value)
+    assert events[0]["reason"] == reason
+
+
+@pytest.mark.parametrize(
+    ("status", "outcome"),
+    [(202, "processing"), (204, "no_data"), (403, "denied"), (401, "denied")],
+)
+def test_first_party_status_survives_transport(monkeypatch, status, outcome):
+    import httpx
+
+    async def direct(url, **kwargs):
+        response = httpx.Response(status, request=httpx.Request("GET", url))
+        response.raise_for_status()
+        return response
+
+    monkeypatch.setattr(hsreplay_client, "_download_response_direct_unproxied", direct)
+    monkeypatch.setattr(phoenix, "_exchange", lambda *_: pytest.fail("public worker"))
+    client = hsreplay_mulligan.ScrapeDoClient(credit_cap=1)
+    result = asyncio.run(client.fetch(JSON + "?LeagueRankRange=LEGEND"))
+    assert (result.outcome, result.status, result.credits) == (outcome, status, 0)
+
+
+def test_wild_deck_pool_is_account_scoped_but_public_assemble_is_not():
+    from app.hsreplay_assemble import query_url
+
+    assert phoenix.requires_account(
+        hsreplay_mulligan.deck_list_url("wild", "bronze_gold")
+    )
+    assert not phoenix.requires_account(
+        hsreplay_mulligan.deck_list_url("standard", "bronze_gold")
+    )
+    assert not phoenix.requires_account(query_url("wild"))
+
+
+def test_verified_opponent_breakdowns_stay_with_the_first_party_client(monkeypatch):
+    import httpx
+
+    called = []
+
+    async def direct(url, **kwargs):
+        called.append(True)
+        return httpx.Response(200, json={"ALL": {}, "MAGE": {}})
+
+    monkeypatch.setattr(hsreplay_client, "_download_response_direct_unproxied", direct)
+    monkeypatch.setattr(phoenix, "_exchange", lambda *_: pytest.fail("public worker"))
+    url = hsreplay_mulligan.mulligan_api_url(
+        {
+            "deck_id": "sample",
+            "format": "standard",
+            "rank": "bronze_gold",
+            "initiative": "all",
+            "period": "current_patch",
+        }
+    )
+    client = hsreplay_mulligan.ScrapeDoClient(
+        credit_cap=1, include_opponent_groups=True
+    )
+    result = asyncio.run(client.fetch(url))
+    assert result.outcome == "ok" and "MAGE" in result.payload and called == [True]
+
+
+def test_replay_rendered_documents_use_the_configured_transport(monkeypatch):
+    address = "https://hsreplay.net/battlegrounds/minions/"
+    source_html = "<html><h1>Cards</h1><p>" + ("minions " * 750) + "</p></html>"
+    calls = []
+
+    def fixture(options):
+        calls.append(options["kind"])
+        return {"body": source_html, "url": address, "status": 200}
+
+    monkeypatch.setattr(phoenix, "_exchange", fixture)
+    html, label = asyncio.run(
+        hsreplay_client.fetch_hsreplay_html(address, source_id="fixture")
+    )
+    markdown, text_label = asyncio.run(
+        hsreplay_client.fetch_hsreplay_markdown(address, source_id="fixture")
+    )
+    assert label == text_label == "hsreplay_phoenix" and calls == ["html", "html"]
+    assert html == source_html and "# Cards" in markdown and "<html>" not in markdown
+    monkeypatch.setattr(
+        phoenix,
+        "_exchange",
+        lambda *_: {"body": "empty", "url": address, "status": 200},
+    )
+    with pytest.raises(phoenix.PhoenixError, match="invalid_document"):
+        asyncio.run(hsreplay_client.fetch_hsreplay_html(address, source_id="fixture"))
+
+
+def test_queue_respects_the_single_tab_and_keeps_legacy_limits(monkeypatch):
+    from app.hsguru_pages import PageReader
+
+    assert phoenix.job_concurrency(40) == 1
+    assert PageReader("fixture", concurrency=5).concurrency == 1
+    assert (
+        phoenix.page_limit(5, 0) == 0
+        and phoenix.page_limit(5, None) == 5
+        and phoenix.page_limit(5, 2) == 2
+    )
+    monkeypatch.delenv("HS_PHOENIX_SOCKET")
+    assert phoenix.job_concurrency(40) == 40
+    assert PageReader("fixture", concurrency=5).concurrency == 5
+
+
+def test_a_failed_tab_stops_a_parallel_schedule_after_its_first_denial(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
+    attempts = []
+
+    async def refused(url):
+        attempts.append(True)
+        await asyncio.sleep(0)
+        raise phoenix.PhoenixError("access_denied", 403)
+
+    result = asyncio.run(
+        hsguru_matchups.refresh_hsguru_matchups(
+            settings=hsguru_matchups.Settings(concurrency=5), fetch_page=refused
+        )
+    )
+    assert result["stop_reason"] == "phoenix_access_denied"
+    assert attempts == [True]
+
+
+def test_skip_pending_pages_after_domain_refusal():
+    from app.hsguru_pages import PageReader
+
+    sent = []
+
+    async def refused(url, validate, render):
+        sent.append(url)
+        raise phoenix.PhoenixError("access_denied", 403)
+
+    reader = PageReader("sample", fetcher=refused)
+    urls = [HTML + f"?page={n}" for n in range(10)]
+    assert asyncio.run(reader.read_many(urls, bool)) == dict.fromkeys(urls)
+    assert sent == urls[:1]
+    summary = reader.summary()
+    assert summary["pages_failed"] == 1 and summary["pages_skipped"] == 9
+    assert summary["stop_reason"] == "phoenix_access_denied"
+
+
+def test_skip_pending_streamer_reads_after_domain_refusal(monkeypatch):
+    from app.hsguru_streamers import ScrapeDoFetcher
+    from concurrent.futures import ThreadPoolExecutor
+
+    sent = []
+
+    def denied(*args, **kwargs):
+        sent.append(True)
+        raise phoenix.PhoenixError("access_denied", 403)
+
+    monkeypatch.setattr(cascade, "_scrape_sync", denied)
+
+    async def concurrent_reads():
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            fetch = ScrapeDoFetcher(pool, asyncio.Semaphore(1))
+            return await asyncio.gather(
+                fetch(HTML, "decks"), fetch(HTML, "live"), return_exceptions=True
+            )
+
+    results = asyncio.run(concurrent_reads())
+    assert [r.stop_reason for r in results] == ["phoenix_access_denied"] * 2
+    assert sent == [True]

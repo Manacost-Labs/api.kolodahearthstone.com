@@ -578,8 +578,12 @@ class Acquirer:
         for route in ((self._paid,) if phoenix.supports(url) else (self._paid, self._free)):
             try:
                 return await route(url)
+            except phoenix.PhoenixError:
+                raise
             except Exception as exc:  # noqa: BLE001 - provider boundary
-                label = "phoenix" if phoenix.supports(url) else route.__name__.strip("_")
+                label = (
+                    "phoenix" if phoenix.supports(url) else route.__name__.strip("_")
+                )
                 errors.append(f"{label}={str(exc)[:120] or type(exc).__name__}")
         raise RuntimeError("; ".join(errors))
 
@@ -770,7 +774,7 @@ async def _refresh_unlocked(
             ).lastrowid
         sync_slices(conn, planned, planned_at=started_at)
         due = due_slices(_slice_rows(conn, active_only=True), started)
-        budget = max(1, max_pages or settings.max_pages)
+        budget = phoenix.page_limit(settings.max_pages, max_pages)
         queue = list(due[:budget])
         failures_in_row = 0
         lock = asyncio.Lock()
@@ -820,7 +824,12 @@ async def _refresh_unlocked(
                     )
                     async with lock:
                         failures_in_row += 1
-                        if failures_in_row >= RUN_CIRCUIT_THRESHOLD and stop_reason is None:
+                        if isinstance(exc, phoenix.PhoenixError) and exc.stop_reason:
+                            stop_reason = stop_reason or exc.stop_reason
+                        elif (
+                            failures_in_row >= RUN_CIRCUIT_THRESHOLD
+                            and stop_reason is None
+                        ):
                             stop_reason = "provider_circuit_open"
                     continue
                 async with lock:
@@ -836,13 +845,14 @@ async def _refresh_unlocked(
                 )
                 counts["changed" if changed else "unchanged"] += 1
 
-        await asyncio.gather(*(worker() for _ in range(settings.concurrency)))
+        workers = phoenix.job_concurrency(settings.concurrency)
+        await asyncio.gather(*(worker() for _ in range(workers)))
         if stop_reason is None and len(due) > budget:
             stop_reason = "page_budget"
         succeeded = counts["changed"] + counts["unchanged"]
         if counts["failed"] and not succeeded:
             state = SourceState.FETCH_ERROR
-        elif counts["failed"]:
+        elif counts["failed"] or (not succeeded and stop_reason):
             state = SourceState.PARTIAL
         else:
             state = SourceState.OK
@@ -884,7 +894,7 @@ async def _refresh_unlocked(
     with_data = sum(1 for row in slices if row["checked_at"])
     remaining_due = max(0, len(due) - counts["attempted"])
     # A run that read nothing because nothing was due still publishes.
-    published = with_data > 0 and (succeeded > 0 or not counts["failed"])
+    published = with_data > 0 and succeeded > 0
     summary = {
         **counts,
         "slices_due": len(due),
@@ -938,14 +948,14 @@ async def _refresh_unlocked(
         "category": "matchups",
         "url": HSGURU_MATCHUPS_URL,
         "state": str(SourceState.OK if published else state),
-        "fetched_at": finished_at if published else previous.get("fetched_at") or finished_at,
+        "fetched_at": finished_at if published else previous.get("fetched_at"),
         "http_status": 200 if succeeded or published else None,
         "backend": "phoenix" if phoenix.enabled() else "scrape_do+flaresolverr",
         "rows_total": with_data,
         "detail": (
             f"HSGuru matchups: {succeeded}/{counts['attempted']} pages ok, "
             f"{counts['unavailable']} without a public aggregate, {remaining_due} still due, "
-            f"stop={stop_reason or 'done'}, {phoenix.backend()} credits {acquirer.scrape_do_credits}"
+            f"stop={stop_reason or 'done'}, {phoenix.backend()}, paid credits {acquirer.scrape_do_credits}"
         ),
         "serving_cached_dataset": not published and bool(previous),
         "last_refresh_state": str(state),
@@ -959,7 +969,7 @@ async def _refresh_unlocked(
         "state": str(state),
         "published": published,
         "source_id": SOURCE_ID,
-        "fetched_at": finished_at,
+        "fetched_at": status["fetched_at"],
         "slices": len(slices),
         "slices_with_data": with_data,
         "slices_due_after_run": remaining_due,

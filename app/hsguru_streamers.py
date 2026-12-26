@@ -544,12 +544,13 @@ def page_is_valid(kind: str, html: str) -> bool:
 
 @dataclass
 class ScrapeDoFetcher:
-    """Plain Scrape.do pages through the shared provider cascade, a few at a time."""
+    """Bounded access to streamer pages through the configured provider."""
 
     executor: ThreadPoolExecutor
     semaphore: asyncio.Semaphore
     credits: int = 0
     pages: int = 0
+    _refusal: tuple[str, int] | None = None
 
     def _source(self, url: str) -> Source:
         return Source(
@@ -561,6 +562,8 @@ class ScrapeDoFetcher:
         from .meta_intelligence.budget import acquisition_scope
 
         async with self.semaphore:
+            if self._refusal:
+                raise phoenix.PhoenixError(*self._refusal)
             with acquisition_scope(SOURCE_ID, job_class="detail"):
                 call = functools.partial(
                     contextvars.copy_context().run,
@@ -575,9 +578,14 @@ class ScrapeDoFetcher:
                     accept_result=lambda scraped: page_is_valid(kind, scraped.html),
                     scrape_do_profiles=SCRAPE_DO_PROFILES,
                 )
-                result = await asyncio.get_running_loop().run_in_executor(
-                    self.executor, call
-                )
+                try:
+                    result = await asyncio.get_running_loop().run_in_executor(
+                        self.executor, call
+                    )
+                except phoenix.PhoenixError as exc:
+                    if exc.stop_reason:
+                        self._refusal = (exc.reason, exc.status_code)
+                    raise
         credits = int(getattr(result, "request_credits", 0) or 0)
         self.credits += credits
         self.pages += 1
@@ -633,7 +641,11 @@ async def _walk_decks(
         batch = [
             offset + index * PAGE_SIZE
             for index in range(
-                min(width, settings.concurrency, settings.max_deck_pages - pages)
+                min(
+                    width,
+                    phoenix.job_concurrency(settings.concurrency),
+                    settings.max_deck_pages - pages,
+                )
             )
         ]
         width *= 2
@@ -644,7 +656,11 @@ async def _walk_decks(
         reached = False
         for item, result in zip(batch, results, strict=True):
             if isinstance(result, BaseException):
-                stop_reason = f"deck_page_failed:{item}"
+                stop_reason = (
+                    result.stop_reason
+                    if isinstance(result, phoenix.PhoenixError)
+                    else None
+                ) or f"deck_page_failed:{item}"
                 logger.warning(
                     "HSGuru streamer decks offset %s failed: %s",
                     item,
@@ -779,9 +795,12 @@ async def _refresh_unlocked(
     loop = asyncio.get_running_loop()
     deadline = loop.time() + settings.deadline_seconds
     executor = ThreadPoolExecutor(
-        max_workers=settings.concurrency, thread_name_prefix="hsguru-streamers"
+        max_workers=phoenix.job_concurrency(settings.concurrency),
+        thread_name_prefix="hsguru-streamers",
     )
-    scrape_do = ScrapeDoFetcher(executor, asyncio.Semaphore(settings.concurrency))
+    scrape_do = ScrapeDoFetcher(
+        executor, asyncio.Semaphore(phoenix.job_concurrency(settings.concurrency))
+    )
     fetch = fetch_hsguru or scrape_do
     init_db()
     conn = get_db_connection()
@@ -914,9 +933,7 @@ async def _refresh_unlocked(
         "category": "decks",
         "url": f"{HSGURU}/streamer-decks",
         "state": str(state),
-        "fetched_at": finished_at
-        if published
-        else previous.get("fetched_at") or finished_at,
+        "fetched_at": finished_at if published else previous.get("fetched_at"),
         "http_status": 200 if published else None,
         "backend": phoenix.backend(),
         "rows_total": totals["decks"],
@@ -926,7 +943,7 @@ async def _refresh_unlocked(
             f"{walk['pages']} deck pages (+{deck_counts['new']} new, "
             f"{deck_counts['updated']} updated, complete={walk['complete']}), "
             f"{profile_counts['ok']}/{profile_counts['attempted']} Twitch profiles, "
-            f"{phoenix.backend()} credits {scrape_do.credits}"
+            f"{phoenix.backend()}, paid credits {scrape_do.credits}"
         ),
         "serving_cached_dataset": not published and bool(previous),
         "last_refresh_state": str(state),
@@ -940,7 +957,7 @@ async def _refresh_unlocked(
         "state": str(state),
         "published": published,
         "source_id": SOURCE_ID,
-        "fetched_at": finished_at,
+        "fetched_at": status["fetched_at"],
         **totals,
         **{
             key: summary[key] for key in summary if key not in ("finished_at", "detail")

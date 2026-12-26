@@ -965,3 +965,18 @@ def test_streamer_etag_expires_live_status_even_without_a_database_write(
     clock += timedelta(minutes=21)
     conditional = api.get(url, headers={"If-None-Match": etag})
     assert conditional.status_code == 200 and conditional.json()["data"] == []
+
+
+def test_access_denial_is_visible_when_no_deck_page_loaded(isolated):
+    from app.phoenix_transport import PhoenixError
+
+    async def unavailable(url, kind):
+        raise PhoenixError("access_denied", 403)
+
+    result = asyncio.run(
+        streamers.refresh_hsguru_streamers(
+            settings=_settings(), fetch_hsguru=unavailable, profiles=False, now=NOW
+        )
+    )
+    assert result["stop_reason"] == "phoenix_access_denied"
+    assert not result["published"] and not result.get("fetched_at")

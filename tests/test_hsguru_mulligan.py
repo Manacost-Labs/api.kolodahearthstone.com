@@ -1141,3 +1141,23 @@ def test_runs_return_freed_memory_to_the_system(isolated, monkeypatch) -> None:
     monkeypatch.setattr(mulligan, "release_freed_memory", lambda: trims.append(1))
     result = _refresh()
     assert result["attempted"] == 4 and len(trims) == 2
+
+
+def test_skip_fresh_targets_keeps_the_original_observation_time(isolated):
+    from app.storage import load_dataset, load_status
+
+    first = _refresh()
+    original = load_dataset("hsguru_mulligan")
+    skipped = _refresh(now=NOW + timedelta(hours=1))
+    assert skipped["attempted"] == 0 and not skipped["published"]
+    assert skipped["fetched_at"] == first["fetched_at"]
+    assert load_dataset("hsguru_mulligan") == original
+    assert load_status("hsguru_mulligan")["serving_cached_dataset"]
+
+
+def test_explicit_nonpositive_page_limit_never_expands_to_a_full_run(isolated):
+    for limit in (0, -1):
+        calls = []
+        result = _refresh(calls=calls, max_pages=limit)
+        assert not calls and not result["published"] and result["attempted"] == 0
+        assert result["stop_reason"] == "page_budget"

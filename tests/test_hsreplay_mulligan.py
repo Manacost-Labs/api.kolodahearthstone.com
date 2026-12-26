@@ -731,3 +731,109 @@ def test_systemd_timer_matches_the_schedule_inventory() -> None:
         "refresh-hsreplay-mulligan --scheduled --schedule-id refresh-hsreplay-mulligan"
         in service
     )
+
+
+def test_no_fresh_timestamp_without_a_completed_slice(isolated) -> None:
+    from app.storage import load_dataset, load_status
+
+    capped = Settings(**{**ONE_DECK.__dict__, "scrape_do_daily_credits": 20})
+    run = _refresh(FakeHsReplay(), settings=capped)
+    assert run["published"]
+    original = load_dataset("hsreplay_mulligan")
+    late = NOW + timedelta(hours=3)
+    second = _refresh(FakeHsReplay(), settings=capped, now=late)
+    assert not second["published"] and second["state"] == "partial"
+    assert load_dataset("hsreplay_mulligan") == original
+    status = load_status("hsreplay_mulligan")
+    assert (
+        status["serving_cached_dataset"]
+        and status["last_refresh_at"] == late.isoformat()
+    )
+    assert second["fetched_at"] == status["fetched_at"] == original["fetched_at"]
+
+
+def test_phoenix_never_replaces_class_groups_with_anonymous_totals(
+    isolated, monkeypatch
+):
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    full = FakeHsReplay(
+        overrides={
+            ("BRONZE_THROUGH_GOLD", "ALL", "CURRENT_PATCH"): [
+                FetchResult("ok", payload=COIN_LEGEND)
+            ]
+        }
+    )
+    first = _refresh(full)
+    assert first["published"]
+
+    def current_free():
+        return next(
+            r
+            for r in _rows(store.TARGETS)
+            if r["rank"] == "bronze_gold"
+            and r["initiative"] == "all"
+            and r["period"] == "current_patch"
+        )
+
+    original = current_free()
+    assert (
+        len(
+            [
+                r
+                for r in _rows(store.GROUPS)
+                if r["snapshot_id"] == original["latest_snapshot_id"]
+            ]
+        )
+        > 1
+    )
+    limited = FakeHsReplay(account=FetchResult("error"))
+    later = _refresh(limited, now=NOW + timedelta(days=14))
+    assert later["skipped_premium"] >= 34 and later["state"] == "partial"
+    assert current_free()["latest_snapshot_id"] == original["latest_snapshot_id"]
+    assert current_free()["last_success_at"] == original["last_success_at"]
+    assert all("LEGEND" not in url and "DIAMOND" not in url for url in limited.calls)
+
+
+def test_phoenix_rejects_lost_opponent_splits_even_after_successful_probe(
+    isolated, monkeypatch
+):
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    first = _refresh(FakeHsReplay())
+    assert first["published"]
+    old = {
+        r["id"]: r["latest_snapshot_id"] for r in _rows(store.TARGETS) if r["premium"]
+    }
+    result = _refresh(
+        FakeHsReplay(premium=FetchResult("ok", payload=FREE_ALL)),
+        now=NOW + timedelta(days=15),
+    )
+    assert result["failed"] > 0
+    assert {
+        r["id"]: r["latest_snapshot_id"] for r in _rows(store.TARGETS) if r["premium"]
+    } == old
+
+
+def test_an_older_source_date_cannot_replace_groups_or_pools(isolated, monkeypatch):
+    assert _refresh(FakeHsReplay())["published"]
+    before = _rows(store.DECKS)
+    previous = {r["id"]: r["last_success_at"] for r in _rows(store.TARGETS)}
+    for payload in (FREE_ALL, COIN_LEGEND):
+        monkeypatch.setitem(payload["ALL"], "as_of", "2021-01-01T00:00:00Z")
+    monkeypatch.setitem(DECK_LIST, "as_of", "2021-01-01T00:00:00Z")
+    result = _refresh(FakeHsReplay(), now=NOW + timedelta(days=15))
+    assert _rows(store.DECKS) == before
+    assert result["failed"] and not result["published"]
+    assert {r["id"]: r["last_success_at"] for r in _rows(store.TARGETS)} == previous
+
+
+def test_204_preserves_history_without_serving_old_groups_as_a_fresh_slice(isolated):
+    assert _refresh(FakeHsReplay())["published"]
+    row = next(r for r in _rows(store.TARGETS) if r["premium"])
+    previous = row["latest_snapshot_id"]
+    assert previous is not None
+    empty = FetchResult("no_data", status=204)
+    result = _refresh(FakeHsReplay(premium=empty), now=NOW + timedelta(days=2))
+    assert result["no_data"]
+    targets = [r for r in _rows(store.TARGETS) if r["state"] == "no_data"]
+    assert targets and all(t["latest_snapshot_id"] is None for t in targets)
+    assert any(r["id"] == previous for r in _rows(store.SNAPSHOTS))

@@ -984,6 +984,13 @@ class Acquirer:
                     html, meta = await self._paid(url, kind)
                     self.paid_failures_in_row = 0
                 return html, meta
+            except phoenix.PhoenixError as exc:
+                if exc.stop_reason:
+                    self.stop_reason = self.stop_reason or exc.stop_reason
+                else:
+                    self.paid_failures_in_row += 1
+                    self._note_dead_end()
+                raise
             except PageRejected as exc:
                 # A premium filter: only the logged-in browser profile reads it.
                 errors.append(f"{label}={exc.reason}")
@@ -1050,7 +1057,7 @@ async def _refresh_unlocked(
             store.sync_targets(conn, planned, planned_at=started_at)
         targets = store.active_targets(conn)
         due = due_targets(targets, started, economy=settings.economy)
-        budget_pages = max(1, max_pages or settings.max_pages)
+        budget_pages = phoenix.page_limit(settings.max_pages, max_pages)
         spent_today = store.scrape_do_credits_since(conn, _utc_day_start(started))
         caps = [
             cap
@@ -1064,7 +1071,8 @@ async def _refresh_unlocked(
         ]
         credit_cap = max(0, min(caps)) if caps and not phoenix.enabled() else None
         executor = ThreadPoolExecutor(
-            max_workers=settings.concurrency, thread_name_prefix="hsguru-mulligan"
+            max_workers=phoenix.job_concurrency(settings.concurrency),
+            thread_name_prefix="hsguru-mulligan",
         )
         acquirer = Acquirer(
             scrape_do_credit_cap=credit_cap,
@@ -1072,7 +1080,9 @@ async def _refresh_unlocked(
             executor=executor,
         )
         fetch = fetch_page or acquirer.fetch
-        run_circuit = max(RUN_CIRCUIT_THRESHOLD, 2 * settings.concurrency)
+        run_circuit = max(
+            RUN_CIRCUIT_THRESHOLD, 2 * phoenix.job_concurrency(settings.concurrency)
+        )
         queue = list(due[:budget_pages])
         counts = {
             "attempted": 0,
@@ -1128,7 +1138,9 @@ async def _refresh_unlocked(
                     )
                     async with lock:
                         failures_in_row += 1
-                        if failures_in_row >= run_circuit and stop_reason is None:
+                        if isinstance(exc, phoenix.PhoenixError) and exc.stop_reason:
+                            stop_reason = stop_reason or exc.stop_reason
+                        elif failures_in_row >= run_circuit and stop_reason is None:
                             stop_reason = "provider_circuit_open"
                     continue
                 async with lock:
@@ -1170,7 +1182,8 @@ async def _refresh_unlocked(
                 by_kind[kind_key] = by_kind.get(kind_key, 0) + 1
 
         try:
-            await asyncio.gather(*(worker() for _ in range(settings.concurrency)))
+            workers = phoenix.job_concurrency(settings.concurrency)
+            await asyncio.gather(*(worker() for _ in range(workers)))
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
         if stop_reason is None and len(due) > budget_pages:
@@ -1180,7 +1193,7 @@ async def _refresh_unlocked(
         succeeded = counts["changed"] + counts["unchanged"]
         if not planned or (counts["failed"] and not succeeded):
             state = SourceState.FETCH_ERROR
-        elif counts["failed"]:
+        elif counts["failed"] or (not succeeded and stop_reason):
             state = SourceState.PARTIAL
         else:
             state = SourceState.OK
@@ -1209,7 +1222,7 @@ async def _refresh_unlocked(
     with_data = sum(int(row["with_data"] or 0) for row in coverage if row["active"])
     active_total = sum(int(row["targets"] or 0) for row in coverage if row["active"])
     remaining_due = max(0, len(due) - counts["attempted"])
-    published = bool(planned) and (succeeded > 0 or not counts["failed"])
+    published = bool(planned) and succeeded > 0
     if published:
         save_dataset(
             SOURCE_ID,
@@ -1239,11 +1252,11 @@ async def _refresh_unlocked(
         "category": "archetype_analysis",
         "url": f"{HSGURU}/card-stats",
         "state": str(SourceState.OK if published else state),
-        "fetched_at": finished_at
-        if published
-        else previous.get("fetched_at") or finished_at,
+        "fetched_at": finished_at if published else previous.get("fetched_at"),
         "http_status": 200 if succeeded else None,
-        "backend": "phoenix" if phoenix.enabled() else "+".join(
+        "backend": "phoenix"
+        if phoenix.enabled()
+        else "+".join(
             {"paid": "scrape_do", "free": "flaresolverr"}[route]
             for route in TRANSPORTS[settings.transport]
         ),
@@ -1251,8 +1264,12 @@ async def _refresh_unlocked(
         "detail": (
             f"HSGuru mulligan: {succeeded}/{counts['attempted']} pages ok, "
             f"{remaining_due} still due, stop={stop_reason or 'done'}, "
-            f"{phoenix.backend()} credits {acquirer.scrape_do_credits}/"
-            f"{'unlimited' if credit_cap is None else credit_cap}"
+            + (
+                "Phoenix, paid credits 0"
+                if phoenix.enabled()
+                else f"scrape_do credits {acquirer.scrape_do_credits}/"
+                f"{'unlimited' if credit_cap is None else credit_cap}"
+            )
         ),
         "serving_cached_dataset": not published and bool(previous),
         "last_refresh_state": str(state),
@@ -1267,7 +1284,7 @@ async def _refresh_unlocked(
         "published": published,
         "serving_cached_dataset": status["serving_cached_dataset"],
         "source_id": SOURCE_ID,
-        "fetched_at": finished_at,
+        "fetched_at": status["fetched_at"],
         "targets": active_total,
         "targets_with_data": with_data,
         "targets_due": len(due),

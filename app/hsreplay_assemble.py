@@ -50,6 +50,7 @@ from .hsreplay_mulligan import (
     JsonFetcher,
     ScrapeDoClient,
     _parse_time,
+    source_date_regressed,
     _utc_day_start,
 )
 from .resource_locks import ResourceLocked, ResourceLockSet
@@ -411,6 +412,10 @@ async def _refresh_unlocked(
         if result.outcome == "ok":
             try:
                 cards, as_of = parse_payload(result.payload)
+                if source_date_regressed(
+                    (snapshots.get(format_name) or {}).get("as_of"), as_of
+                ):
+                    raise PayloadRejected("as_of predates or omits the published date")
             except PayloadRejected as exc:
                 outcome, error = "contract", f"contract: {exc}"
             else:
@@ -496,7 +501,7 @@ async def _refresh_unlocked(
     )
     detail = (
         f"HSReplay Assemble: {per_format}, stop={stop_reason or 'done'}, "
-        f"{phoenix.backend()} credits {client.credits}/{credit_cap}"
+        f"{phoenix.usage_note(client.requests, client.credits, credit_cap)}"
     )
     if failures:
         detail += "; " + "; ".join(f"{name}: {text}" for name, text in failures.items())
@@ -506,7 +511,7 @@ async def _refresh_unlocked(
         "category": "ranked_cards",
         "url": SOURCE_URL,
         "state": str(state),
-        "fetched_at": newest or finished_at,
+        "fetched_at": newest,
         "http_status": 200 if snapshots else None,
         "backend": phoenix.backend(),
         "rows_total": sum(

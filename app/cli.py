@@ -429,11 +429,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     hsguru_recon.add_argument("--url", default="https://www.hsguru.com/meta?format=2&min_games=100&rank=legend")
     sub.add_parser(
         "firecrawl-map-hsreplay",
-        help="Compatibility alias: fetch HSReplay sitemaps through Scrape.do and rebuild the derived index.",
+        help="Compatibility alias for the configured HSReplay sitemap reader.",
     )
     sub.add_parser(
         "scrape-do-map-hsreplay",
-        help="Fetch HSReplay sitemaps through Scrape.do and rebuild the derived HSReplay index.",
+        help="Fetch HSReplay sitemaps and rebuild the derived HSReplay index.",
     )
     sub.add_parser(
         "rebuild-hsreplay-index",
@@ -604,7 +604,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "refresh-hsguru-mulligan",
         help=(
             "Read the most overdue HSGuru mulligan and class-matchup pages of archetypes "
-            "and decks (Scrape.do in parallel, FlareSolverr fallback)."
+            "and decks using the configured data transport."
         ),
     )
     hsguru_mulligan.add_argument(
@@ -645,15 +645,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     hsreplay_mulligan = sub.add_parser(
         "refresh-hsreplay-mulligan",
         help=(
-            "Read the most overdue HSReplay deck mulligan (v2) slices through Scrape.do "
-            "within the run and UTC-day credit caps."
+            "Read the most overdue HSReplay deck mulligan (v2) slices "
+            "within the run and daily limits."
         ),
     )
     hsreplay_mulligan.add_argument(
         "--max-requests",
         type=int,
         default=None,
-        help="Extra credit cap for this run (on top of HS_HSREPLAY_MULLIGAN_* caps).",
+        help="Limit Phoenix requests or legacy provider credits for this run.",
     )
     hsreplay_mulligan.add_argument(
         "--estimate",
@@ -669,8 +669,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     hsguru_matchups = sub.add_parser(
         "refresh-hsguru-matchups",
         help=(
-            "Read the overdue HSGuru archetype matchup matrices of every slice "
-            "(plain Scrape.do, five in parallel, FlareSolverr fallback)."
+            "Read the overdue HSGuru archetype matchup matrices "
+            "for each configured slice."
         ),
     )
     hsguru_matchups.add_argument(
@@ -682,7 +682,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     hsguru_matchups.add_argument(
         "--estimate",
         action="store_true",
-        help="Print the planned slices and Scrape.do credits per day; fetch nothing.",
+        help="Estimate the daily page budget without fetching data.",
     )
     hsguru_matchups.add_argument(
         "--scheduled",
@@ -692,7 +692,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     hsguru_matchups.add_argument("--schedule-id")
     hsguru_brawl = sub.add_parser(
         "refresh-hsguru-brawl",
-        help="Refresh HSGuru Tavern Brawl archetype meta and decks (plain Scrape.do).",
+        help="Refresh HSGuru Tavern Brawl archetype meta and decks.",
     )
     hsguru_brawl.add_argument(
         "--scheduled",
@@ -727,15 +727,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     card_choices = sub.add_parser(
         "refresh-hsreplay-card-choices",
         help=(
-            "Read due HSReplay card choice statistics (Discover/Adapt picks) through "
-            "Scrape.do within the run and UTC-day credit caps."
+            "Read due HSReplay card choice statistics (Discover/Adapt picks) "
+            "within the run and daily limits."
         ),
     )
     card_choices.add_argument(
         "--max-requests",
         type=int,
         default=None,
-        help="Extra credit cap for this run (on top of HS_CARD_CHOICES_* caps).",
+        help="Limit Phoenix requests or legacy provider credits for this run.",
     )
     card_choices.add_argument(
         "--estimate",
@@ -751,15 +751,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     assemble = sub.add_parser(
         "refresh-hsreplay-assemble",
         help=(
-            "Read the due HSReplay Assemble formats (one plain Scrape.do request "
-            "each) within the UTC-day credit cap."
+            "Read the due HSReplay Assemble formats (one request "
+            "each) within the daily limit."
         ),
     )
     assemble.add_argument(
         "--max-requests",
         type=int,
         default=None,
-        help="Extra credit cap for this run (on top of HS_ASSEMBLE_SCRAPE_DO_DAILY_CREDITS).",
+        help="Limit Phoenix requests or legacy provider credits for this run.",
     )
     assemble.add_argument(
         "--scheduled",

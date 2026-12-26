@@ -11,6 +11,8 @@ import time
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
+
 from . import provider_usage
 
 MAX_BODY = 32 * 1024 * 1024
@@ -25,6 +27,16 @@ def backend() -> str:
     return "phoenix" if enabled() else "scrape_do"
 
 
+def job_concurrency(configured: int) -> int:
+    # Each worker shares the same serial browser. Never queue a whole batch
+    # behind a single page before its result can stop this job.
+    return 1 if enabled() else max(1, configured)
+
+
+def page_limit(default: int, requested: int | None) -> int:
+    return max(0, default if requested is None else requested)
+
+
 def request_budget(run_limit: int, paid_remaining: int, requested: int | None) -> int:
     # The transport enforces its own daily limit. Old provider bills must
     # never disable an independent local run, even on the cutover day.
@@ -34,6 +46,12 @@ def request_budget(run_limit: int, paid_remaining: int, requested: int | None) -
     return max(0, min(caps))
 
 
+def usage_note(requests: int, credits: int, limit: int) -> str:
+    if enabled():
+        return f"Phoenix requests {requests}/{limit}"
+    return f"scrape_do credits {credits}/{limit}"
+
+
 def supports(url: str) -> bool:
     if not enabled():
         return False
@@ -41,9 +59,42 @@ def supports(url: str) -> bool:
     return parts.scheme == "https" and parts.netloc.lower() in SITES
 
 
+# Only protocol values belong in metrics. Never store an arbitrary remote
+# error message or include URLs in a stop reason.
+ERROR_CODES = frozenset(
+    {
+        "access_denied",
+        "browser_error",
+        "daily_limit",
+        "empty_response",
+        "invalid_json",
+        "invalid_request",
+        "overloaded",
+        "paused",
+        "response_too_large",
+        "timeout",
+        "unexpected_origin",
+        "upstream",
+    }
+)
+STOP_REASONS = frozenset(
+    {
+        "access_denied",
+        "paused",
+        "daily_limit",
+        "browser_error",
+        "FileNotFoundError",
+        "ConnectionRefusedError",
+        "PermissionError",
+    }
+)
+
+
 class PhoenixError(RuntimeError):
     def __init__(self, reason: str, status: int = 0):
         self.status_code = status
+        self.reason = reason
+        self.stop_reason = f"phoenix_{reason}" if reason in STOP_REASONS else None
         super().__init__(f"Phoenix {reason} (HTTP {status})")
 
 
@@ -98,7 +149,14 @@ def read(
             raise PhoenixError(type(exc).__name__) from None
         status = result["status"]
         if result.get("error") or not 200 <= status < 300:
-            raise PhoenixError("upstream" if status else "unavailable", status)
+            error = result.get("error")
+            if status in {401, 403}:
+                reason = "access_denied"
+            elif isinstance(error, str) and error in ERROR_CODES:
+                reason = error
+            else:
+                reason = "upstream" if status else "unavailable"
+            raise PhoenixError(reason, status)
         body, final = result.get("body"), result.get("url")
         if not isinstance(body, str) or not body.strip() or not isinstance(final, str):
             raise PhoenixError("empty_response", status)
@@ -114,7 +172,7 @@ def read(
             status=exc.status_code,
             **usage,
             outcome="failed",
-            reason="transport_error",
+            reason=exc.reason,
         )
         raise
     call_id = provider_usage.record_call(
@@ -139,8 +197,16 @@ def requires_account(url: str) -> bool:
         if k.lower().replace("_", "") == "playerinitiative"
         for v in values
     ]
+    wild_pool = parts.path.rstrip(
+        "/"
+    ) == "/analytics/query/list_decks_by_win_rate_v2" and any(
+        "RANKED_WILD" in values
+        for key, values in query.items()
+        if key.lower().replace("_", "") == "gametype"
+    )
     return (
-        parts.path.rstrip("/") == "/api/v1/account"
+        wild_pool
+        or parts.path.rstrip("/") == "/api/v1/account"
         or any(
             rank not in ("BRONZE_THROUGH_GOLD", "BRONZE", "SILVER", "GOLD")
             for rank in ranks
@@ -149,17 +215,26 @@ def requires_account(url: str) -> bool:
     )
 
 
-async def replay(url: str, source_id: str) -> Page:
+async def replay(
+    url: str, source_id: str, *, include_opponent_groups: bool = False
+) -> Page:
     from .hsreplay_client import (
         _assert_exact_hsreplay_https_url,
-        _download_text_direct_unproxied,
+        _download_response_direct_unproxied,
     )
 
     _assert_exact_hsreplay_https_url(url)
-    if requires_account(url):
+    if requires_account(url) or (
+        include_opponent_groups and urlsplit(url).path.rstrip("/") == "/api/v1/mulligan"
+    ):
         # The account stays in hs-data-api. Never silently substitute an anonymous
         # response for a request whose dimensions depend on a subscription.
-        content = await _download_text_direct_unproxied(url, source_id=source_id)
-        return Page(content, 200, url)
+        try:
+            response = await _download_response_direct_unproxied(
+                url, source_id=source_id
+            )
+        except httpx.HTTPStatusError as exc:
+            raise PhoenixError("account_http", exc.response.status_code) from None
+        return Page(response.text, response.status_code, url)
     with provider_usage.usage_source(source_id):
         return await asyncio.to_thread(read, url, kind="json", timeout_ms=60000)

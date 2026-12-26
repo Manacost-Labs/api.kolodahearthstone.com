@@ -431,3 +431,32 @@ def test_systemd_timer_matches_the_schedule_inventory() -> None:
     service = (ROOT / "systemd" / spec.systemd_unit.replace(".timer", ".service")).read_text()
     assert all(f"OnCalendar={value}" in timer for value in spec.on_calendar)
     assert "refresh-hsguru-matchups --scheduled --schedule-id refresh-hsguru-matchups" in service
+
+
+def test_no_republication_or_new_timestamp_for_matching_schedule(isolated):
+    first = _refresh()
+    original = load_dataset("hsguru_matchups")
+    skipped = _refresh(now=NOW + timedelta(minutes=5))
+    assert skipped["attempted"] == 0 and not skipped["published"]
+    assert skipped["fetched_at"] == first["fetched_at"]
+    assert load_dataset("hsguru_matchups") == original
+    assert load_status("hsguru_matchups")["serving_cached_dataset"]
+
+
+def test_phoenix_cooldown_does_not_consume_a_whole_batch(isolated, monkeypatch):
+    from app.phoenix_transport import PhoenixError
+
+    async def paused(url):
+        raise PhoenixError("paused", 429)
+
+    result = asyncio.run(matchups.refresh_hsguru_matchups(fetch_page=paused, now=NOW))
+    assert result["attempted"] == 1
+    assert result["stop_reason"] == "phoenix_paused" and not result["published"]
+
+
+def test_explicit_nonpositive_page_limit_never_expands_to_a_full_run(isolated):
+    for limit in (0, -1):
+        calls = []
+        result = _refresh(calls=calls, max_pages=limit)
+        assert not calls and not result["published"] and result["attempted"] == 0
+        assert result["stop_reason"] == "page_budget"

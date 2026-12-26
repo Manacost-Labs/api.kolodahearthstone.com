@@ -531,7 +531,13 @@ async def download_text(url: str, source_id: str | None = None) -> str:
 
 
 async def _download_text_direct_unproxied(url: str, *, source_id: str) -> str:
-    """Fetch an exact HSReplay endpoint without any configured/environment proxy."""
+    return (await _download_response_direct_unproxied(url, source_id=source_id)).text
+
+
+async def _download_response_direct_unproxied(
+    url: str, *, source_id: str
+) -> httpx.Response:
+    """Preserve first-party HTTP status, including 202 processing and 204 no data."""
 
     _assert_exact_hsreplay_https_url(url)
     headers = build_fetch_headers(
@@ -579,8 +585,13 @@ async def _download_text_direct_unproxied(url: str, *, source_id: str) -> str:
                 attempt=attempt,
                 backend="direct_unproxied",
             )
-            return response.text
+            return response
         except Exception as exc:
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {
+                401,
+                403,
+            }:
+                raise
             last_error = exc
             if attempt >= attempts:
                 raise
@@ -1484,8 +1495,34 @@ def _markdown_body_usable(body: str, page_url: str) -> bool:
     return len(body) >= 400
 
 
+async def _phoenix_document(
+    url: str, source_id: str, *, markdown: bool
+) -> tuple[str, str] | None:
+    from . import phoenix_transport as phoenix
+    from . import provider_usage
+    from .firecrawl_backend import _html_to_markdown
+
+    if not phoenix.supports(url):
+        return None
+    _assert_exact_hsreplay_https_url(url)
+    with provider_usage.usage_source(source_id):
+        page = await asyncio.to_thread(phoenix.read, url, kind="html", timeout_ms=60000)
+    body = _html_to_markdown(page.html) if markdown else page.html
+    if markdown:
+        valid = _markdown_body_usable(body, url)
+    else:
+        valid = len(body) > 5000 and "just a moment" not in body.lower()
+    if not valid:
+        provider_usage.mark_rejected(page.usage_call_id)
+        raise phoenix.PhoenixError("invalid_document", page.status_code)
+    return body, "hsreplay_phoenix"
+
+
 async def fetch_hsreplay_markdown(url: str, *, source_id: str) -> tuple[str, str]:
-    """Return (body, backend label e.g. hsreplay_jina)."""
+    """Return (body, backend label e.g. hsreplay_phoenix)."""
+    document = await _phoenix_document(url, source_id, markdown=True)
+    if document is not None:
+        return document
     errors: list[str] = []
     for label, fetch_url in _markdown_channel_urls(url):
         try:
@@ -1507,7 +1544,10 @@ async def fetch_hsreplay_markdown(url: str, *, source_id: str) -> tuple[str, str
 
 
 async def fetch_hsreplay_html(url: str, *, source_id: str) -> tuple[str, str]:
-    """Rendered HTML for HSReplay pages (FlareSolverr first)."""
+    """Rendered HTML for HSReplay pages."""
+    document = await _phoenix_document(url, source_id, markdown=False)
+    if document is not None:
+        return document
     errors: list[str] = []
     order = [("flaresolverr", url), ("curl_cffi", url)]
     for label, fetch_url in order:

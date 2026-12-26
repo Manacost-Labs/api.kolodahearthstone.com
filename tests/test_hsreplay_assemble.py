@@ -740,6 +740,7 @@ def test_a_rejected_first_read_publishes_nothing(isolated, base) -> None:
     result = _refresh(base, fake, settings=ha.Settings(formats=("standard",)))
     assert result["state"] == "fetch_error" and result["published"] is False
     assert load_dataset("hsreplay_assemble") is None
+    assert not load_status("hsreplay_assemble").get("fetched_at")
     assert "missing_cards" in load_status("hsreplay_assemble")["detail"]
 
 
@@ -1666,3 +1667,23 @@ def test_the_donor_pool_report_runs_on_a_snapshot_file(
     assert by_card["BE_044"]["worst"] is not None
     assert by_card["BE_044"]["surplus"]["min_base_offered"] == 300
     assert report["mismatch_share_threshold"] == 1.0
+
+
+def test_an_older_source_date_cannot_replace_assemble(isolated, base):
+    settings = ha.Settings(formats=("standard",))
+    _refresh(base, FakeHsReplay(base), settings=settings)
+    candidate = {**good_payload(base), "as_of": "2021-01-01T00:00:00Z"}
+    result = _refresh(
+        base,
+        FakeHsReplay(base, RANKED_STANDARD=FetchResult("ok", payload=candidate)),
+        now=NOW + timedelta(hours=21),
+        settings=settings,
+    )
+    assert result["published"] is False
+    saved = load_dataset("hsreplay_assemble")["data"]["structured"]["formats"][
+        "standard"
+    ]
+    assert (
+        saved["as_of"] == good_payload(base)["as_of"]
+        and saved["checked_at"] == NOW.isoformat()
+    )

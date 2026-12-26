@@ -204,6 +204,7 @@ assert_contains sql/018_hsguru_streamers.sql 'analytics.hsguru_streamer_decks' '
 assert_migration 018_hsguru_streamers 'the migration runner must install the HSGuru streamer tables'
 assert_contains scripts/stage-analytics.py "'hsguru_streamers'" 'HSGuru streamers must be mirrored by the analytics delta'
 
+assert_migration 026_hsguru_mulligan_30plus 'install the optional HSGuru sample filter'
 assert_migration 025_statistics_retention 'the retention rule must be deployed before the import thins statistics'
 assert_not_contains sql/025_statistics_retention.sql '^BEGIN' 'DROP INDEX CONCURRENTLY cannot run inside a transaction'
 

@@ -266,6 +266,17 @@ def replace_deck_pool(
     return len(deck_ids)
 
 
+def deck_pool_as_of(
+    conn: sqlite3.Connection, *, format_name: str, rank: str
+) -> str | None:
+    row = conn.execute(
+        f"SELECT as_of FROM {DECKS} WHERE format = ? AND rank = ? AND active = 1 "
+        "ORDER BY julianday(as_of) DESC LIMIT 1",
+        (format_name, rank),
+    ).fetchone()
+    return row[0] if row else None
+
+
 def deck_pool_listed_at(
     conn: sqlite3.Connection, *, format_name: str, rank: str
 ) -> str | None:
@@ -352,6 +363,19 @@ def latest_content_hash(
     return str(row[0]) if row else None
 
 
+def has_opponent_groups(conn: sqlite3.Connection, snapshot_id: int | None) -> bool:
+    """A public aggregate cannot replace a breakdown from a verified membership."""
+    if snapshot_id is None:
+        return False
+    return (
+        conn.execute(
+            f"SELECT 1 FROM {GROUPS} WHERE snapshot_id = ? AND opponent_class <> ? LIMIT 1",
+            (snapshot_id, ALL_OPPONENTS),
+        ).fetchone()
+        is not None
+    )
+
+
 def record_success(
     conn: sqlite3.Connection,
     target: Mapping[str, Any],
@@ -382,6 +406,19 @@ def record_success(
             f"SELECT latest_snapshot_id FROM {TARGETS} WHERE id = ?", (target_id,)
         ).fetchone()
         latest_id = current[0] if current else None
+        if not groups and latest_id is not None:
+            # 204 is a verified empty slice. Preserve historical snapshots,
+            # while detaching the previous result from all current readers.
+            conn.execute(
+                f"""
+                UPDATE {TARGETS} SET state = ?, last_attempt_at = ?, last_success_at = ?,
+                    last_changed_at = ?, last_games = NULL, consecutive_failures = 0,
+                    next_attempt_after = NULL, last_error = NULL, latest_snapshot_id = NULL
+                WHERE id = ?
+                """,
+                (state, fetched_at, fetched_at, fetched_at, target_id),
+            )
+            return None, True
         if not groups or (
             latest_id is not None
             and latest_content_hash(conn, latest_id) == content_hash

@@ -451,3 +451,64 @@ def test_graphql_uses_the_same_assembler(monkeypatch, client, base) -> None:
         follow_redirects=True,
     )
     assert bad.json()["errors"][0]["extensions"]["code"] == "VALIDATION_ERROR"
+
+
+def test_freshness_stays_at_last_success_when_not_due_or_out_of_budget(
+    isolated, base
+) -> None:
+    from app.storage import load_dataset, load_status
+
+    settings = choices.Settings(
+        standard_cards=2, wild_cards=0, scrape_do_daily_credits=3
+    )
+    assert _refresh(base, FakeHsReplay(), settings=settings)["published"]
+    original = load_dataset("hsreplay_card_choices")
+    later = NOW + timedelta(hours=2)
+    result = _refresh(base, FakeHsReplay(), settings=settings, now=later)
+    assert not result["published"] and result["state"] == "partial"
+    assert load_dataset("hsreplay_card_choices") == original
+    status = load_status("hsreplay_card_choices")
+    assert (
+        status["serving_cached_dataset"]
+        and status["last_refresh_at"] == later.isoformat()
+    )
+    assert result["fetched_at"] == status["fetched_at"] == original["fetched_at"]
+
+
+def test_no_empty_publication_when_every_unavailable_target_requires_membership(
+    isolated, base
+) -> None:
+    from app.storage import load_dataset, load_status
+
+    fake = FakeHsReplay(account=FetchResult("denied", status=403))
+    settings = choices.Settings(standard_cards=2, wild_cards=0, ranks=("legend",))
+    result = _refresh(base, fake, settings=settings)
+    assert not result["published"] and result["state"] == "partial"
+    assert not load_dataset("hsreplay_card_choices")
+    assert not load_status("hsreplay_card_choices").get("fetched_at")
+
+
+@pytest.mark.parametrize(
+    "account", [FetchResult("denied", status=403), FetchResult("error")]
+)
+def test_phoenix_can_publish_public_choices_without_a_membership(
+    isolated, base, monkeypatch, account
+):
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    fake = FakeHsReplay(account=account)
+    result = _refresh(base, fake)
+    assert result["published"] and result["state"] == "partial"
+    assert result["stop_reason"] == "premium_session" and result["attempted"] == 2
+    assert len(fake.choice_calls()) == 2
+    assert all("BRONZE_THROUGH_GOLD" in url for url in fake.choice_calls())
+    assert result["targets_due_after_run"] == 2
+    assert result["skipped_premium"] == 2
+
+
+def test_an_older_source_date_cannot_replace_choices(isolated, base, monkeypatch):
+    assert _refresh(base, FakeHsReplay())["published"]
+    previous = {r["id"]: r["last_success_at"] for r in _rows(store.TARGETS)}
+    monkeypatch.setitem(ILLIDARI_LEGEND, "as_of", "2021-01-01T00:00:00Z")
+    result = _refresh(base, FakeHsReplay(), now=NOW + timedelta(days=15))
+    assert result["failed"] and not result["published"]
+    assert {r["id"]: r["last_success_at"] for r in _rows(store.TARGETS)} == previous

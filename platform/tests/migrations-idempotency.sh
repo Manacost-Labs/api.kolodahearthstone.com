@@ -60,4 +60,36 @@ if [[ "${second}" != "migrations: ${count} already applied, 0 pending" ]]; then
   exit 1
 fi
 
+
+# Check the optional reporting floor without removing low-sample raw data.
+psql_test -d hs_data <<'SQL'
+BEGIN;
+INSERT INTO analytics.hsguru_stat_targets
+  (id, target_key, kind, subject_type, format, archetype, rank, period, coin, opponent_class,
+   tier, active, planned_at, state, consecutive_failures, latest_snapshot_id)
+VALUES (10001, 'fixture', 'cards', 'deck', 'standard', 'fixture', 'all', 'past_week', 'all',
+   'any', 1, 1, '2026-01-01', 'ok', 0, 10001);
+INSERT INTO analytics.hsguru_stat_snapshots
+  (id, target_id, kind, subject_type, format, archetype, rank, period, coin, opponent_class,
+   fetched_at, rows_total, content_hash, source_url, backend, request_credits)
+VALUES (10001, 10001, 'cards', 'deck', 'standard', 'fixture', 'all', 'past_week', 'all',
+   'any', '2026-01-01', 4, 'sample', 'fixture', 'test', 0);
+INSERT INTO analytics.hsguru_mulligan_cards
+  (id, snapshot_id, position, card_name, mulligan_count)
+VALUES (10001, 10001, 1, 'missing', NULL), (10002, 10001, 2, 'small', 29),
+       (10003, 10001, 3, 'boundary', 30), (10004, 10001, 4, 'large', 31);
+SET LOCAL ROLE hs_data_reader;
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM hub.hsguru_mulligan_latest WHERE target_id = 10001) <> 4
+       OR (SELECT array_agg(mulligan_count ORDER BY mulligan_count)
+           FROM hub.hsguru_mulligan_30plus WHERE target_id = 10001)
+          IS DISTINCT FROM ARRAY[30, 31]::bigint[] THEN
+        RAISE EXCEPTION 'unexpected HSGuru reporting sample';
+    END IF;
+END;
+$$;
+ROLLBACK;
+SQL
+
 echo "platform migrations: ${count} applied from scratch, re-run is a no-op"
