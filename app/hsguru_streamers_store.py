@@ -26,6 +26,8 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
+from .run_recovery import reconcile
+
 STREAMERS = "hsguru_streamers"
 DECKS = "hsguru_streamer_decks"
 VODS = "hsguru_streamer_vods"
@@ -443,6 +445,7 @@ def deck_watermark(conn: sqlite3.Connection) -> str | None:
 
 def start_run(conn: sqlite3.Connection, *, started_at: str) -> int:
     with conn:
+        reconcile(conn, RUNS, started_at)
         cursor = conn.execute(
             f"INSERT INTO {RUNS} (started_at, state) VALUES (?, 'running')",
             (started_at,),

@@ -36,6 +36,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
 
+from . import phoenix_transport as phoenix
 from . import card_choice_pools as pools
 from .assemble_pools import (
     AssembleTexts,
@@ -373,10 +374,11 @@ async def _refresh_unlocked(
         if isinstance(value, dict)
     }
     spent_before = _spent_today(previous_status, started)
-    caps = [settings.scrape_do_daily_credits - spent_before]
-    if max_requests is not None:
-        caps.append(max_requests)
-    credit_cap = max(0, min(caps))
+    credit_cap = phoenix.request_budget(
+        len(settings.formats) if phoenix.enabled() else settings.scrape_do_daily_credits,
+        settings.scrape_do_daily_credits - spent_before,
+        max_requests,
+    )
     client = ScrapeDoClient(
         credit_cap=credit_cap,
         concurrency=1,
@@ -400,9 +402,9 @@ async def _refresh_unlocked(
         result = await client.fetch(query_url(format_name))
         attempted_at = clock().isoformat()
         if result.outcome == "budget":
-            stop_reason = "scrape_do_budget"
+            stop_reason = "phoenix_request_limit" if phoenix.enabled() else "scrape_do_budget"
             outcomes[format_name] = "budget"
-            failures[format_name] = "daily Scrape.do credit budget exhausted"
+            failures[format_name] = ("Phoenix request limit" if phoenix.enabled() else "daily Scrape.do credit budget exhausted")
             break
         outcome, error = result.outcome, result.detail or result.outcome
         candidate: dict[str, Any] | None = None
@@ -461,7 +463,7 @@ async def _refresh_unlocked(
                 "fetched_at": newest,
                 "http_status": 200,
                 "final_url": SOURCE_URL,
-                "backend": "scrape_do",
+                "backend": phoenix.backend(),
                 "data": {
                     "structured": {
                         "type": SOURCE_ID,
@@ -494,7 +496,7 @@ async def _refresh_unlocked(
     )
     detail = (
         f"HSReplay Assemble: {per_format}, stop={stop_reason or 'done'}, "
-        f"scrape.do credits {client.credits}/{credit_cap}"
+        f"{phoenix.backend()} credits {client.credits}/{credit_cap}"
     )
     if failures:
         detail += "; " + "; ".join(f"{name}: {text}" for name, text in failures.items())
@@ -506,7 +508,7 @@ async def _refresh_unlocked(
         "state": str(state),
         "fetched_at": newest or finished_at,
         "http_status": 200 if snapshots else None,
-        "backend": "scrape_do",
+        "backend": phoenix.backend(),
         "rows_total": sum(
             1 for item in snapshots.values() for rows in item["cards"].values() if rows
         ),

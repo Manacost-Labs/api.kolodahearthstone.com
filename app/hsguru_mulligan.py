@@ -47,6 +47,7 @@ from lxml import etree
 from lxml import html as lxml_html
 
 from . import hsguru_mulligan_store as store
+from . import phoenix_transport as phoenix
 from .db import get_db_connection, init_db
 from .hsguru_archetype_analysis import CLASS_KEYS, _count, _header, _number
 from .resource_locks import ResourceLocked, ResourceLockSet
@@ -903,7 +904,7 @@ class Acquirer:
         from .meta_intelligence.budget import acquisition_scope
 
         headers = None
-        if self.fetch_paid is None:
+        if self.fetch_paid is None and not phoenix.supports(url):
             from .hsguru_auth import hsguru_firecrawl_headers
 
             headers = hsguru_firecrawl_headers()
@@ -924,7 +925,10 @@ class Acquirer:
             )
         credits = int(getattr(result, "request_credits", 0) or 0)
         self.scrape_do_credits += credits
-        self.pages_scrape_do += 1
+        if getattr(result, "backend", "") == "phoenix":
+            self.pages_free += 1
+        else:
+            self.pages_scrape_do += 1
         html = str(result.html or "")
         meta: dict[str, Any] = {
             "backend": str(getattr(result, "backend", "scrape_do") or "scrape_do"),
@@ -936,7 +940,7 @@ class Acquirer:
         return html, meta
 
     def paid_allowed(self) -> bool:
-        return self.scrape_do_credit_cap is None or (
+        return phoenix.enabled() or self.scrape_do_credit_cap is None or (
             self.scrape_do_credits + SCRAPE_DO_RESERVE_CREDITS
             <= self.scrape_do_credit_cap
         )
@@ -962,13 +966,14 @@ class Acquirer:
     async def fetch(self, url: str, kind: str) -> tuple[str, dict[str, Any]]:
         errors: list[str] = []
         for route in self.routes:
+            label = "phoenix" if route == "paid" and phoenix.supports(url) else route
             if not self._route_open(route):
                 reason = (
                     "budget"
                     if route == "paid" and not self.paid_allowed()
                     else "circuit_open"
                 )
-                errors.append(f"{route}={reason}")
+                errors.append(f"{label}={reason}")
                 continue
             try:
                 if route == "free":
@@ -981,9 +986,9 @@ class Acquirer:
                 return html, meta
             except PageRejected as exc:
                 # A premium filter: only the logged-in browser profile reads it.
-                errors.append(f"{route}={exc.reason}")
+                errors.append(f"{label}={exc.reason}")
             except Exception as exc:  # noqa: BLE001 - provider boundary
-                errors.append(f"{route}={str(exc)[:80] or type(exc).__name__}")
+                errors.append(f"{label}={str(exc)[:80] or type(exc).__name__}")
                 if route == "free":
                     self.free_failures_in_row += 1
                 else:
@@ -1057,13 +1062,13 @@ async def _refresh_unlocked(
             )
             if cap is not None
         ]
-        credit_cap = max(0, min(caps)) if caps else None
+        credit_cap = max(0, min(caps)) if caps and not phoenix.enabled() else None
         executor = ThreadPoolExecutor(
             max_workers=settings.concurrency, thread_name_prefix="hsguru-mulligan"
         )
         acquirer = Acquirer(
             scrape_do_credit_cap=credit_cap,
-            routes=TRANSPORTS[settings.transport],
+            routes=("paid",) if phoenix.enabled() else TRANSPORTS[settings.transport],
             executor=executor,
         )
         fetch = fetch_page or acquirer.fetch
@@ -1238,7 +1243,7 @@ async def _refresh_unlocked(
         if published
         else previous.get("fetched_at") or finished_at,
         "http_status": 200 if succeeded else None,
-        "backend": "+".join(
+        "backend": "phoenix" if phoenix.enabled() else "+".join(
             {"paid": "scrape_do", "free": "flaresolverr"}[route]
             for route in TRANSPORTS[settings.transport]
         ),
@@ -1246,7 +1251,7 @@ async def _refresh_unlocked(
         "detail": (
             f"HSGuru mulligan: {succeeded}/{counts['attempted']} pages ok, "
             f"{remaining_due} still due, stop={stop_reason or 'done'}, "
-            f"scrape.do credits {acquirer.scrape_do_credits}/"
+            f"{phoenix.backend()} credits {acquirer.scrape_do_credits}/"
             f"{'unlimited' if credit_cap is None else credit_cap}"
         ),
         "serving_cached_dataset": not published and bool(previous),

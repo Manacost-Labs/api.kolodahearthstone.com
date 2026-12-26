@@ -36,6 +36,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
 
+from . import phoenix_transport as phoenix
 from . import card_choice_pools as pools
 from . import hsreplay_card_choices_store as store
 from .db import get_db_connection, init_db
@@ -390,13 +391,11 @@ async def _refresh_unlocked(
     try:
         run_id = store.start_run(conn, started_at=started_at)
         spent_today = store.scrape_do_credits_since(conn, _utc_day_start(started))
-        caps = [
+        credit_cap = phoenix.request_budget(
             settings.scrape_do_run_credits,
             settings.scrape_do_daily_credits - spent_today,
-        ]
-        if max_requests is not None:
-            caps.append(max_requests)
-        credit_cap = max(0, min(caps))
+            max_requests,
+        )
         client = ScrapeDoClient(
             credit_cap=credit_cap,
             concurrency=settings.concurrency,
@@ -448,7 +447,7 @@ async def _refresh_unlocked(
             result = await counted(url)
             if result.outcome == "budget":
                 async with lock:
-                    stop_reason = stop_reason or "scrape_do_budget"
+                    stop_reason = stop_reason or ("phoenix_request_limit" if phoenix.enabled() else "scrape_do_budget")
                 return
             counts["attempted"] += 1
             outcomes[result.outcome] = outcomes.get(result.outcome, 0) + 1
@@ -475,7 +474,7 @@ async def _refresh_unlocked(
                         unidentified_rows=unidentified,
                         content_hash=content_hash(rows),
                         source_url=url,
-                        backend="scrape_do",
+                        backend=phoenix.backend(),
                         request_credits=result.credits,
                         state="ok" if rows else "no_data",
                     )
@@ -605,12 +604,12 @@ async def _refresh_unlocked(
         if published
         else previous_dataset.get("fetched_at") or finished_at,
         "http_status": 200 if succeeded else None,
-        "backend": "scrape_do",
+        "backend": phoenix.backend(),
         "rows_total": with_data,
         "detail": (
             f"HSReplay card choices: {succeeded}/{counts['attempted']} targets ok, "
             f"{counts['no_data']} without data, {remaining_due} still due, "
-            f"stop={stop_reason or 'done'}, scrape.do credits {counters['credits']}/{credit_cap}"
+            f"stop={stop_reason or 'done'}, {phoenix.backend()} credits {counters['credits']}/{credit_cap}"
             + (
                 f"; PREMIUM SESSION {premium['state'].upper()}: {premium['detail']}"
                 if premium["state"] in PREMIUM_BAD_STATES

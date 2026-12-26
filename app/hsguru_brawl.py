@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
 
+from . import phoenix_transport as phoenix
 from .hsguru_decks import parse_hsguru_decks_html
 from .hsguru_meta_matrix import HSGuruMetaSchemaError, parse_meta_table
 from .hsguru_pages import HSGURU, PageFetcher, PageReader, is_paywalled
@@ -235,9 +236,9 @@ async def refresh_hsguru_brawl(*, fetcher: PageFetcher | None = None) -> dict[st
                 "fetched_at": structured["fetched_at"],
                 "http_status": 200,
                 "final_url": meta_url("all", "any_player", ANY_OPPONENT),
-                "backend": "scrape_do",
+                "backend": phoenix.backend(),
                 "credits_used": acquisition["scrape_do_credits"],
-                "credits_scope": "scrape_do",
+                "credits_scope": phoenix.backend(),
                 "data": {"structured": structured},
             },
         )
@@ -280,12 +281,12 @@ async def refresh_hsguru_brawl(*, fetcher: PageFetcher | None = None) -> dict[st
             if published
             else previous.get("fetched_at") or finished_at,
             "http_status": 200 if published else None,
-            "backend": "scrape_do",
+            "backend": phoenix.backend(),
             "rows_total": archetypes,
             "detail": (
                 f"HSGuru Brawl: {len(structured['meta'])} meta slices, {archetypes} "
                 f"archetypes, {decks} decks, {len(structured['missing_slices'])} missing, "
-                f"scrape.do credits {acquisition['scrape_do_credits']}"
+                f"{phoenix.backend()} credits {acquisition['scrape_do_credits']}"
             ),
             "serving_cached_dataset": not published and bool(previous),
             "last_refresh_state": str(state),

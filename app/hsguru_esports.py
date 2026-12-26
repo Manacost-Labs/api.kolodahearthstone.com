@@ -26,6 +26,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
+from . import phoenix_transport as phoenix
 from .deck_decode import first_deck_code_from_text
 from .hsguru_pages import (
     HSGURU,
@@ -777,9 +778,9 @@ def _publish(
                 "fetched_at": structured["fetched_at"],
                 "http_status": 200,
                 "final_url": url,
-                "backend": "scrape_do",
+                "backend": phoenix.backend(),
                 "credits_used": acquisition["scrape_do_credits"],
-                "credits_scope": "scrape_do",
+                "credits_scope": phoenix.backend(),
                 "data": {"structured": structured},
             },
         )
@@ -804,12 +805,12 @@ def _publish(
             if published
             else previous.get("fetched_at") or finished_at,
             "http_status": 200 if published else None,
-            "backend": "scrape_do",
+            "backend": phoenix.backend(),
             "rows_total": rows,
             "detail": (
                 f"{source_id}: {rows} rows, {len(missing)} missing, pages "
                 f"{acquisition['pages_ok']} ok / {acquisition['pages_failed']} failed, "
-                f"scrape.do credits {acquisition['scrape_do_credits']}"
+                f"{phoenix.backend()} credits {acquisition['scrape_do_credits']}"
             ),
             "serving_cached_dataset": not published and bool(previous),
             "last_refresh_state": str(state),

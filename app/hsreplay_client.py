@@ -900,7 +900,7 @@ def _channel_uses_residential_proxy(
     fetch_url: str,
     source_id: str,
 ) -> bool:
-    if label in {"direct_unproxied", "scrape_do"}:
+    if label in {"direct_unproxied", "scrape_do", "phoenix"}:
         return False
     if label == "flaresolverr":
         from .scrapers.proxy import proxy_dict_for_flaresolverr
@@ -929,7 +929,10 @@ def _channel_urls(
     api_url: str, *, source_id: str | None = None
 ) -> list[tuple[str, str]]:
     from .source_contracts import preferred_channels_for_source
+    from . import phoenix_transport
 
+    if phoenix_transport.supports(api_url):
+        return [("phoenix", api_url)]
     labels: list[str] = []
     for label in (
         *preferred_channels_for_source(source_id),
@@ -957,6 +960,10 @@ async def _fetch_body_for_channel(
     *,
     source_id: str,
 ) -> str:
+    if label == "phoenix":
+        from . import phoenix_transport
+        result = await phoenix_transport.replay(fetch_url, source_id)
+        return result.html
     if label == "direct_unproxied":
         return await _download_text_direct_unproxied(
             fetch_url,

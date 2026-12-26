@@ -326,6 +326,7 @@ def test_docker_systemd_installer_keeps_deliberately_disabled_timers(
     staged_systemd.mkdir()
     disabled = "hs-data-api-docker-refresh-patches.timer"
     (staged_systemd / disabled).write_text("[Timer]\n", encoding="utf-8")
+    (staged_systemd / disabled).chmod(0o600)
     calls_file = tmp_path / "systemctl-calls"
     fake_systemctl = tmp_path / "systemctl"
     fake_systemctl.write_text(

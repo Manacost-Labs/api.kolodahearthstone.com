@@ -37,6 +37,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
 
+from . import phoenix_transport as phoenix
 from . import cards_index, provider_usage
 from . import hsreplay_mulligan_store as store
 from .db import get_db_connection, init_db
@@ -571,6 +572,8 @@ class ScrapeDoClient:
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def exhausted(self) -> bool:
+        if phoenix.enabled() and self.call is None:
+            return self.requests >= self.credit_cap
         return self.credits + self._in_flight + 1 > self.credit_cap
 
     async def _reserve(self) -> bool:
@@ -615,6 +618,23 @@ class ScrapeDoClient:
             scrape_url,
         )
 
+        if phoenix.enabled():
+            try:
+                page = await phoenix.replay(url, self.usage_source)
+            except phoenix.PhoenixError as exc:
+                status = exc.status_code
+                outcome = "denied" if status in {401, 403} else "unsupported" if status in {400, 404} else "error"
+                return FetchResult(outcome, status=status, detail=f"phoenix_http_{status}")
+            except Exception as exc:
+                return FetchResult("error", detail=type(exc).__name__)
+            if page.status_code == 204:
+                return FetchResult("no_data", status=204)
+            payload = extract_json_payload(page.html)
+            if page.status_code == 202 or is_hsreplay_query_processing(payload):
+                return FetchResult("processing", status=page.status_code)
+            if payload is None:
+                return FetchResult("error", status=page.status_code, detail="not_json")
+            return FetchResult("ok", status=page.status_code, payload=payload)
         headers = {"Accept": "application/json"}
         cookie = _hsreplay_cookie_header()
         if cookie:
@@ -830,13 +850,11 @@ async def _refresh_unlocked(
     try:
         run_id = store.start_run(conn, started_at=started_at)
         spent_today = store.scrape_do_credits_since(conn, _utc_day_start(started))
-        caps = [
+        credit_cap = phoenix.request_budget(
             settings.scrape_do_run_credits,
             settings.scrape_do_daily_credits - spent_today,
-        ]
-        if max_requests is not None:
-            caps.append(max_requests)
-        credit_cap = max(0, min(caps))
+            max_requests,
+        )
         client = ScrapeDoClient(
             credit_cap=credit_cap, concurrency=settings.concurrency, call=call_json
         )
@@ -905,7 +923,7 @@ async def _refresh_unlocked(
             result = await counted(url)
             if result.outcome == "budget":
                 async with lock:
-                    stop_reason = stop_reason or "scrape_do_budget"
+                    stop_reason = stop_reason or ("phoenix_request_limit" if phoenix.enabled() else "scrape_do_budget")
                 return
             counts["attempted"] += 1
             outcomes[result.outcome] = outcomes.get(result.outcome, 0) + 1
@@ -933,7 +951,7 @@ async def _refresh_unlocked(
                         groups=groups,
                         content_hash=content_hash(groups),
                         source_url=url,
-                        backend="scrape_do",
+                        backend=phoenix.backend(),
                         request_credits=result.credits,
                         state="ok" if groups else "no_data",
                     )
@@ -1086,13 +1104,13 @@ async def _refresh_unlocked(
         if published
         else previous.get("fetched_at") or finished_at,
         "http_status": 200 if succeeded else None,
-        "backend": "scrape_do",
+        "backend": phoenix.backend(),
         "rows_total": with_data,
         "detail": (
             f"HSReplay mulligan: {succeeded}/{counts['attempted']} slices ok, "
             f"{counts['processing']} still computing upstream, "
             f"{counts['skipped_premium']} premium skipped, {remaining_due} still due, "
-            f"stop={stop_reason or 'done'}, scrape.do credits "
+            f"stop={stop_reason or 'done'}, {phoenix.backend()} credits "
             f"{counters['credits']}/{credit_cap}{premium_note}"
         ),
         "premium_session": premium,

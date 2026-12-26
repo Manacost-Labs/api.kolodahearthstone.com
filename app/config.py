@@ -527,6 +527,8 @@ def hsguru_storage_path() -> Path:
 
 
 def scrape_do_token() -> str | None:
+    if os.environ.get("HS_PHOENIX_SOCKET", "").strip():
+        return None
     value = (
         os.environ.get("HS_SCRAPE_DO_TOKEN") or os.environ.get("SCRAPE_DO_TOKEN") or ""
     ).strip()

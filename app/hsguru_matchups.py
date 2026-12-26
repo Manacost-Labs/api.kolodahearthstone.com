@@ -32,6 +32,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
 
+from . import phoenix_transport as phoenix
+from .run_recovery import reconcile
+
 from lxml import html as lxml_html
 
 from .db import get_db_connection
@@ -548,7 +551,10 @@ class Acquirer:
             )
         credits = int(getattr(result, "request_credits", 0) or 0)
         self.scrape_do_credits += credits
-        self.pages_scrape_do += 1
+        if getattr(result, "backend", "") == "phoenix":
+            self.pages_free += 1
+        else:
+            self.pages_scrape_do += 1
         return str(result.html or ""), {
             "backend": str(getattr(result, "backend", "scrape_do") or "scrape_do"),
             "request_credits": credits,
@@ -569,11 +575,12 @@ class Acquirer:
 
     async def fetch(self, url: str) -> tuple[str, dict[str, Any]]:
         errors = []
-        for route in (self._paid, self._free):
+        for route in ((self._paid,) if phoenix.supports(url) else (self._paid, self._free)):
             try:
                 return await route(url)
             except Exception as exc:  # noqa: BLE001 - provider boundary
-                errors.append(f"{route.__name__.strip('_')}={str(exc)[:120] or type(exc).__name__}")
+                label = "phoenix" if phoenix.supports(url) else route.__name__.strip("_")
+                errors.append(f"{label}={str(exc)[:120] or type(exc).__name__}")
         raise RuntimeError("; ".join(errors))
 
 
@@ -756,6 +763,7 @@ async def _refresh_unlocked(
     conn = _connect()
     try:
         with conn:
+            reconcile(conn, RUNS, started_at)
             run_id = conn.execute(
                 f"INSERT INTO {RUNS} (started_at, state) VALUES (?, 'running')",
                 (started_at,),
@@ -932,12 +940,12 @@ async def _refresh_unlocked(
         "state": str(SourceState.OK if published else state),
         "fetched_at": finished_at if published else previous.get("fetched_at") or finished_at,
         "http_status": 200 if succeeded or published else None,
-        "backend": "scrape_do+flaresolverr",
+        "backend": "phoenix" if phoenix.enabled() else "scrape_do+flaresolverr",
         "rows_total": with_data,
         "detail": (
             f"HSGuru matchups: {succeeded}/{counts['attempted']} pages ok, "
             f"{counts['unavailable']} without a public aggregate, {remaining_due} still due, "
-            f"stop={stop_reason or 'done'}, scrape.do credits {acquirer.scrape_do_credits}"
+            f"stop={stop_reason or 'done'}, {phoenix.backend()} credits {acquirer.scrape_do_credits}"
         ),
         "serving_cached_dataset": not published and bool(previous),
         "last_refresh_state": str(state),

@@ -20,6 +20,8 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
+from .run_recovery import reconcile
+
 TARGETS = "hsreplay_card_choice_targets"
 SNAPSHOTS = "hsreplay_card_choice_snapshots"
 ROWS = "hsreplay_card_choice_rows"
@@ -312,6 +314,7 @@ def scrape_do_credits_since(conn: sqlite3.Connection, since: str) -> int:
 
 def start_run(conn: sqlite3.Connection, *, started_at: str) -> int:
     with conn:
+        reconcile(conn, RUNS, started_at)
         cursor = conn.execute(
             f"INSERT INTO {RUNS} (started_at, state) VALUES (?, 'running')",
             (started_at,),

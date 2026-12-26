@@ -138,8 +138,11 @@ def source_can_run_without_residential_proxy(
     default_backends: Iterable[str] | None = None,
 ) -> bool:
     """Return whether a configured source route survives residential proxy loss."""
+    from . import phoenix_transport
+
     return (
-        fetch_direct_enabled()
+        phoenix_transport.supports(source.url)
+        or fetch_direct_enabled()
         or source.id in _PROXYLESS_API_SOURCE_IDS
         or source_has_cloud_html_route(source)
         or source_has_hsreplay_scrape_do_json_route(source)
@@ -155,6 +158,10 @@ def source_local_route_requires_flaresolverr(
     *,
     default_backends: Iterable[str] | None = None,
 ) -> bool:
+    from . import phoenix_transport
+
+    if phoenix_transport.supports(source.url):
+        return False
     backends = configured_browser_backend_names(
         source,
         default_backends=default_backends,

@@ -1201,6 +1201,30 @@ def _scrape_cascade(
     failure_observer: ProviderFailureObserver | None,
     scrape_do_profiles: tuple[tuple[bool, bool], ...] | None = None,
 ) -> FirecrawlScrape:
+    from . import phoenix_transport as phoenix
+
+    if phoenix.supports(source.url):
+        if "phoenix" in (skip_providers or ()):
+            raise phoenix.PhoenixError("excluded")
+        shot, full = _screenshot_options(formats)
+        try:
+            page = phoenix.read(source.fetch_url, kind="screenshot" if shot else "html",
+                                full_page=full, timeout_ms=timeout_ms)
+        except phoenix.PhoenixError as exc:
+            _notify_provider_failure(failure_observer, "phoenix", exc)
+            raise
+        result = FirecrawlScrape(
+            html=page.html,
+            markdown=_html_to_markdown(page.html) if "markdown" in (formats or ["markdown"]) else "",
+            screenshot=page.screenshot,
+            metadata={"backend": "phoenix", "providerPolicy": "phoenix_only",
+                      "creditsUsed": 0, "usageCallId": page.usage_call_id},
+            status_code=page.status_code, final_url=page.final_url,
+        )
+        return _require_accepted_provider_result(
+            "Phoenix", result, source, formats=formats, accept_html=brightdata_accept_html,
+            accept_result=accept_result, attempt_observer=attempt_observer,
+        )
     check_paid_provider_send(source.url)
     errors: list[str] = []
     skip = frozenset(skip_providers or ())

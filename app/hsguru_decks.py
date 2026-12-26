@@ -13,6 +13,7 @@ from urllib.parse import parse_qsl, urlsplit
 import httpx
 from bs4 import BeautifulSoup
 
+from . import phoenix_transport as phoenix
 from .config import (
     flaresolverr_hsguru_decks_wait_ms,
     hsguru_current_patch_period,
@@ -510,6 +511,19 @@ async def _fetch_catalog_page(
 
     def catalog_result_is_valid(result: Any) -> bool:
         return _catalog_result_is_valid(result, expected_url=source.url, marker=marker)
+
+    if phoenix.supports(source.url):
+        # One request per catalog page. Profiles and paid retry budgets belong
+        # only to the legacy provider.
+        primary = await scrape_source_with_options(
+            source,
+            formats=["html"], only_main_content=True, max_age_ms=max_age_ms,
+            wait_ms=wait_ms, timeout_ms=timeout_ms, accept_result=catalog_result_is_valid,
+        )
+        return _page_with_acquisition(
+            _catalog_page(primary, expected_url=source.url, marker=marker),
+            [_provider_attempt(primary, "accepted")],
+        )
 
     async def fetch_from_local_solver() -> _CatalogPage | None:
         solver_result: Any | None = None
@@ -1367,7 +1381,7 @@ def _write_catalog(
             "backend": backend,
             "provider_backends": provider_backends,
             "credits_used": credits_used,
-            "credits_scope": "scrape_do",
+            "credits_scope": phoenix.backend(),
             "period": period,
             "criteria": {
                 "format": format_name,
@@ -1940,7 +1954,7 @@ async def refresh_hsguru_fallback_deck_catalog(
             ),
             "provider_backends": provider_backends,
             "credits_used": credits,
-            "credits_scope": "scrape_do",
+            "credits_scope": phoenix.backend(),
             "period": period,
             "criteria": {
                 "format": format_name,

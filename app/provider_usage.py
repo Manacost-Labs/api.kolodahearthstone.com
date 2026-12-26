@@ -37,6 +37,7 @@ _BUSY_TIMEOUT_SECONDS = 0.25
 _MAX_REASON_LENGTH = 64
 
 PROVIDERS = (
+    "phoenix",
     "decodo",
     "scrape_do",
     "firecrawl",
@@ -54,6 +55,7 @@ OUTCOMES = ("success", "failed")
 # RedditAPIs and GetXAPI bill a flat price per read; Anthropic rows already
 # carry the dollar cost of their tokens, so its unit is one US dollar.
 PRICING: dict[str, tuple[str, float]] = {
+    "phoenix": ("request", 0.0),
     "decodo": ("request", 0.001),
     "scrape_do": ("credit", 99.0 / 1_250_000),
     "firecrawl": ("credit", 16.0 / 3_000),

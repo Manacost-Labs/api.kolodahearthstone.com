@@ -47,6 +47,7 @@ from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 from lxml import etree
 from lxml import html as lxml_html
 
+from . import phoenix_transport as phoenix
 from . import hsguru_streamers_store as store
 from .db import get_db_connection, init_db
 from .resource_locks import ResourceLocked, ResourceLockSet
@@ -917,7 +918,7 @@ async def _refresh_unlocked(
         if published
         else previous.get("fetched_at") or finished_at,
         "http_status": 200 if published else None,
-        "backend": "scrape_do",
+        "backend": phoenix.backend(),
         "rows_total": totals["decks"],
         "detail": (
             f"HSGuru streamers: {totals['streamers']} streamers, {totals['decks']} decks, "
@@ -925,7 +926,7 @@ async def _refresh_unlocked(
             f"{walk['pages']} deck pages (+{deck_counts['new']} new, "
             f"{deck_counts['updated']} updated, complete={walk['complete']}), "
             f"{profile_counts['ok']}/{profile_counts['attempted']} Twitch profiles, "
-            f"scrape.do credits {scrape_do.credits}"
+            f"{phoenix.backend()} credits {scrape_do.credits}"
         ),
         "serving_cached_dataset": not published and bool(previous),
         "last_refresh_state": str(state),

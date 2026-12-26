@@ -36,6 +36,8 @@ done
 for unit in "${units[@]}"; do
   sed "s|/srv/hs-data-api|$INSTALL_DIR|g" \
     "$ROOT/systemd/$unit" > "$SYSTEMD_DIR/$unit"
+  # Redirection truncates an existing file without applying the current umask.
+  chmod 0644 "$SYSTEMD_DIR/$unit"
 done
 
 "$SYSTEMCTL_BIN" daemon-reload

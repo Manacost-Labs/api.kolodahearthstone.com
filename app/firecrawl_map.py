@@ -161,6 +161,12 @@ def _sitemap_locations(xml: str) -> tuple[str, list[str]]:
 def _fetch_sitemap(url: str) -> tuple[str, int, bool, int]:
     if not _is_allowed_hsreplay_url(url):
         raise ValueError("HSReplay sitemap URL must use an approved HTTPS host")
+    from . import phoenix_transport
+    if phoenix_transport.supports(url):
+        with provider_usage.usage_source("hsreplay_sitemap"):
+            page = phoenix_transport.read(url, kind="xml", timeout_ms=60000)
+        _sitemap_locations(page.html)
+        return page.html, 0, False, 1
     total_cost = 0
     transport_requests = 0
 
@@ -200,6 +206,7 @@ def _fetch_sitemap(url: str) -> tuple[str, int, bool, int]:
 
 
 def fetch_hsreplay_scrape_do_map(*, publish: bool = True) -> dict[str, Any]:
+    from . import phoenix_transport
     root_url = firecrawl_map_hsreplay_url().rstrip("/") + "/sitemap.xml"
     root_xml, root_cost, root_super, root_requests = _fetch_sitemap(root_url)
     root_kind, root_locations = _sitemap_locations(root_xml)
@@ -245,8 +252,8 @@ def fetch_hsreplay_scrape_do_map(*, publish: bool = True) -> dict[str, Any]:
         "ok": True,
         "schema_version": 2,
         "fetched_at": now,
-        "provider": "scrape_do",
-        "provider_policy": "scrape_do_only",
+        "provider": phoenix_transport.backend(),
+        "provider_policy": phoenix_transport.backend() + "_only",
         "request": {
             "url": root_url,
             "limit": limit,
@@ -254,7 +261,8 @@ def fetch_hsreplay_scrape_do_map(*, publish: bool = True) -> dict[str, Any]:
         },
         "url_count": len(urls),
         "urls": urls,
-        "scrape_do_requests": transport_requests,
+        "scrape_do_requests": 0 if phoenix_transport.enabled() else transport_requests,
+        "phoenix_requests": transport_requests if phoenix_transport.enabled() else 0,
         "scrape_do_request_credits": total_cost,
         "scrape_do_super_requests": super_requests,
     }

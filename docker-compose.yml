@@ -29,6 +29,10 @@ services:
     environment:
       HS_API_BIND_HOST: "0.0.0.0"
       HS_API_PORT: "8000"
+      # A missing socket is a transport error. Paid acquisition is never a fallback.
+      HS_PHOENIX_SOCKET: /var/lib/hs-data-api/phoenix-transport/transport.sock
+      HS_SCRAPE_DO_TOKEN: ""
+      SCRAPE_DO_TOKEN: ""
       # Shared by API and scheduled Compose workers through the data volume.
       HS_SCRAPE_DO_MONTHLY_CREDIT_LIMIT: ${HS_SCRAPE_DO_MONTHLY_CREDIT_LIMIT:-500000}
       HS_SCRAPE_DO_PRIORITY_CREDIT_RESERVE: ${HS_SCRAPE_DO_PRIORITY_CREDIT_RESERVE:-20000}
