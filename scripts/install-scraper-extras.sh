@@ -11,7 +11,9 @@ fi
 
 echo "=== pip: scraper extras ==="
 "$VENV/bin/pip" install -U pip -q
-"$VENV/bin/pip" install -r "$ROOT/requirements-scraper.txt" -q
+# Пути ./vendor/… в requirements.txt pip считает от текущего каталога.
+VENV="$(cd "$VENV" && pwd)"
+(cd "$ROOT" && "$VENV/bin/pip" install -r requirements-scraper.txt -q)
 
 echo "=== patchright chromium ==="
 "$VENV/bin/patchright" install chromium 2>/dev/null || "$VENV/bin/python" -m patchright install chromium
