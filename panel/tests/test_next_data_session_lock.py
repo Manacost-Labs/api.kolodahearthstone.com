@@ -13,7 +13,9 @@ connection and never answers, like a stalled MariaDB.
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -45,6 +47,7 @@ def php_string(value: str) -> str:
 class NextDataSessionLockTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="next-data-lock-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         root = self.tmp / "panel"
         shutil.copytree(PANEL / "lib", root / "lib")
         shutil.copytree(PANEL / "scripts" / "lib", root / "scripts" / "lib")
@@ -56,7 +59,11 @@ class NextDataSessionLockTest(unittest.TestCase):
         self.database.bind(("127.0.0.1", 0))
         self.database.listen(8)
         self.stalled: list[socket.socket] = []
-        threading.Thread(target=self._accept_and_stall, daemon=True).start()
+        self.database.settimeout(0.1)
+        self.stopping = threading.Event()
+        self.acceptor = threading.Thread(target=self._accept_and_stall, daemon=True)
+        self.acceptor.start()
+        self.addCleanup(self._close_database)
         (root / "config.php").write_text(
             "<?php return ['db' => ['dsn' => 'mysql:host=127.0.0.1;port="
             f"{self.database.getsockname()[1]};dbname=panel', 'user' => 'panel', 'password' => 'fixture']];\n"
@@ -66,28 +73,59 @@ class NextDataSessionLockTest(unittest.TestCase):
         self.server = subprocess.Popen(
             [PHP, "-d", f"session.save_path={self.sessions}", "-S", self.origin[7:], "-t", str(root)],
             env={"PHP_CLI_SERVER_WORKERS": "4", "PATH": "/usr/bin:/bin"},
+            # PHP_CLI_SERVER_WORKERS forks children which inherit the listening socket.
+            start_new_session=os.name == "posix",
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        self.addCleanup(self._stop_server)
         for _ in range(100):
             try:
                 socket.create_connection(("127.0.0.1", int(self.origin.rsplit(":", 1)[1])), 0.1).close()
                 break
             except OSError:
                 time.sleep(0.05)
+        else:
+            self.fail("the test PHP server did not start")
 
-    def tearDown(self) -> None:
-        self.server.kill()
+    def _stop_server(self) -> None:
+        # Only this fixture belongs to the new process group. Killing the parent
+        # alone strands all its workers, including on a failed setUp.
+        try:
+            if os.name == "posix":
+                os.killpg(self.server.pid, signal.SIGKILL)
+            else:
+                self.server.kill()
+        except ProcessLookupError:
+            pass
         self.server.wait(5)
+
+        # The fixture must give its listening port back, even on assertion failure.
+        port = int(self.origin.rsplit(":", 1)[1])
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            for _ in range(50):
+                try:
+                    probe.bind(("127.0.0.1", port))
+                    return
+                except OSError:
+                    time.sleep(0.02)
+        self.fail("PHP workers kept the test port after shutdown")
+
+    def _close_database(self) -> None:
+        self.stopping.set()
+        self.database.close()
+        self.acceptor.join(2)
         for connection in self.stalled:
             connection.close()
-        self.database.close()
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.assertFalse(self.acceptor.is_alive(), "database acceptor still running")
 
     def _accept_and_stall(self) -> None:
-        while True:
+        while not self.stopping.is_set():
             try:
                 connection, _ = self.database.accept()
+            except socket.timeout:
+                continue
             except OSError:
                 return
             self.stalled.append(connection)
