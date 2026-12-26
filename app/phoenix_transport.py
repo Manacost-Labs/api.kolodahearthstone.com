@@ -8,7 +8,9 @@ import json
 import os
 import socket
 import time
+from collections.abc import Awaitable, Iterable
 from dataclasses import dataclass
+from typing import TypeVar
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -96,6 +98,40 @@ class PhoenixError(RuntimeError):
         self.reason = reason
         self.stop_reason = f"phoenix_{reason}" if reason in STOP_REASONS else None
         super().__init__(f"Phoenix {reason} (HTTP {status})")
+
+
+@dataclass(frozen=True)
+class BatchStop:
+    reason: str
+    failure: str
+    retryable: bool
+
+
+def batch_stop(exc: BaseException) -> BatchStop | None:
+    """Distinguish a host-wide refusal from an individual page or schema error."""
+    if not isinstance(exc, PhoenixError):
+        return None
+    if exc.reason == "access_denied":
+        return BatchStop("phoenix_access_denied", "access_blocked", False)
+    if exc.status_code == 429 or exc.reason in {"paused", "daily_limit"}:
+        return BatchStop(
+            exc.stop_reason or "phoenix_rate_limited", "rate_limited", False
+        )
+    if exc.reason == "overloaded":
+        return BatchStop("phoenix_overloaded", "unavailable", True)
+    if exc.stop_reason:
+        return BatchStop(exc.stop_reason, "transport", True)
+    return None
+
+
+_T = TypeVar("_T")
+
+
+async def gather_pages(calls: Iterable[Awaitable[_T]]) -> list[_T]:
+    """Accept a lazy iterator: the next tab request cannot outlive a refusal."""
+    if enabled():
+        return [await call for call in calls]
+    return list(await asyncio.gather(*calls))
 
 
 @dataclass(frozen=True)

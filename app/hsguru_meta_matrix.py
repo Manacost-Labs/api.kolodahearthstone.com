@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urljoin, urlpars
 
 from bs4 import BeautifulSoup
 
+from . import phoenix_transport as phoenix
 from .config import hsguru_current_patch_period
 from .firecrawl_backend import FirecrawlScrape, scrape_source_with_options
 from .hsguru_auth import hsguru_firecrawl_headers
@@ -1053,6 +1054,8 @@ async def _discover_hsguru_patch_period(
             timeout_ms=120_000,
         )
     except Exception as exc:
+        if phoenix.batch_stop(exc):
+            raise
         return fallback, {
             "kind": "patch_discovery",
             "error": f"{type(exc).__name__}: {str(exc)[:300]}",
@@ -1554,6 +1557,8 @@ async def _refresh_hsguru_meta_matrix_unlocked(
             cached_dataset,
         )
     except Exception as exc:
+        if stop := phoenix.batch_stop(exc):
+            return _unpublished_matrix(run, cached_dataset, fetched_at, stop)
         current_period = DEFAULT_PATCH_PERIOD
         discovery_errors.append(
             {
@@ -1618,7 +1623,8 @@ async def _refresh_hsguru_meta_matrix_unlocked(
     )
     run.set_total_slices(len(pending_specs) + len(pending_current_formats))
     run.heartbeat(phase="matrix_slices")
-    semaphore = asyncio.Semaphore(max(1, min(concurrency, 5)))
+    semaphore = asyncio.Semaphore(phoenix.job_concurrency(min(concurrency, 5)))
+    stop: phoenix.BatchStop | None = None
     errors: list[dict[str, str]] = list(discovery_errors)
     slice_acquisition: list[dict[str, Any]] = []
     checkpoint_save_failed = False
@@ -1665,12 +1671,17 @@ async def _refresh_hsguru_meta_matrix_unlocked(
     save_progress_checkpoint()
 
     async def fetch_one(spec: SliceSpec) -> dict[str, Any] | None:
+        nonlocal stop
         last_error: Exception | None = None
         started = False
         for attempt in range(1, max(1, attempts) + 1):
             acquisition_id: str | None = None
             try:
                 async with semaphore:
+                    if stop is not None:
+                        if started:
+                            run.finish_slice(succeeded=False)
+                        return None
                     if not started:
                         if not run.try_start_slice():
                             errors.append(
@@ -1755,6 +1766,9 @@ async def _refresh_hsguru_meta_matrix_unlocked(
                 await asyncio.sleep(min(2 ** (attempt - 1), 4))
             except Exception as exc:
                 last_error = exc
+                if refusal := phoenix.batch_stop(exc):
+                    stop = refusal
+                    break
                 if attempt < attempts:
                     await asyncio.sleep(min(2 ** (attempt - 1), 4))
         errors.append(
@@ -1767,7 +1781,17 @@ async def _refresh_hsguru_meta_matrix_unlocked(
             run.finish_slice(succeeded=False)
         return None
 
-    await asyncio.gather(*(fetch_one(spec) for spec in pending_specs))
+    if phoenix.enabled():
+        # A single Phoenix tab serves the whole job. Do not start hundreds of
+        # detached requests (or their retry timers) after a terminal refusal.
+        for spec in pending_specs:
+            await fetch_one(spec)
+            if stop is not None:
+                break
+    else:
+        await asyncio.gather(*(fetch_one(spec) for spec in pending_specs))
+    if stop is not None:
+        return _unpublished_matrix(run, cached_dataset, fetched_at, stop)
     fresh_slices = list(matrix_slices_by_key.values())
     fresh_slices.sort(key=lambda item: item["key"])
     slices, cached_slice_count = _carry_forward_missing_slices(
@@ -1814,14 +1838,25 @@ async def _refresh_hsguru_meta_matrix_unlocked(
 
     run.heartbeat(phase="current_catalog")
     try:
-        current_results = await asyncio.gather(
-            *(fetch_current(format_name) for format_name in pending_current_formats),
-            return_exceptions=True,
-        )
+        if phoenix.enabled():
+            current_results = []
+            for name in pending_current_formats:
+                try:
+                    current_result = await fetch_current(name)
+                except Exception as exc:
+                    if stop := phoenix.batch_stop(exc):
+                        break
+                    current_result = exc
+                current_results.append(current_result)
+        else:
+            current_results = await asyncio.gather(
+                *(fetch_current(format_name) for format_name in pending_current_formats),
+                return_exceptions=True,
+            )
         for format_name, result in zip(
             pending_current_formats,
             current_results,
-            strict=True,
+            strict=stop is None,
         ):
             if result is None:
                 continue
@@ -1840,6 +1875,8 @@ async def _refresh_hsguru_meta_matrix_unlocked(
                 "error": f"{type(exc).__name__}: {str(exc)[:300]}",
             }
         )
+    if stop is not None:
+        return _unpublished_matrix(run, cached_dataset, fetched_at, stop)
     for format_name in FORMATS:
         if economy:
             # The catalog request is identical to this matrix request.
@@ -2233,8 +2270,17 @@ def _hard_timeout_outcome(run: JobRunContext) -> dict[str, Any]:
     fetched_at = (
         _checkpoint_window_start_for_hard_timeout() or run.started_at.isoformat()
     )
+    return _unpublished_matrix(run, load_dataset(SOURCE_ID), fetched_at)
+
+
+def _unpublished_matrix(
+    run: JobRunContext,
+    cached_dataset: dict[str, Any] | None,
+    fetched_at: str,
+    stop: phoenix.BatchStop | None = None,
+) -> dict[str, Any]:
+    """Report a terminal interruption without rewriting the dataset or checkpoint."""
     refresh_window_id = _refresh_window_id(fetched_at)
-    cached_dataset = load_dataset(SOURCE_ID)
     cached_structured: dict[str, Any] = {}
     if isinstance(cached_dataset, dict):
         data = cached_dataset.get("data")
@@ -2265,27 +2311,43 @@ def _hard_timeout_outcome(run: JobRunContext) -> dict[str, Any]:
         else len(cached_slices) * len(MIN_GAMES)
     )
 
-    run.mark_timed_out()
-    run.finalize(phase=str(SourceState.TIMED_OUT))
+    state = SourceState.FETCH_ERROR if stop else SourceState.TIMED_OUT
+    if stop is None:
+        run.mark_timed_out()
+    else:
+        # The remaining pages never entered the transport or consumed a slot.
+        run.skipped_slices = max(0, run.total_slices - run.started_slices)
+    run.finalize(phase=str(state))
     snapshot = run.snapshot()
     error = {
         "key": "job",
-        "error": "JobDeadlineExceeded: hard run deadline reached",
+        "error": stop.reason if stop else "JobDeadlineExceeded: hard run deadline reached",
     }
     serving_cached = bool(cached_dataset)
+    observation = (cached_dataset or {}).get("fetched_at")
+    if stop is None and not serving_cached:
+        # Keep the existing logical window contract on a cold hard timeout.
+        observation = fetched_at
+    details = {
+        "failure_reason_code": stop.failure if stop else "timeout",
+        "timed_out": stop is None,
+        **({"stop_reason": stop.reason} if stop else {"timeout_kind": "hard"}),
+    }
     status = {
         "source_id": SOURCE_ID,
         "site": "hsguru",
         "category": "meta_matrix",
         "url": HSGURU_META_URL,
-        "state": SourceState.OK if serving_cached else SourceState.TIMED_OUT,
-        "failure_reason_code": "timeout",
+        "state": SourceState.OK if serving_cached else state,
+        **details,
         "refresh_window_id": refresh_window_id,
-        "fetched_at": fetched_at,
+        "fetched_at": observation,
         "http_status": None,
         "backend": "cache" if serving_cached else None,
         "detail": (
-            "HSGuru matrix reached its hard run deadline; no incomplete "
+            f"HSGuru matrix stopped ({stop.reason}). No dataset was published."
+            if stop
+            else "HSGuru matrix reached its hard run deadline; no incomplete "
             "dataset was published and the last-known-good dataset was "
             "preserved."
         ),
@@ -2294,11 +2356,9 @@ def _hard_timeout_outcome(run: JobRunContext) -> dict[str, Any]:
         "cached_after_failure": serving_cached,
         "fresh_candidate_published": False,
         "effective_state": EFFECTIVE_OK_CACHED if serving_cached else None,
-        "last_refresh_state": SourceState.TIMED_OUT,
-        "last_refresh_at": fetched_at,
+        "last_refresh_state": state,
+        "last_refresh_at": run.started_at.isoformat(),
         "run_id": run.run_id,
-        "timed_out": True,
-        "timeout_kind": "hard",
         "job_run": snapshot,
         "metrics_complete": False,
         "rows_total": logical_slices,
@@ -2316,16 +2376,14 @@ def _hard_timeout_outcome(run: JobRunContext) -> dict[str, Any]:
         "ok": False,
         "published": False,
         "complete": False,
-        "state": SourceState.TIMED_OUT,
-        "failure_reason_code": "timeout",
+        "state": state,
+        **details,
         "refresh_window_id": refresh_window_id,
-        "retryable": True,
-        "timed_out": True,
-        "timeout_kind": "hard",
+        "retryable": stop.retryable if stop else True,
         "job_run": snapshot,
         "serving_cached_dataset": serving_cached,
         "source_id": SOURCE_ID,
-        "fetched_at": fetched_at,
+        "fetched_at": observation,
         "base_slices": len(cached_slices),
         "fresh_base_slices": 0,
         "cached_base_slices": len(cached_slices),

@@ -4,6 +4,7 @@ import os
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from . import phoenix_transport as phoenix
 from .hsguru_decks import (
     HSGuruCatalogPartial,
     current_hsguru_deck_period,
@@ -149,6 +150,7 @@ async def _refresh_all_deck_catalogs_unlocked(
     datasets: dict[str, dict[str, Any]] = {}
     errors: dict[str, str] = {}
     continuations: dict[str, dict[str, Any]] = {}
+    stop: phoenix.BatchStop | None = None
     economy = os.getenv("HS_SCRAPE_DO_ECONOMY", "").strip().lower() in {
         "1",
         "true",
@@ -168,6 +170,9 @@ async def _refresh_all_deck_catalogs_unlocked(
         rank: str,
         period: str,
     ) -> list[dict[str, Any]] | None:
+        nonlocal stop
+        if stop:
+            return None
         try:
             return await refresh(format_name, rank, period=period)
         except HSGuruCatalogPartial as exc:
@@ -188,6 +193,7 @@ async def _refresh_all_deck_catalogs_unlocked(
                 )
                 return None
             except Exception as continuation_exc:
+                stop = phoenix.batch_stop(continuation_exc)
                 final_error = _error_summary(continuation_exc)
                 datasets[key] = _partial_dataset(exc)
                 errors[key] = final_error
@@ -199,6 +205,7 @@ async def _refresh_all_deck_catalogs_unlocked(
             continuations[key]["state"] = "ok"
             return rows
         except Exception as exc:
+            stop = phoenix.batch_stop(exc)
             errors[key] = _error_summary(exc)
             return None
 
@@ -224,10 +231,14 @@ async def _refresh_all_deck_catalogs_unlocked(
     async def refresh_one_fallback(
         name: str, key: str, format_name: str, period: str
     ) -> None:
+        nonlocal stop
+        if stop:
+            return
         options = {"include_replays": False} if economy else {}
         try:
             summary = await refresh_fallback(format_name, period=period, **options)
         except Exception as exc:
+            stop = phoenix.batch_stop(exc)
             errors[key] = _error_summary(exc)
             return
         fallbacks[name] = summary
@@ -243,11 +254,13 @@ async def _refresh_all_deck_catalogs_unlocked(
         )
 
     try:
-        secondary_periods = catalog_periods()
+        secondary_periods = () if stop else catalog_periods()
     except Exception as exc:  # noqa: BLE001 - the current catalogs still join
         secondary_periods = ()
         errors["catalog_periods"] = _error_summary(exc)
     for period in secondary_periods:
+        if stop:
+            break
         if period == run_period:
             continue
         try:
@@ -272,7 +285,7 @@ async def _refresh_all_deck_catalogs_unlocked(
             "HSGuru current period changed during catalog refresh: "
             f"{run_period} -> {current_period}"
         )
-    elif {"standard_all", "wild_all"}.issubset(datasets):
+    elif not stop and {"standard_all", "wild_all"}.issubset(datasets):
         try:
             archetype_join = join()
         except Exception as exc:
@@ -283,6 +296,11 @@ async def _refresh_all_deck_catalogs_unlocked(
     )
     return {
         "state": "partial" if partial else "ok",
+        **({
+            "stop_reason": stop.reason,
+            "failure_reason_code": stop.failure,
+            "retryable": stop.retryable,
+        } if stop else {}),
         "datasets": datasets,
         "errors": errors,
         "continuations": continuations,

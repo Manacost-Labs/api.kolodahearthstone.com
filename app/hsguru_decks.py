@@ -627,7 +627,7 @@ async def _fetch_catalog_page_with_backoff(
     paid_attempts = 0
     for delay in (*_PAGE_RETRY_DELAYS_SECONDS, None):
         try:
-            async with _slots("catalog", hsguru_deck_catalog_concurrency()):
+            async with _slots("catalog", phoenix.job_concurrency(hsguru_deck_catalog_concurrency())):
                 return await _fetch_catalog_page(
                     source, paid_attempts=paid_attempts, **options
                 )
@@ -635,8 +635,8 @@ async def _fetch_catalog_page_with_backoff(
             paid_attempts = exc.paid_attempts
             if delay is None or paid_attempts >= _MAX_PAID_ATTEMPTS_PER_PAGE:
                 raise
-        except Exception:
-            if delay is None:
+        except Exception as exc:
+            if phoenix.batch_stop(exc) or delay is None:
                 raise
         await asyncio.sleep(delay)
     raise AssertionError("unreachable")
@@ -1257,8 +1257,8 @@ async def _fetch_catalog_chunk(
         for attempt in attempts
     ]
     if len(archetypes) > 1 and len(rows) >= limit:
-        singles = await asyncio.gather(
-            *(
+        singles = await phoenix.gather_pages(
+            (
                 _fetch_catalog_chunk(
                     format_name,
                     [name],
@@ -1286,9 +1286,9 @@ async def _fetch_catalog_chunks(
     min_games: int = DECK_MIN_GAMES,
     limit: int = _PAGE_LIMIT,
 ) -> tuple[list[dict[str, Any]], int, list[str], list[dict[str, Any]]]:
-    # Every chunk starts at once; the shared page slots bound the parallelism.
-    results = await asyncio.gather(
-        *(
+    # Generate chunks lazily so a refusal can stop the job before the next page.
+    results = await phoenix.gather_pages(
+        (
             _fetch_catalog_chunk(
                 format_name,
                 chunk,
@@ -1597,6 +1597,8 @@ async def _fetch_replay_decks(
                 scrape_do_steps=_REPLAYS_SCRAPE_DO_STEPS,
             )
         except Exception as exc:  # noqa: BLE001 - one archetype must not stop others
+            if phoenix.batch_stop(exc):
+                raise
             attempts.append({**_failed_attempt("hsguru", exc), "window": window})
             return [], credits, backends, attempts, type(exc).__name__
         credits += page.request_credits
@@ -1663,6 +1665,8 @@ async def _fetch_fallback_decks(
                 limit=_PAGE_LIMIT,
             )
         except Exception as exc:  # noqa: BLE001 - one archetype must not stop others
+            if phoenix.batch_stop(exc):
+                raise
             attempts.append(
                 {
                     **_failed_attempt("hsguru", exc),
@@ -1877,8 +1881,8 @@ async def refresh_hsguru_fallback_deck_catalog(
 
     collect(
         pending,
-        await asyncio.gather(
-            *(
+        await phoenix.gather_pages(
+            (
                 _fetch_fallback_decks(
                     format_name,
                     archetype,
@@ -1905,8 +1909,8 @@ async def refresh_hsguru_fallback_deck_catalog(
     replay_windows = _replay_windows(period) if include_replays else ()
     collect(
         replay_pending,
-        await asyncio.gather(
-            *(
+        await phoenix.gather_pages(
+            (
                 _fetch_replay_decks(
                     format_name,
                     archetype,
