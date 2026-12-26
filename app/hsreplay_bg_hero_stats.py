@@ -32,6 +32,7 @@ reads their helpers.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import math
@@ -43,6 +44,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal, get_args
 from urllib.parse import urlencode
 
+from . import phoenix_transport
 from .cards_index import cards_by_dbfid, cards_by_id
 from .hsreplay_bg_heroes import _tier_label
 from .hsreplay_bg_stats import COMPOSITION_RU_NAMES
@@ -77,6 +79,8 @@ DISTRIBUTION_SUM_RANGE = (95.0, 105.0)
 
 # A slice is stale for readers after this (6 h timer, one missed run + slack).
 STALE_HOURS = 18
+# Eight slices must finish with time to commit inside the 20-minute unit.
+SLICE_TIMEOUT_SECONDS = 120
 
 SortField = Literal[
     "avg_placement", "pick_rate", "top1_rate", "top4_rate", "armor", "tier"
@@ -365,6 +369,11 @@ def _failure_state(exc: BaseException) -> str:
     from .hsreplay_client import HsReplayQueryProcessingError
     from .proxy_errors import ProxyPaymentRequiredError
 
+    stop = phoenix_transport.batch_stop(exc)
+    if stop is not None:
+        return stop.failure
+    if isinstance(exc, TimeoutError):
+        return "timeout"
     if isinstance(exc, HsReplayQueryProcessingError):
         return "upstream_processing"
     if isinstance(exc, ProxyPaymentRequiredError):
@@ -385,9 +394,13 @@ async def _read_slice(
     previous_count = int(previous.get("count") or 0) if previous else None
     serving = {"serving_checked_at": (previous or {}).get("checked_at")}
     try:
-        payload = await fetch(query_url(slice_), f"bg:hero-stats:{slice_.key}")
+        async with asyncio.timeout(SLICE_TIMEOUT_SECONDS):
+            payload = await fetch(query_url(slice_), f"bg:hero-stats:{slice_.key}")
         rows, bad = parse_payload(payload)
-    except Exception as exc:  # noqa: BLE001 - one slice must not abort the others
+    except Exception as exc:  # noqa: BLE001 - report this slice separately
+        stop = phoenix_transport.batch_stop(exc)
+        if stop is not None:
+            outcome["stop_reason"] = stop.reason
         return (
             None,
             0,
@@ -471,8 +484,22 @@ async def _refresh_unlocked(
     candidates: dict[
         str, tuple[HeroStatsSlice, list[dict[str, Any]], int, dict[str, Any]]
     ] = {}
+    stop_reason: str | None = None
     for slice_ in slices:
-        rows, bad, outcome = await _read_slice(fetch, slice_, snapshots.get(slice_.key))
+        previous = snapshots.get(slice_.key)
+        if stop_reason:
+            results.append(
+                {
+                    "mmr": slice_.mmr,
+                    "period": slice_.period,
+                    "state": "skipped",
+                    "stop_reason": stop_reason,
+                    "serving_checked_at": (previous or {}).get("checked_at"),
+                }
+            )
+            continue
+        rows, bad, outcome = await _read_slice(fetch, slice_, previous)
+        stop_reason = outcome.get("stop_reason")
         results.append(outcome)
         if rows is not None:
             candidates[slice_.key] = (slice_, rows, bad, outcome)
@@ -559,7 +586,7 @@ async def _refresh_unlocked(
         "category": "battlegrounds",
         "url": PAGE_URL,
         "state": str(SourceState.OK if not failed or serving_cached else state),
-        "fetched_at": newest or finished_at,
+        "fetched_at": newest,
         "http_status": 200 if published or snapshots else None,
         "backend": BACKEND,
         "rows_total": sum(int(item.get("count") or 0) for item in snapshots.values()),
@@ -569,6 +596,8 @@ async def _refresh_unlocked(
         "last_refresh_state": str(state),
         "last_refresh_at": finished_at,
     }
+    if stop_reason:
+        status["stop_reason"] = stop_reason
     if failed:
         status["last_refresh_failure_class"] = failed[0]["state"]
         status["last_refresh_error"] = "; ".join(
@@ -585,6 +614,7 @@ async def _refresh_unlocked(
         "fetched_at": newest,
         "slices": results,
         "published_slices": published,
+        **({"stop_reason": stop_reason} if stop_reason else {}),
         "heroes": max(
             (int(item.get("count") or 0) for item in snapshots.values()), default=0
         ),
@@ -597,7 +627,7 @@ async def refresh_bg_hero_stats(
     fetch: Fetcher | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Read every slice once unless another process owns this source."""
+    """Refresh each slice until the upstream refuses the entire batch."""
 
     locks = ResourceLockSet(
         [SOURCE_ID], metadata={"operation": "refresh_bg_hero_stats"}

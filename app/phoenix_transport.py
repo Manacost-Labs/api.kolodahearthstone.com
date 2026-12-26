@@ -111,7 +111,7 @@ def batch_stop(exc: BaseException) -> BatchStop | None:
     """Distinguish a host-wide refusal from an individual page or schema error."""
     if not isinstance(exc, PhoenixError):
         return None
-    if exc.reason == "access_denied":
+    if exc.reason == "access_denied" or exc.status_code in {401, 403}:
         return BatchStop("phoenix_access_denied", "access_blocked", False)
     if exc.status_code == 429 or exc.reason in {"paused", "daily_limit"}:
         return BatchStop(
@@ -242,7 +242,13 @@ def requires_account(url: str) -> bool:
     )
     return (
         wild_pool
-        or parts.path.rstrip("/") == "/api/v1/account"
+        # These hero lists carry subscriber-specific MMR and time filters.
+        # An anonymous response can silently contain the default slice.
+        or parts.path.rstrip("/") in {
+            "/api/v1/account",
+            "/api/v1/battlegrounds/heroes",
+            "/api/v1/battlegrounds/duos/heroes",
+        }
         or any(
             rank not in ("BRONZE_THROUGH_GOLD", "BRONZE", "SILVER", "GOLD")
             for rank in ranks

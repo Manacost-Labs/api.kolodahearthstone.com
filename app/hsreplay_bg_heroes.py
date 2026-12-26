@@ -17,6 +17,7 @@ from .hsreplay_client import (
     fetch_hsreplay_json,
     fetch_text_via_flaresolverr,
 )
+from .phoenix_transport import PhoenixError
 from .scrape_do_budget import ScrapeDoBudgetExceeded
 from .sources import Source
 
@@ -345,7 +346,7 @@ async def fetch_hsreplay_battlegrounds_heroes(source: Source) -> dict[str, Any]:
                 "time_range": "CURRENT_BATTLEGROUNDS_PATCH",
             },
         }
-    except ScrapeDoBudgetExceeded:
+    except (ScrapeDoBudgetExceeded, PhoenixError):
         raise
     except HsReplayQueryProcessingError:
         # The rendered page reads the same cold HSReplay query.

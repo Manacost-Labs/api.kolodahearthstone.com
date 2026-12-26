@@ -41,7 +41,7 @@ from .refresh_context import (
     set_cached_hsreplay_json,
 )
 from .refresh_log import log_action
-from . import provider_usage
+from . import phoenix_transport, provider_usage
 from .scrape_do_backend import ScrapeDoContentError, ScrapeDoRequestError, scrape_url
 from .scrape_do_budget import ScrapeDoBudgetExceeded
 from .scrapers.curl_impersonate import guarded_curl_get
@@ -132,6 +132,10 @@ class _HsReplayTransportState:
     json_cache_transports: dict[str, str] = field(default_factory=dict)
     json_cache_target_headers: dict[str, dict[str, str]] = field(default_factory=dict)
     json_key_locks: dict[str, asyncio.Lock] = field(default_factory=dict)
+    # Keep first-party and public reads independent. The state is discarded
+    # at the next refresh, and stores no exception, request or response body.
+    phoenix_gates: dict[bool, asyncio.Lock] = field(default_factory=dict)
+    phoenix_stops: dict[bool, tuple[str, int]] = field(default_factory=dict)
     source_json_transports: dict[str, set[str]] = field(default_factory=dict)
     pending_target_headers: dict[tuple[str, str], dict[str, str]] = field(
         default_factory=dict
@@ -570,9 +574,13 @@ async def _download_response_direct_unproxied(
             ) as client:
                 response = await client.get(url, headers=headers)
             if response.is_redirect:
+                if phoenix_transport.enabled():
+                    raise phoenix_transport.PhoenixError("access_denied", response.status_code)
                 raise RuntimeError("Direct HSReplay redirects are forbidden")
             response.raise_for_status()
             if is_session_blocked(response.status_code, response.text):
+                if phoenix_transport.enabled():
+                    raise phoenix_transport.PhoenixError("access_denied", response.status_code)
                 raise RuntimeError("Direct HSReplay response is blocked")
             _record_pending_target_headers(source_id, url, response.headers)
             log_action(
@@ -586,10 +594,13 @@ async def _download_response_direct_unproxied(
                 backend="direct_unproxied",
             )
             return response
+        except phoenix_transport.PhoenixError:
+            raise
         except Exception as exc:
             if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {
                 401,
                 403,
+                429,
             }:
                 raise
             last_error = exc
@@ -940,7 +951,6 @@ def _channel_urls(
     api_url: str, *, source_id: str | None = None
 ) -> list[tuple[str, str]]:
     from .source_contracts import preferred_channels_for_source
-    from . import phoenix_transport
 
     if phoenix_transport.supports(api_url):
         return [("phoenix", api_url)]
@@ -965,6 +975,33 @@ def _markdown_channel_urls(page_url: str) -> list[tuple[str, str]]:
     return out
 
 
+async def _fetch_phoenix_json_body(url: str, source_id: str) -> str:
+    """Stop queued reads on a provider refusal, including distinct cache keys."""
+    state = _current_transport_state()
+    account = phoenix_transport.requires_account(url)
+    with state.lock:
+        gate = state.phoenix_gates.setdefault(account, asyncio.Lock())
+    async with gate:
+        with state.lock:
+            previous = state.phoenix_stops.get(account)
+        if previous is not None:
+            raise phoenix_transport.PhoenixError(*previous)
+        try:
+            page = await phoenix_transport.replay(url, source_id)
+        except phoenix_transport.PhoenixError as exc:
+            if exc.status_code == 202:
+                raise _HsReplayQueryStillProcessing(None) from None
+            if phoenix_transport.batch_stop(exc) is not None:
+                with state.lock:
+                    state.phoenix_stops[account] = (exc.reason, exc.status_code)
+            raise
+        if page.status_code == 202:
+            raise _HsReplayQueryStillProcessing(None)
+        if page.status_code == 204:
+            raise phoenix_transport.PhoenixError("empty_response", 204)
+        return page.html
+
+
 async def _fetch_body_for_channel(
     label: str,
     fetch_url: str,
@@ -972,9 +1009,7 @@ async def _fetch_body_for_channel(
     source_id: str,
 ) -> str:
     if label == "phoenix":
-        from . import phoenix_transport
-        result = await phoenix_transport.replay(fetch_url, source_id)
-        return result.html
+        return await _fetch_phoenix_json_body(fetch_url, source_id)
     if label == "direct_unproxied":
         return await _download_text_direct_unproxied(
             fetch_url,
@@ -1386,6 +1421,15 @@ async def _fetch_hsreplay_json_channels(
                 extra={"channel": label},
             )
         except _HsReplayQueryStillProcessing:
+            raise
+        except phoenix_transport.PhoenixError as exc:
+            log_action(
+                "api.route.fail",
+                source_id=source_id,
+                backend="hsreplay_phoenix",
+                detail=f"Phoenix {exc.reason} (HTTP {exc.status_code})",
+                level="error",
+            )
             raise
         except ScrapeDoBudgetExceeded as exc:
             # An independently configured free route remains useful after the
