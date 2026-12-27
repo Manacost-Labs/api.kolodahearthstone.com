@@ -35,6 +35,8 @@ LOCAL_REASONS = HOLD_REASONS | {"account_busy", "account_gate_unavailable"}
 _MAX_WAIT = 12.0
 _POLL_INTERVAL = 0.2
 _MAXIMUM = 86400
+_CHALLENGE_DELAYS = (_MINIMUM["account_challenge_pause"], 3600, 7200)
+_HISTORY_TTL = 6 * 3600
 logger = logging.getLogger(__name__)
 
 
@@ -58,7 +60,8 @@ def seconds(value: str | None) -> int:
     return 0
 
 
-def _read(now: float) -> tuple[str, float] | None:
+def _read(now: float) -> tuple[str, float, int] | None:
+    """An expired hold may inform the next delay but can never stop a new request."""
     try:
         with path().open("rb") as f:
             raw = f.read(1025)
@@ -75,17 +78,39 @@ def _read(now: float) -> tuple[str, float] | None:
         or reason not in _MINIMUM
         or type(since) not in (int, float)
         or type(until) not in (int, float)
-        or not 0 <= since <= now < until <= now + _MAXIMUM
+        or not 0 <= since <= now
+        or not since < until <= now + _MAXIMUM
         or until - since > _MAXIMUM
+        or until <= now - _HISTORY_TTL
     ):
         return None
-    return reason, until
+    count = data.get("count")
+    if type(count) is not int or count not in range(1, len(_CHALLENGE_DELAYS) + 1):
+        count = 1  # Includes holds from the previous release.
+    return reason, until, count
+
+
+def recovered() -> None:
+    """Drop expired evidence only after a real account response while owning its slot."""
+    target = path()
+    try:
+        if not target.is_file():
+            return
+        with target.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            now = time()
+            old = _read(now)
+            if old and old[0] == "account_challenge_pause" and old[1] <= now:
+                target.unlink(missing_ok=True)
+    except OSError as exc:
+        # Cleanup failure must never trigger another account request.
+        logger.warning("Cannot reset account delay (%s)", type(exc).__name__)
 
 
 def current() -> dict[str, str | int] | None:
     now = time()
     entry = _read(now)
-    if entry is None:
+    if entry is None or entry[1] <= now:
         return None
     return {"reason": entry[0], "retry_after": math.ceil(entry[1] - now)}
 
@@ -169,13 +194,21 @@ def remember(reason: str, retry_after: str | None, *, event_id: str | None = Non
         with target.with_suffix(".lock").open("a") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
             now = time()
-            until = now + max(minimum, seconds(retry_after))
             old = _read(now)
+            count = 1
+            if reason == "account_challenge_pause" and old and old[0] == reason:
+                # The account slot admits at most one network operation at once.
+                # Concurrent or redundant writes within a hold are not retries.
+                count = min(old[2] + int(old[1] <= now), len(_CHALLENGE_DELAYS))
+                minimum = _CHALLENGE_DELAYS[count - 1]
+            until = now + max(minimum, seconds(retry_after))
             if old and old[1] >= until:
                 return
             with NamedTemporaryFile(mode="w", dir=target.parent, delete=False) as out:
                 temporary = Path(out.name)
                 state = {"since": now, "until": until, "reason": reason}
+                if count > 1:
+                    state["count"] = count
                 if reason == "account_challenge_pause" and (number := event_reference(event_id)):
                     state["event_id"] = number
                 json.dump(state, out)

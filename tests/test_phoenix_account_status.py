@@ -438,3 +438,130 @@ def test_read_only_storage_keeps_the_original_refusal(local, monkeypatch):
     assert caught.value.status_code == 403
     assert pause.current() is None
     get.assert_awaited_once()
+
+
+def test_repeat_confirmations_increase_only_after_an_actual_retry(local, monkeypatch):
+    from app import phoenix_account_pause as pause
+
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(pause, "time", lambda: now[0])
+    request = httpx.Request("GET", m.ACCOUNT_API)
+    blocked = httpx.Response(403, request=request, headers={"cf-mitigated": "challenge"})
+    valid = httpx.Response(200, request=request, json={"is_premium": True})
+    get = AsyncMock(side_effect=[blocked, blocked, blocked, blocked, valid, blocked])
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    for count, duration in enumerate((1800, 3600, 7200, 7200), 1):
+        client.reset_hsreplay_refresh_state()
+        with pytest.raises(phoenix.PhoenixError) as first:
+            asyncio.run(phoenix.replay(m.ACCOUNT_API, "fixture"))
+        assert first.value.status_code == 403
+        assert pause.current() == {"reason": "account_challenge_pause", "retry_after": duration}
+        now[0] += duration - 1
+        for _ in range(3):
+            with pytest.raises(phoenix.PhoenixError) as skipped:
+                asyncio.run(phoenix.replay(m.ACCOUNT_API, "fixture"))
+            assert skipped.value.local_hold and skipped.value.status_code == 0
+            assert pause.current() == {"reason": "account_challenge_pause", "retry_after": 1}
+        assert get.await_count == count == phoenix.provider_usage.record_call.call_count
+        now[0] += 1
+        assert pause.current() is None
+    client.reset_hsreplay_refresh_state()
+    assert asyncio.run(phoenix.replay(m.ACCOUNT_API, "fixture")).status_code == 200
+    with pytest.raises(phoenix.PhoenixError) as denied:
+        asyncio.run(phoenix.replay(m.ACCOUNT_API, "fixture"))
+    assert denied.value.status_code == 403
+    assert pause.current() == {"reason": "account_challenge_pause", "retry_after": 1800}
+    assert get.await_count == phoenix.provider_usage.record_call.call_count == 6
+    phoenix._exchange.assert_not_called()
+
+
+def test_retry_delay_is_a_floor_and_expires_after_quiet_hours(local, monkeypatch):
+    from app import phoenix_account_pause as pause
+
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(pause, "time", lambda: now[0])
+    pause.remember("account_challenge_pause", "1")
+    now[0] += 1800
+    pause.remember("account_challenge_pause", "9900")
+    assert pause.current()["retry_after"] == 9900
+    # Redundant writes inside an active pause cannot count as new observations.
+    pause.remember("account_challenge_pause", None)
+    assert pause.current()["retry_after"] == 9900
+    now[0] += 9900
+    pause.remember("account_challenge_pause", None)
+    assert pause.current()["retry_after"] == 7200
+    now[0] += 7200 + 6 * 3600
+    pause.remember("account_challenge_pause", None)
+    assert pause.current()["retry_after"] == 1800
+    now[0] += 1800
+    pause.remember("account_challenge_pause", "9999999")
+    assert pause.current()["retry_after"] == 86400
+
+
+@pytest.mark.parametrize("reason", ["account_rate_pause", "account_service_pause"])
+def test_account_overload_keeps_its_own_floor(local, monkeypatch, reason):
+    from app import phoenix_account_pause as pause
+
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(pause, "time", lambda: now[0])
+    for _ in range(4):
+        pause.remember(reason, None)
+        assert pause.current() == {"reason": reason, "retry_after": 30}
+        now[0] += 30
+    pause.remember("account_challenge_pause", None)
+    assert pause.current()["retry_after"] == 1800
+
+
+@pytest.mark.parametrize("bad_count", [0, -1, True, 99999, [], "untrusted", 2.5])
+def test_untrusted_escalation_metadata_cannot_change_a_valid_hold(local, monkeypatch, bad_count):
+    from app import phoenix_account_pause as pause
+
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(pause, "time", lambda: now[0])
+    pause.remember("account_challenge_pause", "2100")
+    state = json.loads(pause.path().read_bytes())
+    state["count"] = bad_count
+    pause.path().write_text(json.dumps(state))
+    assert pause.current() == {"reason": "account_challenge_pause", "retry_after": 2100}
+    now[0] += 2100
+    pause.remember("account_challenge_pause", "1")
+    assert pause.current() == {"reason": "account_challenge_pause", "retry_after": 3600}
+    assert "untrusted" not in pause.path().read_text()
+
+
+def test_late_success_does_not_clear_a_newer_pause(local, monkeypatch):
+    from app import phoenix_account_pause as pause
+
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(pause, "time", lambda: now[0])
+    pause.remember("account_challenge_pause", "5100")
+    previous = pause.path().read_bytes()
+    pause.recovered()
+    assert pause.current()["retry_after"] == 5100
+    assert pause.path().read_bytes() == previous
+
+
+def test_a_failed_cleanup_cannot_trigger_an_extra_account_request(local, monkeypatch):
+    from pathlib import Path
+
+    from app import phoenix_account_pause as pause
+
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(pause, "time", lambda: now[0])
+    pause.remember("account_challenge_pause", None)
+    now[0] += 1801
+    original = Path.unlink
+
+    def protected(path, *args, **kwargs):
+        if path == pause.path():
+            raise OSError("read-only")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", protected)
+    get = AsyncMock(return_value=httpx.Response(
+        200, request=httpx.Request("GET", m.ACCOUNT_API), json={"is_premium": True},
+    ))
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    assert asyncio.run(phoenix.replay(m.ACCOUNT_API, "fixture")).status_code == 200
+    assert pause.current() is None
+    assert get.await_count == 1

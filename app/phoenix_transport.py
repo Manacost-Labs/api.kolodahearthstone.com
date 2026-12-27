@@ -695,4 +695,6 @@ async def _replay_account(url: str, source_id: str) -> Page:
         raise PhoenixError("account_transport") from None
     # Never pass an account body or response headers to the usage collector.
     provider_usage.record_call("phoenix", **usage, status=response.status_code)
+    if enabled() and 200 <= response.status_code < 300:
+        await asyncio.to_thread(account_pause.recovered)
     return Page(response.text, response.status_code, url)
