@@ -5,8 +5,11 @@ from datetime import date
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Header, HTTPException, Path, Query, Response
+from fastapi import APIRouter, Header, HTTPException, Path, Query, Request, Response
+from fastapi.responses import JSONResponse
 
+from .. import bg_minion_freshness as freshness
+from ..public_cache import slice_response
 from ..sources import SOURCE_BY_ID
 from .models import (
     ApiMeta,
@@ -27,7 +30,7 @@ from .models import (
 
 HERO_DETAILS_SOURCE_ID = "hsreplay_battlegrounds_hero_details"
 MINION_CATALOG_MAX_AGE_HOURS = 30  # daily full SQLite rebuild plus delivery margin
-MINION_STATS_SOURCE_ID = "hsreplay_battlegrounds_minion_stats"
+MINION_STATS_SOURCE_ID = freshness.STATS_SOURCE
 MMR_QUERY = Query(
     "TOP_50_PERCENT",
     description="HSReplay MMR slice: TOP_50_PERCENT, TOP_20_PERCENT or ALL.",
@@ -157,17 +160,20 @@ async def hero_compositions(
     )
 
 
+@router.head("/minions", include_in_schema=False)
+@canonical_router.head("/minions", include_in_schema=False)
 @router.get(
     "/minions",
     response_model=Envelope[list[BgMinionRow]],
     response_model_exclude_none=True,
 )
 def minions(
+    request: Request,
     q: str | None = Query(None, min_length=1, max_length=120),
     tavern_tier: int | None = Query(None, ge=1, le=7),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0, le=10_000),
-) -> Envelope[list[BgMinionRow]]:
+) -> Response:
     from ..hsreplay_bg_minions_db import list_minion_snapshots
 
     payload = list_minion_snapshots(
@@ -177,18 +183,21 @@ def minions(
         offset=offset,
     )
     rows = list(payload.get("minions") or [])
-    fetched_at = freshest_timestamp(rows, "fetched_at")
-    return Envelope(
+    fetched_at = freshness.newest(rows)
+    envelope = Envelope(
         data=[BgMinionRow.model_validate(row) for row in rows],
         meta=ApiMeta(
             source_id="hsreplay_battlegrounds_minions",
             fetched_at=fetched_at,
-            stale=timestamp_is_stale(fetched_at, max_age_hours=MINION_CATALOG_MAX_AGE_HOURS),
+            stale=not rows or any(
+                freshness.stale(row.get("fetched_at"), hours=MINION_CATALOG_MAX_AGE_HOURS) for row in rows
+            ),
             count=int(payload.get("total") or 0),
             limit=limit,
             offset=offset,
         ),
     )
+    return slice_response(request, envelope.model_dump(mode="json", exclude_none=True))
 
 
 canonical_router.add_api_route(
@@ -207,32 +216,34 @@ canonical_router.add_api_route(
 )
 
 
-def _stats_stale(fetched_at: str | None, upstream_at: str | None = None) -> bool:
-    return timestamp_is_stale(fetched_at, max_age_hours=48) or (
-        upstream_at is not None and timestamp_is_stale(upstream_at, max_age_hours=48)
-    )
-
-
-def _stats_meta(
-    fetched_at: str | None, *, count: int, limit: int | None = None,
-    offset: int | None = None, upstream_at: str | None = None,
-) -> ApiMeta:
-    return ApiMeta(
+def _stats_response(
+    request: Request,
+    data: Any,
+    snapshots: list[dict[str, Any]],
+    *,
+    count: int,
+    limit: int | None = None,
+    offset: int | None = None,
+    degraded: bool = False,
+    stale: bool,
+) -> Response:
+    meta = ApiMeta(
         source_id=MINION_STATS_SOURCE_ID,
-        fetched_at=fetched_at,
-        stale=_stats_stale(fetched_at, upstream_at),
+        fetched_at=freshness.newest(snapshots),
+        stale=stale,
         count=count,
         limit=limit,
         offset=offset,
     )
-
-
-def _mark_degraded(response: Response) -> None:
-    """Catalog enrichment failed: never let the revision ETag pin this body."""
-
-    from ..public_cache import DEGRADED_RESPONSE_HEADER
-
-    response.headers[DEGRADED_RESPONSE_HEADER] = "1"
+    if freshness.cached_after_failure(snapshots):
+        meta.serving_cached_dataset = True
+        meta.cached_after_failure = True
+        meta.fresh_candidate_published = False
+    document = Envelope(data=data, meta=meta).model_dump(mode="json")
+    if degraded:
+        # Unavailable catalog enrichment must never pin an incomplete body.
+        return JSONResponse(document, headers={"Cache-Control": "no-store"})
+    return slice_response(request, document)
 
 
 async def _resolve_minion(value: str) -> int:
@@ -244,21 +255,26 @@ async def _resolve_minion(value: str) -> int:
     return dbf_id
 
 
+@canonical_router.head("/minions/stats", include_in_schema=False)
 @canonical_router.get(
     "/minions/stats",
     response_model=Envelope[list[BgMinionStatsRow]],
     summary="Full HSReplay statistics summary for every Battlegrounds minion",
 )
 async def minion_stats_list(
-    response: Response,
+    request: Request,
     mmr: str = MMR_QUERY,
     period: str = PERIOD_QUERY,
     tavern_tier: int | None = Query(None, ge=1, le=7),
     sort: str = Query("popularity", pattern="^(popularity|impact|combat_winrate|games_with_minion|tavern_tier)$"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0, le=10_000),
-) -> Envelope[list[BgMinionStatsRow]]:
-    from ..hsreplay_bg_minion_stats import catalog_cards, list_minion_stats, minion_stats_rows
+) -> Response:
+    from ..hsreplay_bg_minion_stats import (
+        catalog_cards,
+        list_minion_stats,
+        minion_stats_rows,
+    )
 
     try:
         payload = await asyncio.to_thread(
@@ -274,49 +290,48 @@ async def minion_stats_list(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     rows: list[dict[str, Any]] = payload["rows"]
     catalog = await catalog_cards([row["dbf_id"] for row in rows])
-    if rows and not catalog:
-        _mark_degraded(response)
     data = [
         BgMinionStatsRow.model_validate(row)
         for row in await asyncio.to_thread(minion_stats_rows, rows, catalog)
     ]
     snapshot = payload["snapshot"] or {}
-    return Envelope(
-        data=data,
-        meta=_stats_meta(
-            snapshot.get("fetched_at"), count=payload["total"], limit=limit, offset=offset,
-            upstream_at=snapshot.get("list_as_of"),
-        ),
+    return await asyncio.to_thread(
+        _stats_response, request, data, [snapshot] if snapshot else [],
+        count=payload["total"], limit=limit, offset=offset,
+        degraded=bool(rows) and not catalog,
+        stale=freshness.stale(snapshot.get("fetched_at"), snapshot.get("list_as_of")),
     )
 
 
+@canonical_router.head("/minions/stats/slices", include_in_schema=False)
 @canonical_router.get(
     "/minions/stats/slices",
     response_model=Envelope[list[BgMinionStatsSlice]],
     summary="Stored MMR/time-range slices of minion statistics and their latest snapshot",
 )
-async def minion_stats_slices() -> Envelope[list[BgMinionStatsSlice]]:
+async def minion_stats_slices(request: Request) -> Response:
     from ..hsreplay_bg_minion_stats import available_slices
 
     rows = await asyncio.to_thread(available_slices)
     data = [
         BgMinionStatsSlice.model_validate(
-            {**row, "stale": _stats_stale(row.get("fetched_at"), row.get("list_as_of"))}
+            {**row, "stale": freshness.stale(row.get("fetched_at"), row.get("list_as_of"))}
         )
         for row in rows
     ]
-    meta = _stats_meta(freshest_timestamp(rows, "fetched_at"), count=len(rows))
-    meta.stale = not data or any(row.stale for row in data)
-    return Envelope(data=data, meta=meta)
+    return await asyncio.to_thread(
+        _stats_response, request, data, rows, count=len(rows), stale=not data or any(row.stale for row in data),
+    )
 
 
+@canonical_router.head("/minions/{minion}/stats", include_in_schema=False)
 @canonical_router.get(
     "/minions/{minion}/stats",
     response_model=Envelope[BgMinionStatsDetail],
     summary="Full HSReplay statistics of one Battlegrounds minion (normal and golden)",
 )
 async def minion_stats_detail(
-    response: Response,
+    request: Request,
     minion: str = Path(..., min_length=1, max_length=40, description="dbf id or card id, e.g. 104551 or BG28_300"),
     mmr: str = MMR_QUERY,
     period: str = PERIOD_QUERY,
@@ -327,13 +342,11 @@ async def minion_stats_detail(
         description="Board positions for one composition id; 0 sums every composition like HSReplay.",
     ),
     snapshot_id: int | None = Query(None, ge=1, description="Read an older stored snapshot of the same slice."),
-) -> Envelope[BgMinionStatsDetail]:
+) -> Response:
     from ..hsreplay_bg_minion_stats import catalog_cards, get_minion_stats
 
     dbf_id = await _resolve_minion(minion)
     catalog = await catalog_cards([dbf_id])
-    if not catalog:
-        _mark_degraded(response)
     try:
         payload = await asyncio.to_thread(
             get_minion_stats,
@@ -348,26 +361,27 @@ async def minion_stats_detail(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if payload is None:
         raise HTTPException(status_code=404, detail="No statistics stored for this minion and slice")
-    return Envelope(
-        data=BgMinionStatsDetail.model_validate(payload),
-        meta=_stats_meta(
-            payload["slice"]["fetched_at"], count=1,
-            upstream_at=payload["slice"].get("list_as_of"),
-        ),
+    snapshot = payload["slice"]
+    return await asyncio.to_thread(
+        _stats_response, request, BgMinionStatsDetail.model_validate(payload), [snapshot],
+        count=1, degraded=dbf_id not in catalog,
+        stale=freshness.stale(snapshot["fetched_at"], *snapshot["as_of"].values()),
     )
 
 
+@canonical_router.head("/minions/{minion}/stats/history", include_in_schema=False)
 @canonical_router.get(
     "/minions/{minion}/stats/history",
     response_model=Envelope[BgMinionStatsHistory],
     summary="Snapshot history of one minion's normal and golden totals",
 )
 async def minion_stats_history(
+    request: Request,
     minion: str = Path(..., min_length=1, max_length=40),
     mmr: str = MMR_QUERY,
     period: str = PERIOD_QUERY,
     limit: int = Query(90, ge=1, le=1000),
-) -> Envelope[BgMinionStatsHistory]:
+) -> Response:
     from ..hsreplay_bg_minion_stats import get_minion_stats_history
 
     dbf_id = await _resolve_minion(minion)
@@ -376,9 +390,14 @@ async def minion_stats_history(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     points = payload["points"]
-    return Envelope(
-        data=BgMinionStatsHistory.model_validate(payload),
-        meta=_stats_meta(points[-1]["fetched_at"] if points else None, count=len(points), limit=limit),
+    latest = points[-1] if points else {}
+    snapshots = [{
+        **latest, "mmr_percentile": payload["mmr_percentile"], "time_range": payload["time_range"],
+    }] if latest else []
+    return await asyncio.to_thread(
+        _stats_response, request, BgMinionStatsHistory.model_validate(payload), snapshots,
+        count=len(points), limit=limit,
+        stale=freshness.stale(latest.get("fetched_at"), latest.get("as_of")),
     )
 
 

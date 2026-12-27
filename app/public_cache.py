@@ -74,6 +74,12 @@ def _cacheable_path(path: str) -> bool:
     }:
         # A binary asset can change without any dataset timestamp changing.
         return False
+    if path.rstrip("/") in {"/v1/bg/minions", "/v1/battlegrounds/minions"} or (
+        path.startswith("/v1/battlegrounds/minions/")
+        and path.rstrip("/").endswith(("/stats", "/stats/history", "/stats/slices"))
+    ):
+        # Snapshot ids cannot represent changes in source age, refresh state or catalog data.
+        return False
     if path.rstrip("/") in {"/v1/hsreplay/card-choices", "/v1/hsreplay/mulligan"}:
         # Age crosses a TTL without a write. These handlers use slice_response.
         return False
