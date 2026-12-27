@@ -14,6 +14,7 @@ from .cards_index import _load_raw_cards
 from .config import data_dir
 from .db import get_db_connection, init_db
 from .resource_locks import ResourceLockSet, ResourceLocked
+from .source_state import SourceState
 from .storage import write_json
 from .hsreplay_bg_stats import BG_MMR, BG_TIME_RANGE, fetch_battlegrounds_minions
 
@@ -283,7 +284,7 @@ async def _refresh_catalog() -> dict[str, Any]:
         if not stop:
             raise
         return {
-            "ok": False, "published": False, "state": "fetch_error", "run_id": run_id,
+            "ok": False, "published": False, "state": SourceState.FETCH_ERROR, "run_id": run_id,
             "minions_total": total, "minions_ok": 0, "backend": "phoenix",
             "http_status": getattr(exc, "status_code", None) or None,
             **phoenix.stop_fields(stop.reason),
