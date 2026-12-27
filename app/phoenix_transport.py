@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+import math
 import os
 import socket
 import threading
@@ -309,29 +310,36 @@ _pauses: dict[str, tuple[str, float, str]] = {}
 _pause_lock = threading.Lock()
 
 
-def _paused(host: str) -> str | None:
+def _paused(host: str) -> tuple[str, str] | None:
     with _pause_lock:
         entry = _pauses.get(host)
         if not entry:
             return None
         path, deadline, reason = entry
-        if deadline <= monotonic():
+        left = deadline - monotonic()
+        if left <= 0:
             _pauses.pop(host)
             return None
-        return reason if path == os.environ.get("HS_PHOENIX_SOCKET") else None
+        if path != os.environ.get("HS_PHOENIX_SOCKET"):
+            return None
+        return reason, str(math.ceil(left))
 
 
-def _remember_pause(host: str, delay: object, reason: str) -> None:
+def _remember_pause(host: str, delay: object, reason: str) -> str | None:
     if type(delay) is not int or not 1 <= delay <= 86400:
-        return
+        return None
     path = os.environ.get("HS_PHOENIX_SOCKET")
     if not path:
-        return
-    until = monotonic() + delay
+        return None
+    now = monotonic()
+    until = now + delay
     with _pause_lock:
         old = _pauses.get(host)
         if old is None or old[0] != path or old[1] < until:
             _pauses[host] = path, until, reason
+        else:
+            delay = min(86400, math.ceil(old[1] - now))
+    return str(delay)
 
 
 def read(
@@ -344,8 +352,9 @@ def read(
     host = urlsplit(url).hostname.removeprefix("www.")
     if host == "hsreplay.net" and requires_account(url):
         raise PhoenixError("account_required")
-    if hold := _paused(host):
-        raise PhoenixError("paused", pause_reason=hold)
+    if paused := _paused(host):
+        cause, remaining = paused
+        raise PhoenixError("paused", pause_reason=cause, retry_after=remaining)
     started = time.monotonic()
     options = dict(
         url=url,
@@ -364,23 +373,24 @@ def read(
         status = result["status"]
         if result.get("error") or not 200 <= status < 300:
             error = result.get("error")
+            delay = None
             if status in {401, 403, 429, 503}:
                 hold = _pause_reason(status, error, result.get("pause_cause"))
-                _remember_pause(host, result.get("retry_after"), hold)
+                delay = _remember_pause(host, result.get("retry_after"), hold)
                 if status == 429 and error == "paused":
-                    raise PhoenixError("paused", pause_reason=hold)
+                    raise PhoenixError("paused", pause_reason=hold, retry_after=delay)
             if status == 403 and isinstance(error, str) and error in CHALLENGES:
                 # The protocol v1 status is a stop signal, not HTTP evidence.
                 seen = result.get("upstream_status")
                 observed = seen if type(seen) is int and 100 <= seen <= 599 else 0
-                raise PhoenixError(error, observed)
+                raise PhoenixError(error, observed, retry_after=delay)
             if status in {401, 403}:
                 reason = "access_denied"
             elif isinstance(error, str) and error in ERROR_CODES:
                 reason = error
             else:
                 reason = "upstream" if status else "unavailable"
-            raise PhoenixError(reason, status)
+            raise PhoenixError(reason, status, retry_after=delay)
         body, final = result.get("body"), result.get("url")
         if not isinstance(body, str) or not body.strip() or not isinstance(final, str):
             raise PhoenixError("empty_response", status)

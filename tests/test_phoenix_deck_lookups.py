@@ -235,3 +235,171 @@ def test_rank_cache_reclaims_expired_entries_and_bounds_the_rest(local, monkeypa
         assert len(decks._cache) == 1
 
     asyncio.run(jobs())
+
+
+def test_distinct_lookups_are_serial_and_abandoned_queue_does_no_work(
+    local, monkeypatch
+):
+    entered, finish = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def read(name, *args, **kwargs):
+        calls.append(name)
+        entered.set()
+        await finish.wait()
+        return []
+
+    monkeypatch.setattr(decks, "_fetch_exact", read)
+    monkeypatch.setattr(decks, "_EXACT_PENDING_LIMIT", 2, raising=False)
+
+    async def run():
+        def create(name):
+            return asyncio.create_task(
+                decks.exact_hsguru_decks(name, "standard", "all")
+            )
+
+        a = create("A Mage")
+        await asyncio.wait_for(entered.wait(), 1)
+        b = create("B Hunter")
+        second = create("A Mage")
+        for _ in range(3):
+            await asyncio.sleep(0)
+        c = create("C Priest")
+        for _ in range(3):
+            await asyncio.sleep(0)
+        before = list(calls)
+        b.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await b
+        d = create("D Druid")
+        finish.set()
+        results = await asyncio.wait_for(
+            asyncio.gather(a, second, c, d, return_exceptions=True), 2
+        )
+        assert before == ["A Mage"]
+        assert results[:2] == [[], []] and results[3] == []
+        assert isinstance(results[2], phoenix.PhoenixError)
+        assert results[2].reason == "overloaded" and results[2].status_code == 0
+        assert calls == ["A Mage", "D Druid"] and not decks._inflight
+
+    asyncio.run(run())
+
+
+def test_wait_limit_applies_to_real_browser_and_socket_pauses(local, monkeypatch):
+    from fastapi import FastAPI
+    from starlette.testclient import TestClient
+
+    from app.routers import constructed
+
+    api = FastAPI()
+    api.include_router(constructed.router)
+    client = TestClient(api)
+    clock = Mock(return_value=100.25)
+    monkeypatch.setattr(phoenix, "monotonic", clock)
+    monkeypatch.setattr(phoenix, "_pauses", {})
+    data = {
+        "status": 403,
+        "error": "challenge_confirmed",
+        "upstream_status": 403,
+        "retry_after": 1850,
+    }
+    exchange = Mock(return_value=data)
+    monkeypatch.setattr(phoenix, "_exchange", exchange)
+    monkeypatch.setattr(phoenix.provider_usage, "record_call", Mock())
+
+    async def call(*args, **kwargs):
+        return phoenix.read("https://www.hsguru.com/decks", kind="html")
+
+    monkeypatch.setattr(constructed, "exact_hsguru_decks", call)
+    url = "/v1/constructed/hsguru-deck?archetype=Plague%20DK"
+    for now, remaining in ((100.25, 1850), (100.9, 1850), (632.0, 1319), (1950.2, 1)):
+        clock.return_value = now
+        response = client.get(url)
+        assert response.status_code == 503
+        assert response.headers["Retry-After"] == str(remaining)
+        assert response.headers["Cache-Control"] == "no-store"
+        assert "challenge" not in response.text.lower()
+    exchange.assert_called_once()
+    clock.return_value = 1950.25
+    exchange.return_value = {
+        "status": 200,
+        "body": "<html>ok</html>",
+        "url": "https://www.hsguru.com/decks",
+    }
+    assert phoenix.read("https://www.hsguru.com/decks", kind="html").status_code == 200
+    assert exchange.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "reason,status,delay,expected",
+    [
+        ("paused", 429, 32, 32),
+        ("daily_limit", 429, 86400, 86400),
+        ("upstream", 503, 70, 70),
+        ("upstream", 429, 90, 90),
+        ("access_denied", 403, 630, 630),
+        ("challenge_timeout", 403, 1, 1),
+        ("paused", 429, "120", 0),
+        ("paused", 429, -1, 0),
+        ("paused", 429, True, 0),
+        ("paused", 429, 86401, 0),
+        ("upstream", 500, 720, 0),
+    ],
+)
+def test_socket_retry_interval_is_bounded(
+    local, monkeypatch, reason, status, delay, expected
+):
+    monkeypatch.setattr(
+        phoenix,
+        "_exchange",
+        Mock(
+            return_value={
+                "status": status,
+                "error": reason,
+                "retry_after": delay,
+            }
+        ),
+    )
+    monkeypatch.setattr(phoenix, "_pauses", {})
+    monkeypatch.setattr(phoenix.provider_usage, "record_call", Mock())
+    with pytest.raises(phoenix.PhoenixError) as err:
+        phoenix.read("https://www.hsguru.com/meta", kind="html")
+    assert err.value.delay == expected
+
+
+@pytest.mark.parametrize(
+    "exception,expected",
+    [
+        (phoenix.PhoenixError("overloaded"), 503),
+        (phoenix.PhoenixError("invalid_document"), 502),
+        (ValueError("test"), 502),
+    ],
+)
+def test_local_backpressure_is_distinct_from_unknown_errors(
+    local, monkeypatch, exception, expected
+):
+    from fastapi import HTTPException
+
+    from app.routers import constructed
+
+    monkeypatch.setattr(
+        constructed, "exact_hsguru_decks", AsyncMock(side_effect=exception)
+    )
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(constructed.hsguru_deck("Plague DK", "standard", "legend"))
+    assert err.value.status_code == expected
+    assert "retry-after" not in {k.lower() for k in err.value.headers or {}}
+
+
+def test_a_shorter_concurrent_failure_does_not_shorten_a_hold(local, monkeypatch):
+    clock = Mock(return_value=100.25)
+    monkeypatch.setattr(phoenix, "monotonic", clock)
+    monkeypatch.setattr(phoenix, "_pauses", {})
+    assert (
+        phoenix._remember_pause("hsguru.com", 1800, "phoenix_browser_access_pause")
+        == "1800"
+    )
+    clock.return_value += 119.5
+    assert phoenix._remember_pause("hsguru.com", 30, "phoenix_paused") == "1681"
+    assert phoenix._paused("hsguru.com") == ("phoenix_browser_access_pause", "1681")
+    assert phoenix._paused("hsreplay.net") is None

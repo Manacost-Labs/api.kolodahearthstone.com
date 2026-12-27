@@ -6,7 +6,8 @@ import re
 import threading
 import time
 from collections import Counter
-from dataclasses import dataclass
+from contextlib import nullcontext
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
@@ -113,8 +114,18 @@ _HSGURU_EMPTY_CATALOG_PATTERN = re.compile(
     flags=re.IGNORECASE,
 )
 _EXACT_CACHE_LIMIT = 512
+_EXACT_PENDING_LIMIT = 24
+
+
+@dataclass
+class _Lookup:
+    task: asyncio.Task[list[dict[str, Any]]] = field(init=False)
+    waiters: int = 0
+    started: bool = False
+
+
 _cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
-_inflight: dict[tuple[asyncio.AbstractEventLoop, str], asyncio.Task[list[dict[str, Any]]]] = {}
+_inflight: dict[tuple[asyncio.AbstractEventLoop, str], _Lookup] = {}
 _lookup_lock = threading.Lock()
 _page_slots: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Semaphore]] = {}
 _catalog_memory: dict[
@@ -2200,12 +2211,19 @@ async def exact_hsguru_decks(
     cache_key = f"{period}:{format_name}:{rank}:{label}"
     job_key = (asyncio.get_running_loop(), cache_key)
 
+    async def lookup() -> list[dict[str, Any]]:
+        # The shared browser services one page at a time. Queue only distinct
+        # misses, leaving cached responses and identical lookups usable.
+        async with _slots("exact", 1) if phoenix.enabled() else nullcontext():
+            pending.started = True
+            return await _fetch_exact(archetype, format_name, rank, period=period)
+
     def complete(job: asyncio.Task[list[dict[str, Any]]]) -> None:
         # The operation owns cache publication and cleanup even if its first
         # waiter has left. Never put a refusal in the negative result cache.
         succeeded = not job.cancelled() and job.exception() is None
         with _lookup_lock:
-            if _inflight.get(job_key) is not job:
+            if _inflight.get(job_key) is not pending:
                 return
             _inflight.pop(job_key)
             if not succeeded:
@@ -2224,11 +2242,20 @@ async def exact_hsguru_decks(
         cached = _cache.get(cache_key)
         if cached and cached[0] > time.monotonic():
             return cached[1]
-        task = _inflight.get(job_key)
-        if task is None:
-            task = asyncio.create_task(
-                _fetch_exact(archetype, format_name, rank, period=period)
-            )
-            _inflight[job_key] = task
-            task.add_done_callback(complete)
-    return await asyncio.shield(task)
+        pending = _inflight.get(job_key)
+        if pending is None:
+            if phoenix.enabled() and len(_inflight) >= _EXACT_PENDING_LIMIT:
+                raise phoenix.PhoenixError("overloaded")
+            pending = _Lookup()
+            pending.task = asyncio.create_task(lookup())
+            _inflight[job_key] = pending
+            pending.task.add_done_callback(complete)
+        pending.waiters += 1
+    try:
+        return await asyncio.shield(pending.task)
+    finally:
+        with _lookup_lock:
+            pending.waiters -= 1
+            if not pending.waiters and not pending.started and _inflight.get(job_key) is pending:
+                _inflight.pop(job_key)
+                pending.task.cancel()

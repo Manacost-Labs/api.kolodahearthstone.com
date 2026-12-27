@@ -4,6 +4,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
 
+from .. import phoenix_transport as phoenix
 from ..hsguru_deck_radar import SOURCE_ID as DECK_RADAR_SOURCE_ID
 from ..hsguru_deck_radar import list_deck_radar_events
 from ..hsguru_decks import exact_hsguru_decks
@@ -35,6 +36,13 @@ async def hsguru_deck(
     try:
         rows = await exact_hsguru_decks(archetype, format_name, rank)
     except Exception as exc:
+        if isinstance(exc, phoenix.PhoenixError) and (exc.delay or exc.reason == "overloaded"):
+            headers = {"Cache-Control": "no-store"}
+            if exc.delay:
+                headers["Retry-After"] = str(exc.delay)
+            raise HTTPException(
+                status_code=503, detail="Deck lookup temporarily unavailable", headers=headers
+            ) from exc
         raise HTTPException(
             status_code=502, detail="HSGuru deck lookup failed"
         ) from exc
