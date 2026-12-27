@@ -859,7 +859,8 @@ def test_phoenix_deck_pool_pause_stops_without_reading_old_targets(
 
     monkeypatch.setattr(phoenix, "replay", offline)
     result = _refresh(None, now=NOW + timedelta(days=3))
-    assert result["requests"] == len(calls) == 2 and result["attempted"] == 0
+    # The account check reached its endpoint. The deferred pool read did not.
+    assert len(calls) == 2 and result["requests"] == 1 and result["attempted"] == 0
     assert calls[1].startswith(mulligan.DECK_LIST_API)
     assert not result["published"] and not result["ok"]
     assert (

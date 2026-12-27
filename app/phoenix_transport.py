@@ -97,15 +97,47 @@ STOP_REASONS = CHALLENGES | account_pause.HOLD_REASONS | frozenset(
 )
 
 
+_LOCAL_HOLDS = account_pause.HOLD_REASONS | {"paused", "daily_limit", "overloaded"}
+_ACCESS_PAUSES = CHALLENGES | {"access_denied"}
+
+
+def _pause_reason(status: int, error: object, hint: object) -> str:
+    """Distinguish a local deferral from a new response. Only persist fixed labels."""
+    if status in {401, 403}:
+        return "phoenix_browser_access_pause"
+    if status == 503 and error == "upstream":
+        return "phoenix_browser_service_pause"
+    if status == 429 and error == "paused" and isinstance(hint, str):
+        if hint in _ACCESS_PAUSES:
+            return "phoenix_browser_access_pause"
+        if hint == "unavailable":
+            return "phoenix_browser_service_pause"
+    return "phoenix_paused"
+
+
 class PhoenixError(RuntimeError):
-    def __init__(self, reason: str, status: int = 0, *, retry_after: str | None = None):
-        self.status_code = status
+    def __init__(
+        self,
+        reason: str,
+        status: int = 0,
+        *,
+        retry_after: str | None = None,
+        pause_reason: str = "phoenix_paused",
+    ):
+        self.local_hold = reason in _LOCAL_HOLDS
+        self.status_code = 0 if self.local_hold else status
         self.delay = account_pause.seconds(retry_after) if retry_after else 0
         self.reason = reason
         # Jobs that read stop_reason directly must honor the same host-wide
         # refusals as jobs that use batch_stop (including the first HTTP 429).
         self.stop_reason = f"phoenix_{reason}" if reason in STOP_REASONS else None
-        if reason in CHALLENGES:
+        if reason == "paused" and pause_reason in {
+            "phoenix_paused",
+            "phoenix_browser_access_pause",
+            "phoenix_browser_service_pause",
+        }:
+            self.stop_reason = pause_reason
+        elif reason in CHALLENGES:
             self.stop_reason = f"phoenix_{reason}"
         elif status in {401, 403} or reason == "access_denied":
             self.stop_reason = "phoenix_access_denied"
@@ -117,7 +149,8 @@ class PhoenixError(RuntimeError):
             reason == "account_http" and status in {502, 503, 504}
         ):
             self.stop_reason = "phoenix_upstream_unavailable"
-        super().__init__(f"Phoenix {reason} (HTTP {status})")
+        observed = f" (HTTP {self.status_code})" if self.status_code else ""
+        super().__init__(f"Phoenix {reason}{observed}")
 
 
 @dataclass(frozen=True)
@@ -135,6 +168,8 @@ _BATCH_FAILURES = {
     "phoenix_account_rate_pause": "rate_limited",
     "phoenix_account_service_pause": "upstream_5xx",
     "phoenix_paused": "rate_limited",
+    "phoenix_browser_access_pause": "access_blocked",
+    "phoenix_browser_service_pause": "upstream_5xx",
     "phoenix_daily_limit": "rate_limited",
     "phoenix_rate_limited": "rate_limited",
     "phoenix_overloaded": "unavailable",
@@ -270,23 +305,23 @@ def _exchange(options: dict) -> dict:
 # A socket refusal already pauses the shared browser. Avoid sending every
 # subsequent page in a long batch across the socket and into the usage DB.
 # One bounded entry per domain. First-party account reads do not use this.
-_pauses: dict[str, tuple[str, float]] = {}
+_pauses: dict[str, tuple[str, float, str]] = {}
 _pause_lock = threading.Lock()
 
 
-def _paused(host: str) -> bool:
+def _paused(host: str) -> str | None:
     with _pause_lock:
         entry = _pauses.get(host)
         if not entry:
-            return False
-        path, deadline = entry
+            return None
+        path, deadline, reason = entry
         if deadline <= monotonic():
             _pauses.pop(host)
-            return False
-        return path == os.environ.get("HS_PHOENIX_SOCKET")
+            return None
+        return reason if path == os.environ.get("HS_PHOENIX_SOCKET") else None
 
 
-def _remember_pause(host: str, delay: object) -> None:
+def _remember_pause(host: str, delay: object, reason: str) -> None:
     if type(delay) is not int or not 1 <= delay <= 86400:
         return
     path = os.environ.get("HS_PHOENIX_SOCKET")
@@ -296,7 +331,7 @@ def _remember_pause(host: str, delay: object) -> None:
     with _pause_lock:
         old = _pauses.get(host)
         if old is None or old[0] != path or old[1] < until:
-            _pauses[host] = path, until
+            _pauses[host] = path, until, reason
 
 
 def read(
@@ -309,8 +344,8 @@ def read(
     host = urlsplit(url).hostname.removeprefix("www.")
     if host == "hsreplay.net" and requires_account(url):
         raise PhoenixError("account_required")
-    if _paused(host):
-        raise PhoenixError("paused", 429)
+    if hold := _paused(host):
+        raise PhoenixError("paused", pause_reason=hold)
     started = time.monotonic()
     options = dict(
         url=url,
@@ -330,7 +365,10 @@ def read(
         if result.get("error") or not 200 <= status < 300:
             error = result.get("error")
             if status in {401, 403, 429, 503}:
-                _remember_pause(host, result.get("retry_after"))
+                hold = _pause_reason(status, error, result.get("pause_cause"))
+                _remember_pause(host, result.get("retry_after"), hold)
+                if status == 429 and error == "paused":
+                    raise PhoenixError("paused", pause_reason=hold)
             if status == 403 and isinstance(error, str) and error in CHALLENGES:
                 # The protocol v1 status is a stop signal, not HTTP evidence.
                 seen = result.get("upstream_status")

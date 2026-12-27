@@ -46,7 +46,8 @@ def test_one_stop_for_whole_batch(local, monkeypatch, cached, reason, code, expe
     analysis.save_dataset.assert_not_called()
     status = analysis.save_status.call_args.args[1]
     assert status["last_refresh_at"] and status["last_refresh_at"] != OBSERVED
-    assert status["http_status"] == (code or None)
+    observed = None if reason in {"paused", "overloaded"} else code or None
+    assert status["http_status"] == observed
     for record in (result, status):
         assert record["fetched_at"] == (OBSERVED if cached else None)
         assert record["published"] is False

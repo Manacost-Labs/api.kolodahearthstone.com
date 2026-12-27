@@ -7,7 +7,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from app import hsreplay_client, phoenix_transport as phoenix
+from app import hsreplay_client
+from app import phoenix_transport as phoenix
 
 GURU = "https://www.hsguru.com/meta"
 REPLAY = "https://hsreplay.net/api/v1/archetypes/"
@@ -53,7 +54,10 @@ def test_process_observes_issued_pause_once_per_host_and_socket(local, monkeypat
     for _ in range(40):
         with pytest.raises(phoenix.PhoenixError) as skipped:
             phoenix.read("https://hsguru.com/matchups", kind="html")
-        assert skipped.value.stop_reason == "phoenix_paused"
+        expected = {403: "phoenix_browser_access_pause", 503: "phoenix_browser_service_pause"}
+        assert skipped.value.stop_reason == expected.get(code, "phoenix_paused")
+        assert skipped.value.status_code == 0
+        assert skipped.value.local_hold
     local.assert_called_once()
     phoenix.provider_usage.record_call.assert_called_once()
     local.return_value = {"status": 200, "url": REPLAY, "body": "[]"}
@@ -88,3 +92,76 @@ def test_challenge_with_upstream_202_is_not_a_query_to_poll(local):
 
     asyncio.run(batch())
     local.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "cause,stop,failure",
+    [
+        ("access_denied", "phoenix_browser_access_pause", "access_blocked"),
+        ("challenge_confirmed", "phoenix_browser_access_pause", "access_blocked"),
+        ("challenge_detected", "phoenix_browser_access_pause", "access_blocked"),
+        ("challenge_timeout", "phoenix_browser_access_pause", "access_blocked"),
+        ("unavailable", "phoenix_browser_service_pause", "upstream_5xx"),
+        ("rate_limited", "phoenix_paused", "rate_limited"),
+        (None, "phoenix_paused", "rate_limited"),
+        ({"untrusted": "text"}, "phoenix_paused", "rate_limited"),
+        ("untrusted", "phoenix_paused", "rate_limited"),
+    ],
+)
+def test_deferred_socket_and_process_reuse_cause_without_inventing_http(
+    local, cause, stop, failure
+):
+    local.return_value = {
+        "status": 429,
+        "error": "paused",
+        "pause_cause": cause,
+        "retry_after": 403,
+        "upstream_status": 403,
+    }
+    for path in (GURU, "https://hsguru.com/matchups"):
+        with pytest.raises(phoenix.PhoenixError) as caught:
+            phoenix.read(path, kind="html")
+        exc = caught.value
+        assert exc.reason == "paused" and exc.status_code == 0
+        assert exc.stop_reason == stop and exc.local_hold
+        assert phoenix.batch_stop(exc).failure == failure
+        assert phoenix.stop_fields(stop)["failure_reason_code"] == failure
+        assert "HTTP" not in str(exc) and "untrusted" not in str(exc)
+    local.assert_called_once()
+    phoenix.provider_usage.record_call.assert_called_once()
+    usage = phoenix.provider_usage.record_call.call_args.kwargs
+    assert usage["reason"] == "paused" and usage["status"] is None
+    assert "untrusted" not in repr(usage)
+
+
+@pytest.mark.parametrize("reason,code", [("daily_limit", 429), ("overloaded", 503)])
+def test_browser_capacity_signal_never_looks_like_an_http_response(local, reason, code):
+    local.return_value = {
+        "status": code,
+        "error": reason,
+        "pause_cause": "challenge_confirmed",
+    }
+    with pytest.raises(phoenix.PhoenixError) as caught:
+        phoenix.read(GURU, kind="html")
+    assert caught.value.local_hold and not caught.value.status_code
+    assert caught.value.stop_reason == "phoenix_" + reason
+    assert phoenix.provider_usage.record_call.call_args.kwargs["status"] is None
+
+
+def test_browser_pause_does_not_spend_quota_or_affect_another_domain(local):
+    from app.hsreplay_mulligan import ScrapeDoClient
+
+    client = ScrapeDoClient(credit_cap=1)
+    local.side_effect = [
+        {
+            "status": 429,
+            "error": "paused",
+            "pause_cause": "challenge_detected",
+            "retry_after": 95,
+        },
+        {"status": 200, "url": GURU, "body": "<html/>"},
+    ]
+    reply = asyncio.run(client.fetch(REPLAY))
+    assert reply.stop_reason == "phoenix_browser_access_pause" and reply.local_hold
+    assert not reply.status and not client.requests and not client.exhausted()
+    assert phoenix.read(GURU, kind="html").status_code == 200

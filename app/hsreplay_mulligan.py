@@ -656,7 +656,7 @@ class ScrapeDoClient:
                     status=status,
                     detail=exc.stop_reason or f"phoenix_http_{status}",
                     stop_reason=exc.stop_reason,
-                    local_hold=exc.reason in phoenix.account_pause.HOLD_REASONS,
+                    local_hold=exc.local_hold,
                 )
             except Exception as exc:
                 return FetchResult("error", detail=type(exc).__name__)

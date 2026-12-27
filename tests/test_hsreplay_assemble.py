@@ -1715,7 +1715,8 @@ def test_assemble_refusal_preserves_both_formats_and_stops(
 
     monkeypatch.setattr(phoenix, "replay", offline)
     result = _refresh(base, None, now=NOW + timedelta(days=2))
-    assert len(calls) == result["requests"] == 1
+    assert len(calls) == 1
+    assert result["requests"] == (0 if reason in {"paused", "overloaded"} else 1)
     assert not result["published"] and not result["ok"]
     assert result["stop_reason"] == load_status(ha.SOURCE_ID)["stop_reason"] == stop
     assert result["fetched_at"] == first["fetched_at"]

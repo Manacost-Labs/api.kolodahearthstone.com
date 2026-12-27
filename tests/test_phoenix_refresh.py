@@ -81,6 +81,10 @@ def _exclusive_failure(local):
     ("response", "stop", "failure"),
     [
         ({"status": 429, "error": "paused"}, "phoenix_paused", "rate_limited"),
+        ({"status": 429, "error": "paused", "pause_cause": "challenge_confirmed"},
+         "phoenix_browser_access_pause", "access_blocked"),
+        ({"status": 429, "error": "paused", "pause_cause": "unavailable"},
+         "phoenix_browser_service_pause", "upstream_5xx"),
         (
             {"status": 429, "error": "daily_limit"},
             "phoenix_daily_limit",
@@ -100,7 +104,10 @@ def test_primary_refusal_is_terminal(local, response, stop, failure):
     local.exchange.assert_called_once()
     _exclusive_failure(local)
     assert status["state"] == "fetch_error"
-    assert status["http_status"] == response["status"]
+    if response.get("error") in ("paused", "daily_limit", "overloaded"):
+        assert status.get("http_status") is None
+    else:
+        assert status["http_status"] == response["status"]
     assert status["backend"] == status["transport_backend"] == "phoenix"
     assert status["used_residential_proxy"] is False
     assert status["failure_reason_code"] == failure
@@ -143,7 +150,7 @@ def test_recovery_keeps_publication_and_distinct_attempt_time(local, monkeypatch
     assert (
         status["backend"] == "scrape_do" and status["last_refresh_backend"] == "phoenix"
     )
-    assert status["http_status"] == 200 and status["last_refresh_http_status"] == 429
+    assert status["http_status"] == 200 and status.get("last_refresh_http_status") is None
     assert status["last_refresh_stop_reason"] == "phoenix_paused"
     assert status["failure_reason_code"] == "rate_limited"
 
