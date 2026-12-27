@@ -715,9 +715,10 @@ SOURCES: tuple[Source, ...] = (
             "HSReplay Streamer Decks: decks Twitch streamers played on stream with "
             "deckstring, archetype, wins/games, peak/latest/floor Legend rank and VOD. "
             "One /api/v1/streamer-decks/ JSON read per format (Standard, Wild, Tavern "
-            "Brawl) through the local FlareSolverr (no proxy, no Scrape.do); Standard and Wild keep ranked decks that peaked in Legend top 1000, "
-            "Brawl keeps every deck, all limited to the last 72 h. A format whose read "
-            "fails keeps its rows from the last good snapshot. Refreshed by "
+            "Brawl) through Phoenix when configured. No paid fallback. Standard and Wild "
+            "keep ranked decks that peaked in Legend top 1000, "
+            "Brawl keeps every deck, all limited to the last 72 h. Phoenix stops the "
+            "batch on a host refusal and retains the previous observation. Refreshed by "
             "hs-data-api-docker-refresh-hsreplay-streamer-decks.timer every 15 min; "
             "stale_hours = cadence + slack."
         ),

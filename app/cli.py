@@ -2187,6 +2187,8 @@ def main(argv: list[str] | None = None) -> int:
             refresh_window_id=dedicated_refresh_window_id,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+        if phoenix.enabled():
+            return _hsreplay_refresh_exit(source_id, result, scheduled=args.scheduled)
         if result.get("ok"):
             return int(ExitCode.OK)
         if result.get("published"):

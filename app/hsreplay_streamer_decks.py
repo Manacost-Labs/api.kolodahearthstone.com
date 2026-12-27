@@ -13,20 +13,21 @@ This pipeline keeps the rows the hs-manacost.ru deck feed can use:
 * Tavern Brawl — every row (HSReplay applies no rank filter to Brawl);
 * only decks played in the last ``WINDOW_HOURS``.
 
-A format whose read fails keeps its rows from the last good snapshot, so one
-upstream hiccup does not empty that format for consumers. The JSON is read
-through the local FlareSolverr only (no proxy for hsreplay.net, no paid
-Scrape.do fallback): a run every 15 minutes retries soon enough.
+When configured, Phoenix is the sole public reader. A host-wide refusal ends
+the run and leaves the previous file intact. An isolated optional format
+failure may reuse in-window rows with their original per-format timestamp.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from . import phoenix_transport as phoenix
 from .source_state import SourceState
 from .storage import load_dataset, save_dataset, save_status
 
@@ -65,16 +66,24 @@ JsonFetcher = Callable[[str, str], Awaitable[Mapping[str, Any]]]
 
 
 async def _default_fetch(url: str, cache_key: str) -> Mapping[str, Any]:
-    """Read one format through FlareSolverr; the browser may wrap the JSON in <pre>."""
-    from .hsreplay_client import extract_json_payload, fetch_text_via_flaresolverr
+    """Read exactly one public format. Never switch clients after an error."""
+    if phoenix.enabled():
+        if url not in {format_url(k) for k in FORMATS} or phoenix.requires_account(url):
+            raise ValueError("Unexpected streamer-decks request")
+        page = await phoenix.replay(url, SOURCE_ID)
+        if page.status_code != 200 or page.final_url != url:
+            raise ValueError("Unexpected streamer-decks response")
+        payload = json.loads(page.html)
+    else:
+        from .hsreplay_client import extract_json_payload, fetch_text_via_flaresolverr
 
-    body = await fetch_text_via_flaresolverr(url, source_id=SOURCE_ID)
-    payload = extract_json_payload(body)
+        body = await fetch_text_via_flaresolverr(url, source_id=SOURCE_ID)
+        payload = extract_json_payload(body)
     if isinstance(payload, list):
         return {"data": payload}
     if isinstance(payload, dict):
         return payload
-    raise ValueError(f"streamer-decks response is not JSON ({len(body)} bytes)")
+    raise ValueError("Missing streamer-decks list")
 
 
 def format_url(format_type: str) -> str:
@@ -87,6 +96,8 @@ def _parse_time(value: Any) -> datetime | None:
     try:
         parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
     except ValueError:
+        return None
+    if not parsed.tzinfo and phoenix.enabled():
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
@@ -148,8 +159,14 @@ def normalize_row(
     if last_played < now - timedelta(hours=window_hours):
         return None, "outside_window"
 
-    games = max(0, _int(row.get("games")) or 0)
-    wins = min(games, max(0, _int(row.get("wins")) or 0))
+    size = _int(row.get("games"))
+    won = _int(row.get("wins"))
+    if phoenix.enabled() and (
+        size is None or won is None or not 0 <= won <= size <= 2**63 - 1
+    ):
+        return None, "invalid_totals"
+    games = max(0, size or 0)
+    wins = min(games, max(0, won or 0))
     shortid = _text(deck.get("shortid"), 40)
     login = _text(streamer.get("twitch_login"), 40).lower()
     winrate = round(wins / games * 100, 1) if games else None
@@ -210,15 +227,161 @@ def normalize_format(
         if row is None:
             skipped[reason] = skipped.get(reason, 0) + 1
             continue
-        key = (
-            row["id"]
-            or f"{row['streamer_login']}:{row['deck_code']}:{row['game_type']}"
-        )
+        key = _identity(row)
         current = kept.get(key)
         if current is None or row["last_played_at"] > current["last_played_at"]:
             kept[key] = row
     rows = sorted(kept.values(), key=lambda item: item["last_played_at"], reverse=True)
     return rows, skipped
+
+
+def _observed(value: Any, *, now: datetime) -> datetime:
+    if not isinstance(value, str) or len(value) > 48:
+        raise ValueError("Missing streamer observation")
+    stamp = datetime.fromisoformat(value)
+    if not stamp.tzinfo or stamp > now or stamp < now - timedelta(hours=WINDOW_HOURS):
+        raise ValueError("Invalid streamer observation")
+    return stamp
+
+
+def _usable_snapshot(doc: Any, *, now: datetime) -> bool:
+    """Require a coherent, in-window publication before reusing data or its clock."""
+    try:
+        if (
+            doc["source_id"] != SOURCE_ID
+            or doc["state"] != SourceState.OK
+            or doc["http_status"] != 200
+        ):
+            return False
+        observed = _observed(doc["fetched_at"], now=now)
+        data = doc["data"]["structured"]
+        if (
+            data["type"] != STRUCTURED_TYPE
+            or data["fetched_at"] != doc["fetched_at"]
+            or data["filters"] != _filters()
+            or data.get("provisional")
+            or not isinstance(data["rows"], list)
+            or set(data["formats"]) != set(FORMATS.values())
+        ):
+            return False
+        rows_by_format = {name: [] for name in FORMATS.values()}
+        for row in data["rows"]:
+            rows_by_format[row["format"]].append(row)
+        for fmt, name in FORMATS.items():
+            items = rows_by_format[name]
+            info = data["formats"][name]
+            if (
+                info["format_type"] != fmt
+                or info["url"] != format_url(fmt)
+                or type(info["rows"]) is not int
+                or info["rows"] != len(items)
+                or (
+                    name in REQUIRED_FORMATS
+                    and (not items or info["state"] != SourceState.OK)
+                )
+            ):
+                return False
+            if info["state"] == SourceState.OK:
+                if (
+                    info.get("kept_previous")
+                    or info["fetched_at"] != data["fetched_at"]
+                ):
+                    return False
+            elif (
+                info["state"] != SourceState.FETCH_ERROR
+                or info.get("kept_previous") is not True
+            ):
+                return False
+            if not items and not info.get("fetched_at"):
+                continue
+            seen_at = _observed(info["fetched_at"], now=observed)
+            seen = set()
+            for row in items:
+                stamp = _parse_time(row["last_played_at"])
+                rank = row["peak_legend_rank"]
+                games, wins, losses = row["games"], row["wins"], row["losses"]
+                key = _identity(row)
+                if (
+                    stamp is None
+                    or stamp > seen_at + CLOCK_SKEW
+                    or stamp < observed - timedelta(hours=WINDOW_HOURS)
+                    or not _DECKSTRING_RE.fullmatch(row["deck_code"])
+                    or len(row["deck_code"]) > MAX_DECKSTRING_LENGTH
+                    or row["game_type"] != RANKED_GAME_TYPES.get(name, BRAWL_GAME_TYPE)
+                    or (
+                        name != "brawl"
+                        and (type(rank) is not int or not 1 <= rank <= MAX_LEGEND_RANK)
+                    )
+                    or not all(type(v) is int and v >= 0 for v in (games, wins, losses))
+                    or games != wins + losses
+                    or row["winrate"]
+                    != (round(wins / games * 100, 1) if games else None)
+                    or not isinstance(key, str)
+                    or key in seen
+                ):
+                    return False
+                seen.add(key)
+        return True
+    except (
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        OverflowError,
+        RecursionError,
+    ):
+        return False
+
+
+def _identity(row: Mapping[str, Any]) -> str:
+    return row["id"] or f"{row['streamer_login']}:{row['deck_code']}:{row['game_type']}"
+
+
+def _filters() -> dict[str, Any]:
+    return {
+        "ranked_max_legend_rank": MAX_LEGEND_RANK,
+        "window_hours": WINDOW_HOURS,
+        "brawl": "all rows",
+    }
+
+
+def _check_format(payload: Mapping[str, Any], raw: list, fmt: str, name: str) -> None:
+    if "format_type" in payload and payload["format_type"] != fmt:
+        raise ValueError("Mismatched streamer format")
+    # Brawl games may use Wild decks. The game type determines the Brawl bucket.
+    expected = RANKED_GAME_TYPES.get(name, BRAWL_GAME_TYPE)
+    games = [r.get("game_type") for r in raw if isinstance(r, Mapping)]
+    if expected not in games and any(
+        game in (*RANKED_GAME_TYPES.values(), BRAWL_GAME_TYPE) for game in games
+    ):
+        raise ValueError("Mismatched streamer game type")
+    if name != "brawl" and any(
+        isinstance(row, Mapping)
+        and row.get("game_type") == expected
+        and row.get("format") in FORMATS
+        and row.get("format") != fmt
+        for row in raw
+    ):
+        raise ValueError("Mismatched streamer deck format")
+
+
+class _PublicationAhead(ValueError):
+    """The job clock is behind a complete publication."""
+
+
+def _read_previous(now: datetime) -> dict | None:
+    try:
+        doc = load_dataset(SOURCE_ID)
+    except (ValueError, OSError, RecursionError):
+        if not phoenix.enabled():
+            raise
+        return None
+    if phoenix.enabled() and not _usable_snapshot(doc, now=now):
+        stamp = _parse_time(doc.get("fetched_at")) if isinstance(doc, dict) else None
+        if stamp is not None and stamp > now and _usable_snapshot(doc, now=stamp):
+            raise _PublicationAhead
+        return None
+    return doc
 
 
 def _previous_rows(
@@ -249,12 +412,16 @@ async def collect(
     now = now or datetime.now(UTC)
     rows: list[dict[str, Any]] = []
     formats: dict[str, dict[str, Any]] = {}
+    stop: phoenix.BatchStop | None = None
     for format_type, format_name in FORMATS.items():
         info: dict[str, Any] = {
             "format_type": format_type,
             "url": format_url(format_type),
         }
         try:
+            if stop is not None:
+                info["deferred"] = True
+                raise stop.deferred()
             payload = await asyncio.wait_for(
                 fetch(
                     format_url(format_type), f"hsreplay:streamer-decks:{format_type}"
@@ -266,6 +433,8 @@ async def collect(
                 raise TypeError("streamer-decks payload is not a list")
             if not raw_rows and format_name in REQUIRED_FORMATS:
                 raise ValueError("streamer-decks returned an empty list")
+            if phoenix.enabled():
+                _check_format(payload, raw_rows, format_type, format_name)
             kept, skipped = normalize_format(raw_rows, format_name, now=now)
             invalid = sum(
                 count
@@ -287,9 +456,21 @@ async def collect(
             )
         except Exception as exc:  # noqa: BLE001 - one format must not stop the others
             kept = _previous_rows(previous, format_name, now=now)
+            error = type(exc).__name__
+            if phoenix.enabled():
+                if stop is None:
+                    stop = phoenix.batch_stop(exc)
+                    info.update(phoenix.observed_stop_http(exc))
+                if stop is not None:
+                    info["stop_reason"] = stop.reason
+                if kept and previous:
+                    prior = previous["data"]["structured"]["formats"][format_name]
+                    info["fetched_at"] = prior.get("fetched_at")
+            else:
+                error = f"{error}: {exc}"[:300]
             info.update(
                 state=str(SourceState.FETCH_ERROR),
-                error=f"{type(exc).__name__}: {exc}"[:300],
+                error=error,
                 rows=len(kept),
                 kept_previous=True,
             )
@@ -298,11 +479,7 @@ async def collect(
     return {
         "type": STRUCTURED_TYPE,
         "fetched_at": now.isoformat(),
-        "filters": {
-            "ranked_max_legend_rank": MAX_LEGEND_RANK,
-            "window_hours": WINDOW_HOURS,
-            "brawl": "all rows",
-        },
+        "filters": _filters(),
         "formats": formats,
         "rows": rows,
     }
@@ -345,50 +522,94 @@ async def _refresh_unlocked(
     fetch: JsonFetcher | None,
     now: datetime | None,
 ) -> dict[str, Any]:
-    previous = load_dataset(SOURCE_ID)
+    now = now or datetime.now(UTC)
+    try:
+        previous = _read_previous(now)
+    except _PublicationAhead:
+        return {
+            "source_id": SOURCE_ID,
+            "state": str(SourceState.QUALITY_ERROR),
+            "ok": False,
+            "published": False,
+            "failure_reason_code": "contract",
+            "serving_cached_dataset": False,
+            "detail": "Refresh clock precedes the stored publication",
+        }
     structured = await collect(fetch=fetch, now=now, previous=previous)
     formats = structured["formats"]
     failed = sorted(
         name for name, info in formats.items() if info["state"] != str(SourceState.OK)
     )
     fresh = [name for name in formats if name not in failed]
+    stop = next(
+        (v["stop_reason"] for v in formats.values() if v.get("stop_reason")), None
+    )
+    backend = "phoenix" if phoenix.enabled() else "hsreplay_json"
+    document = {
+        "source_id": SOURCE_ID,
+        "state": str(SourceState.OK),
+        "fetched_at": structured["fetched_at"],
+        "http_status": 200,
+        "final_url": PAGE_URL,
+        "backend": backend,
+        "data": {"structured": structured},
+    }
     published = bool(fresh)
+    if phoenix.enabled():
+        published = bool(not stop and _usable_snapshot(document, now=now))
+    rejected = not published and not failed
     state = (
-        SourceState.OK
+        SourceState.QUALITY_ERROR
+        if rejected
+        else SourceState.OK
         if not failed
         else SourceState.PARTIAL
         if published
         else SourceState.FETCH_ERROR
     )
     finished_at = datetime.now(UTC).isoformat()
-    observed = structured["fetched_at"] if published else (previous or {}).get("fetched_at")
+    observed = (
+        structured["fetched_at"] if published else (previous or {}).get("fetched_at")
+    )
     cached = not published and bool(observed)
     if published:
-        save_dataset(
-            SOURCE_ID,
-            {
-                "source_id": SOURCE_ID,
-                "state": str(SourceState.OK),
-                "fetched_at": structured["fetched_at"],
-                "http_status": 200,
-                "final_url": PAGE_URL,
-                "backend": "hsreplay_json",
-                "data": {"structured": structured},
-            },
+        save_dataset(SOURCE_ID, document)
+    served = structured
+    if phoenix.enabled() and not published:
+        served = (
+            previous["data"]["structured"] if previous else {"formats": {}, "rows": []}
         )
-    counts = {name: info.get("rows", 0) for name, info in formats.items()}
+    counts = {name: info.get("rows", 0) for name, info in served["formats"].items()}
     detail = (
         "HSReplay streamer decks: "
         + ", ".join(f"{name} {count}" for name, count in counts.items())
         + (f"; failed: {', '.join(failed)}" if failed else "")
     )
     failure: dict[str, Any] = {}
-    if failed:
+    if rejected:
+        failure = {
+            "failure_reason_code": "contract",
+            "last_refresh_error": "Streamer publication failed validation",
+        }
+    elif failed:
         failure = {
             "failure_reason_code": "unavailable",
             "last_refresh_error": "; ".join(
                 f"{name}: {formats[name].get('error', '')}" for name in failed
             )[:700],
+        }
+    evidence: dict[str, Any] = {}
+    if phoenix.enabled():
+        evidence = {
+            "published": published,
+            "deferred_formats": sum(
+                v.get("deferred") is True for v in formats.values()
+            ),
+            "last_refresh_http_status": next(
+                (v["http_status"] for v in formats.values() if "http_status" in v),
+                200 if published else None,
+            ),
+            **phoenix.stop_fields(stop),
         }
     save_status(
         SOURCE_ID,
@@ -400,25 +621,27 @@ async def _refresh_unlocked(
             "state": str(state),
             "fetched_at": observed,
             "http_status": 200 if published else None,
-            "backend": "hsreplay_json",
-            "rows_total": len(structured["rows"]),
+            "backend": backend,
+            "rows_total": len(served["rows"]),
             "detail": detail,
             "serving_cached_dataset": cached,
             "last_refresh_state": str(state),
             "last_refresh_at": finished_at,
             **failure,
+            **evidence,
         },
     )
     return {
-        "ok": not failed,
+        "ok": published and not failed,
         "state": str(state),
         "published": published,
         "source_id": SOURCE_ID,
         "fetched_at": observed,
         "last_refresh_at": finished_at,
         "serving_cached_dataset": cached,
-        **({"failure_reason_code": failure["failure_reason_code"]} if failed else {}),
-        "decks": len(structured["rows"]),
+        **({"failure_reason_code": failure["failure_reason_code"]} if failure else {}),
+        **evidence,
+        "decks": len(served["rows"]),
         "formats": counts,
         "failed_formats": failed,
         "detail": detail,
