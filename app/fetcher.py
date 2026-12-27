@@ -3490,6 +3490,9 @@ async def _fetch_source_with_active_lifecycle(
                     level="error",
                 )
             if skip_browser_fallback:
+                from .hsreplay_cards_api import RankedPayloadRejected
+
+                ranked_rejected = isinstance(exc, RankedPayloadRejected)
                 transport_backend = _sanitize_transport_backend(
                     getattr(exc, "transport_backend", None)
                 )
@@ -3499,7 +3502,7 @@ async def _fetch_source_with_active_lifecycle(
                     fetched_at=fetched_at,
                     error=type(exc).__name__,
                     detail=api_detail,
-                    backend="vicious_syndicate_api",
+                    backend="hsreplay_cards_api" if ranked_rejected else "vicious_syndicate_api",
                     transport_backend=transport_backend,
                     used_residential_proxy=(
                         "residential_httpx" in transport_backend
@@ -3533,7 +3536,10 @@ async def _fetch_source_with_active_lifecycle(
                     detail=api_detail,
                     tier=source_tier,
                     level="warn",
-                    extra={"reason": "verified_upstream_publication_pending"},
+                    extra={
+                        "reason": "ranked_scope_rejected" if ranked_rejected
+                        else "verified_upstream_publication_pending"
+                    },
                 )
                 return _finish(status)
             if blocks_browser_fallback(source.id):

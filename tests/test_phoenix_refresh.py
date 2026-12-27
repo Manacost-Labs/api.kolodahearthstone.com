@@ -383,3 +383,50 @@ def test_preserve_browser_pool_reuse_and_spacing_for_other_sources(local, monkey
     start.assert_awaited_once()
     delay.assert_awaited_once()
     local.exchange.assert_not_called()
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_unexpected_rank_never_replaces_public_report(cached, local, monkeypatch):
+    from app import hsreplay_client
+
+    source = SOURCE_BY_ID["hsreplay_cards_legend_included_popularity"]
+    if cached:
+        publication = {
+            "source_id": source.id,
+            "fetched_at": PRIOR,
+            "backend": "hsreplay_cards_api",
+            "data": {"structured": {"type": "card_stats", "cards": [{}]}},
+        }
+        monkeypatch.setattr(
+            parser_control, "load_resolved_public_dataset", lambda _: publication
+        )
+        monkeypatch.setattr(
+            fetcher,
+            "validate_existing_publication_for_serving",
+            lambda *a, **kw: publish_gate.PublishGateResult(True, "", {}),
+        )
+        monkeypatch.setattr(fetcher, "quality_metrics", lambda *a: {})
+    payload = {
+        "series": {
+            "metadata": {"selected_params": {"LeagueRankRange": "unexpected value"}},
+            "data": {"ALL": [{"dbf_id": 69545, "included_popularity": 2.5}]},
+        }
+    }
+    remote = AsyncMock(return_value=payload)
+    monkeypatch.setattr(hsreplay_client, "fetch_hsreplay_json", remote)
+    status = _fetch(source)
+    remote.assert_awaited_once()
+    _exclusive_failure(local)
+    assert status["failure_reason_code"] == "contract"
+    prefix = "last_refresh_" if cached else ""
+    assert status[prefix + "state"] == "quality_error"
+    assert status[prefix + "backend"] == "hsreplay_cards_api"
+    assert status.get(prefix + "http_status") is None
+    assert "unexpected value" not in repr(status)
+    assert "vicious" not in repr(status)
+    assert "phoenix_access_denied" not in repr(status)
+    if cached:
+        assert status["serving_cached_dataset"] and status["fetched_at"] == PRIOR
+        assert status["last_refresh_failure_reason_code"] == "contract"
+    else:
+        assert not status.get("serving_cached_dataset")

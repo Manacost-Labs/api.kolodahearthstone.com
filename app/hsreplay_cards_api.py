@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 from typing import Any
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 from .cards_index import card_from_id, card_label, cards_by_dbfid, resolve_card_name
 from .completeness import COMPLETENESS_SCHEMA_VERSION, row_retrieval_evidence
@@ -215,42 +215,64 @@ def _rows_from_series_data(data: Any) -> list[dict[str, Any]]:
     return rows
 
 
-def _parse_card_list_analytics(body: dict[str, Any]) -> list[dict[str, Any]]:
-    series = body.get("series")
-    if isinstance(series, dict):
-        data = series.get("data")
-        if isinstance(data, dict) and isinstance(data.get("ALL"), list):
-            rows = [row for row in (_coerce_card_row(item) for item in data["ALL"]) if row]
-        else:
-            rows = _rows_from_series_data(data)
-        if rows:
-            return rows
-    return _rows_from_series_data(body.get("data"))
+class RankedPayloadRejected(RuntimeError):
+    """The analytics response cannot describe the requested card list."""
+
+    failure_reason_code = "contract"
+    skip_browser_fallback = True
+
+
+def _check_ranked_scope(payload: Any, requested_url: str) -> None:
+    if not isinstance(payload, dict):
+        return
+    series = payload.get("series")
+    containers = (payload, series) if isinstance(series, dict) else (payload,)
+    expected = {key: values[0] for key, values in parse_qs(urlsplit(requested_url).query).items()}
+    expected["Region"] = "ALL"
+    for container in containers:
+        # Legacy tables can omit the echo. Never relabel a different rank,
+        # format, period or region as the requested report.
+        meta = container.get("metadata", {})
+        if not isinstance(meta, dict):
+            raise RankedPayloadRejected("Card list schema mismatch in metadata")
+        params = meta.get("selected_params", {})
+        if not isinstance(params, dict) or any(
+            key in params and params[key] != value for key, value in expected.items()
+        ):
+            raise RankedPayloadRejected("Card list response for a different filter")
+
+
+def _overall_rows(data: Any) -> list[dict[str, Any]] | None:
+    """None means ungrouped data. An empty aggregate must stay empty."""
+    if not isinstance(data, dict):
+        return None
+    if "ALL" in data:
+        rows = data["ALL"]
+        return _rows_from_series_data(rows) if isinstance(rows, list) else []
+    from .hsreplay_meta_api import CLASS_RU_NAMES
+
+    if any(str(key).upper().replace("_", "") in CLASS_RU_NAMES for key in data):
+        return []
+    return None
 
 
 def _flatten_api_rows(body: Any) -> list[dict[str, Any]]:
     if isinstance(body, list):
-        return [r for r in (_coerce_card_row(x) for x in body) if r]
+        return _rows_from_series_data(body)
     if not isinstance(body, dict):
         return []
-    if "card_list" in str(body.get("render_as") or "").lower() or "series" in body:
-        parsed = _parse_card_list_analytics(body)
-        if parsed:
-            return parsed
-    for key in ("data", "cards", "results", "rows", "card_stats", "all_cards"):
-        val = body.get(key)
-        if isinstance(val, list):
-            rows = [r for r in (_coerce_card_row(x) for x in val) if r]
-            if rows:
-                return rows
-        if isinstance(val, dict):
-            rows = _rows_from_series_data(val)
-            if rows:
-                return rows
+
     series = body.get("series")
-    if isinstance(series, dict):
-        rows = _rows_from_series_data(series.get("data"))
-        if rows:
+    sections = [series.get("data")] if isinstance(series, dict) else []
+    sections.extend(body[key] for key in ("data", "cards", "results", "rows", "card_stats", "all_cards") if key in body)
+    # A grouped table always takes precedence over unscoped compatibility
+    # arrays. The latter must not repair or mask an empty ALL group.
+    for section in sections:
+        overall = _overall_rows(section)
+        if overall is not None:
+            return overall
+    for section in sections:
+        if rows := _rows_from_series_data(section):
             return rows
     return []
 
@@ -431,6 +453,7 @@ async def fetch_hsreplay_ranked_cards(source: Source, *, locale: str = "ruRU") -
             {"backend": "direct", "state": "failed", "error_type": type(direct_error).__name__},
             *fallback.attempts,
         ]
+    _check_ranked_scope(api_payload, api_url)
     cards = parse_cards_from_api_payloads(
         [(api_url, api_payload)], sort_mode=sort_mode, locale=locale
     )
@@ -485,7 +508,7 @@ async def fetch_hsreplay_ranked_cards(source: Source, *, locale: str = "ruRU") -
             ),
             extra={"diagnostics": diagnostics},
         )
-        raise RuntimeError(
+        raise RankedPayloadRejected(
             f"HSReplay cards API sparse: cards={len(cards)}/{minimum_cards} "
             f"metrics={metrics}/20"
         )
