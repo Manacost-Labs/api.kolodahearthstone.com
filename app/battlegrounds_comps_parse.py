@@ -364,7 +364,13 @@ def _listing_tier_for_anchor(anchor: Any) -> str | None:
     return None
 
 
-def _comps_from_react_context(soup: Any) -> list[dict[str, Any]]:
+def _positive_id(value: object) -> bool:
+    if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 10:
+        value = int(value)
+    return type(value) is int and 0 < value <= 2**31 - 1
+
+
+def _comps_from_react_context(soup: Any, *, strict: bool = False) -> list[dict[str, Any]]:
     """Parse the current HSReplay comps embedded JSON.
 
     HSReplay stopped rendering the live composition list as ordinary links in
@@ -376,8 +382,11 @@ def _comps_from_react_context(soup: Any) -> list[dict[str, Any]]:
         return []
     raw_text = script.string or script.get_text() or ""
     try:
-        payload = json.loads(html_unescape(raw_text))
-    except (json.JSONDecodeError, TypeError, ValueError):
+        try:
+            payload = json.loads(raw_text)
+        except json.JSONDecodeError:
+            payload = json.loads(html_unescape(raw_text))
+    except (ValueError, RecursionError, TypeError):
         return []
     # Current pages serialize ``react_context`` as an object with the public
     # catalog under ``comps``; older pages emitted that list directly. Ignore
@@ -389,9 +398,27 @@ def _comps_from_react_context(soup: Any) -> list[dict[str, Any]]:
 
     card_index = cards_by_dbfid()
     comps: list[dict[str, Any]] = []
+    seen: set[int] = set()
     for item in payload:
+        if strict and (not isinstance(item, dict) or type(item.get("comp_hidden", False)) is not bool):
+            return []
         if not isinstance(item, dict) or item.get("comp_hidden") is True:
             continue
+        if strict:
+            core = item.get("comp_core_cards")
+            if (
+                not _positive_id(item.get("comp_id"))
+                or int(item["comp_id"]) in seen
+                or not isinstance(item.get("comp_name"), str)
+                or not item["comp_name"].strip()
+                or not isinstance(item.get("comp_slug"), str)
+                or not re.fullmatch(r"[a-z0-9_-]+", item["comp_slug"])
+                or not isinstance(core, list)
+                or not core
+                or not all(_positive_id(card) for card in core)
+            ):
+                return []
+            seen.add(int(item["comp_id"]))
         try:
             comp_id = int(item.get("comp_id") or 0)
         except (TypeError, ValueError):
@@ -410,10 +437,13 @@ def _comps_from_react_context(soup: Any) -> list[dict[str, Any]]:
             metadata = card_label(card_index.get(dbf_id))
             card_id = str(metadata.get("id") or "").strip()
             if not card_id:
+                if strict:
+                    return []
                 continue
-            main_cards.append(
-                _card_from_hsjson(str(metadata.get("name") or ""), card_id, dbf_id)
-            )
+            card = _card_from_hsjson(str(metadata.get("name") or ""), card_id, dbf_id)
+            if strict and (card.get("id") != card_id or card.get("dbfId") != dbf_id):
+                return []
+            main_cards.append(card)
 
         name, strategy_title = _split_comp_title(title)
         try:
@@ -452,7 +482,7 @@ def _comps_from_react_context(soup: Any) -> list[dict[str, Any]]:
     return comps
 
 
-def _comps_from_html(html: str) -> list[dict[str, Any]]:
+def _comps_from_html(html: str, *, strict: bool = False) -> list[dict[str, Any]]:
     from bs4 import BeautifulSoup
 
     from .hsreplay_extract import (
@@ -462,6 +492,11 @@ def _comps_from_html(html: str) -> list[dict[str, Any]]:
     )
 
     soup = BeautifulSoup(html, "html.parser")
+    if strict and (scripts := soup.find_all("script", id="react_context", limit=2)):
+        # Even if the current data is malformed, the page may contain stale navigation links.
+        if len(scripts) != 1:
+            return []
+        return _comps_from_react_context(soup, strict=True)
     embedded = _comps_from_react_context(soup)
     if len(embedded) >= 3:
         return embedded
@@ -651,7 +686,7 @@ async def _enrich_comp_cards(
     source_id: str,
     sem: asyncio.Semaphore,
 ) -> dict[str, Any]:
-    if comp.get("main_cards") or comp.get("additional_cards"):
+    if comp.get("_fetch_detail") is False or comp.get("main_cards") or comp.get("additional_cards"):
         return comp
     url = _abs_hsreplay_url(comp.get("url") or comp.get("_detail_url") or "")
     if not url:
@@ -685,8 +720,22 @@ async def fetch_battlegrounds_comps_firecrawl(
     detail_limit: int = 40,
 ) -> dict[str, Any]:
     source = Source(source_id, HSREPLAY_COMPS_URL, "hsreplay", "battlegrounds", description="HSReplay Battlegrounds comps.")
+    managed = phoenix.supports(source.url)
     scraped = await scrape_source(source)
-    comps = parse_hsreplay_markdown(scraped.markdown, detail_limit=detail_limit)
+    html = getattr(scraped, "html", "")
+    if managed and html:
+        comps = _comps_from_html(html, strict=True)
+    else:
+        comps = parse_hsreplay_markdown(scraped.markdown, detail_limit=detail_limit)
+    # A limit on independent detail pages must never truncate the inline catalogue.
+    inline = managed and bool(comps) and all(c.get("_fetch_detail") is False for c in comps)
+    if managed and (len(comps) < 3 or len(comps) > (512 if inline else detail_limit)
+                    or scraped.final_url != HSREPLAY_COMPS_URL
+                    or getattr(scraped, "status_code", 200) != 200):
+        from . import provider_usage
+
+        provider_usage.mark_rejected(getattr(scraped, "metadata", {}).get("usageCallId"))
+        raise phoenix.PhoenixError("invalid_document", getattr(scraped, "status_code", 0))
     errors: list[str] = []
     sem = asyncio.Semaphore(4)
     # Drain in-flight requests, but do not start queued pages after a refusal.
@@ -694,6 +743,8 @@ async def fetch_battlegrounds_comps_firecrawl(
 
     async def enrich(comp: dict[str, Any]) -> dict[str, Any]:
         nonlocal budget_refusal
+        if comp.get("_fetch_detail") is False or comp.get("main_cards") or comp.get("additional_cards"):
+            return comp
         url = _abs_hsreplay_url(comp.get("url") or "")
         if not url:
             return comp
@@ -723,7 +774,8 @@ async def fetch_battlegrounds_comps_firecrawl(
         merged["minions"] = [c.get("name") for c in merged["main_cards"] + merged["additional_cards"] if c.get("name")]
         return merged
 
-    comps = await phoenix.gather_pages(enrich(comp) for comp in comps[:detail_limit])
+    if not inline:
+        comps = await phoenix.gather_pages(enrich(comp) for comp in comps[:detail_limit])
     if budget_refusal is not None:
         raise budget_refusal
     with_cards = sum(1 for c in comps if c.get("main_cards") or c.get("additional_cards"))
@@ -734,7 +786,7 @@ async def fetch_battlegrounds_comps_firecrawl(
         "source": {
             "key": "hsreplay",
             "url": HSREPLAY_COMPS_URL,
-            "backend": getattr(scraped, "backend", "firecrawl"),
+            "backend": "hsreplay_phoenix" if managed else getattr(scraped, "backend", "firecrawl"),
             "listing_final_url": scraped.final_url,
             "comps_with_cards": with_cards,
             "comps_total": len(comps),
@@ -748,6 +800,10 @@ async def fetch_battlegrounds_comps(
     source_id: str = "hsreplay_battlegrounds_comps",
     detail_limit: int = 40,
 ) -> dict[str, Any]:
+    if phoenix.supports(HSREPLAY_COMPS_URL):
+        # The managed source already contains the full HTML. Markdown strips the embedded
+        # catalogue and used to cause a second and third request for the same listing.
+        return await fetch_battlegrounds_comps_firecrawl(source_id=source_id, detail_limit=detail_limit)
     backend = "hsreplay_flaresolverr"
     markdown = ""
     errors: list[str] = []
