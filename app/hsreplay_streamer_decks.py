@@ -737,6 +737,10 @@ async def _refresh_unlocked(
             **evidence,
         },
     )
+    if published and not failed and backend == "phoenix":
+        from .hsreplay_streamer_history import retain
+
+        retain(document)
     return {
         "ok": published and not failed,
         "state": str(state),

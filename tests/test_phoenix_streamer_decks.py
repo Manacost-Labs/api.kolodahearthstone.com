@@ -470,3 +470,111 @@ def test_open_feed_rejects_an_explicit_unrelated_ranked_label(local):
     result, calls = run(local, rows)
     assert calls == 3 and not result["published"]
     assert result["failed_formats"] == ["standard"]
+
+
+def test_platform_history_keeps_the_exact_published_bytes_across_atomic_replacement(local, tmp_path):
+    import hashlib
+
+    folder = tmp_path / ".phoenix" / "streamer-history"
+    result, calls = run(local, pages())
+    assert result["ok"] and calls == 3
+    live = storage.dataset_path(d.SOURCE_ID)
+    original = live.read_bytes()
+    stamp = NOW.strftime("%Y%m%dT%H%M%S%fZ")
+    first = folder / f"{stamp}.{hashlib.sha256(original).hexdigest()}.json"
+    assert first.is_file() and first.samefile(live)
+    assert folder.stat().st_mode & 0o077 == 0
+    assert run(local, pages(), NOW + timedelta(minutes=15))[0]["ok"]
+    assert first.read_bytes() == original and not first.samefile(live)
+    assert len(list(folder.iterdir())) == 2
+    latest = next(f for f in folder.iterdir() if f != first)
+    assert latest.samefile(live)
+    assert latest.read_bytes() == live.read_bytes()
+
+
+def test_platform_history_is_bounded_and_only_prunes_its_own_versions(local, tmp_path):
+    folder = tmp_path / ".phoenix" / "streamer-history"
+    folder.mkdir(parents=True, mode=0o700)
+    keep = folder / "unrelated.json"
+    keep.write_text("untouched")
+    observed = []
+    for i in range(11):
+        result, calls = run(local, pages(), NOW + timedelta(minutes=i * 15))
+        assert result["ok"] and calls == 3
+        observed.append(storage.dataset_path(d.SOURCE_ID).read_bytes())
+    copies = sorted(f for f in folder.iterdir() if f != keep)
+    assert len(copies) == 8
+    assert [f.read_bytes() for f in copies] == observed[-8:]
+    assert keep.read_text() == "untouched"
+    assert run(local, pages(), NOW + timedelta(minutes=150))[0]["ok"]
+    assert len(list(folder.iterdir())) == 9
+
+
+def test_platform_history_cannot_promote_a_partial_or_failed_run(local, tmp_path):
+    folder = tmp_path / ".phoenix" / "streamer-history"
+    assert run(local, pages())[0]["ok"]
+    saved = {f.name: f.read_bytes() for f in folder.iterdir()}
+    batch = pages()
+    batch[1] = RuntimeError("fixture")
+    partial, calls = run(local, batch, NOW + timedelta(minutes=15))
+    assert partial["published"] and not partial["ok"] and calls == 3
+    denied, calls = run(
+        local, [{"status": 403, "error": "access_denied"}], NOW + timedelta(minutes=30)
+    )
+    assert not denied["published"] and calls == 1
+    assert len(saved) == 1 and saved == {f.name: f.read_bytes() for f in folder.iterdir()}
+
+
+@pytest.mark.parametrize("problem", ["unavailable", "wrong_document", "truncated", "oversized"])
+def test_failed_retention_does_not_change_freshness_or_trigger_new_requests(
+    local, tmp_path, monkeypatch, caplog, problem,
+):
+    folder = tmp_path / ".phoenix" / "streamer-history"
+    save = d.save_dataset
+
+    def write(source, doc):
+        save(source, doc)
+        path = storage.dataset_path(source)
+        if problem == "wrong_document":
+            path.write_text(json.dumps({**doc, "state": "partial"}))
+        elif problem == "truncated":
+            path.write_text("{")
+        elif problem == "oversized":
+            with path.open("ab") as stream:
+                stream.truncate(8 * 1024 * 1024 + 1)
+
+    if problem == "unavailable":
+        folder.parent.mkdir()
+        folder.write_text("not a directory")
+    monkeypatch.setattr(d, "save_dataset", write)
+    result, calls = run(local, pages())
+    assert calls == 3 and result["ok"]
+    assert storage.load_status(d.SOURCE_ID)["fetched_at"] == result["fetched_at"]
+    assert not folder.is_dir() or not list(folder.iterdir())
+    assert "Cannot retain streamer" in caplog.text
+    assert "not a directory" not in caplog.text
+
+
+def test_platform_history_keeps_live_file_if_hard_links_are_unavailable(local, monkeypatch, tmp_path):
+    import os
+
+    def no_link(*args, **kwargs):
+        raise OSError("no hard links")
+
+    monkeypatch.setattr(os, "link", no_link)
+    result, calls = run(local, pages())
+    assert result["ok"] and result["published"] and calls == 3
+    assert storage.load_dataset(d.SOURCE_ID)["fetched_at"] == result["fetched_at"]
+    assert not list((tmp_path / ".phoenix" / "streamer-history").glob("*.json"))
+
+
+def test_platform_history_never_replaces_a_link_with_different_contents(local, tmp_path, caplog):
+    folder = tmp_path / ".phoenix" / "streamer-history"
+    assert run(local, pages())[0]["ok"]
+    first = next(folder.iterdir())
+    first.unlink()
+    first.write_bytes(b"damaged")
+    assert run(local, pages())[0]["ok"]
+    assert first.read_bytes() == b"damaged"
+    assert "Cannot retain streamer" in caplog.text
+    assert d._usable_snapshot(storage.load_dataset(d.SOURCE_ID), now=NOW)
