@@ -143,12 +143,37 @@ def read_json(path: Path) -> dict[str, Any] | None:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _same_standard_cards_file(path: Path, payload: dict[str, Any]) -> bool:
+    """Compare the exact compatibility file, including dates and representation."""
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        expected = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+        with path.open("rb") as stream:
+            before = os.fstat(stream.fileno())
+            if before.st_size != len(expected) or stream.read(len(expected) + 1) != expected:
+                return False
+        after = path.stat()
+        return (
+            os.path.samestat(before, after)
+            and before.st_ctime_ns == after.st_ctime_ns
+            and before.st_mtime_ns == after.st_mtime_ns
+            and before.st_size == after.st_size
+        )
+    except OSError:
+        return False
+
+
 def save_dataset(source_id: str, payload: dict[str, Any]) -> None:
+    from .dataset_publication_store import STANDARD_CARDS_SOURCE_ID
     from .sources import STATUS_ONLY_SOURCE_IDS
 
     if source_id in STATUS_ONLY_SOURCE_IDS:
         raise ValueError(f"{source_id} publishes no dataset; refusing to write one")
-    write_json(dataset_path(source_id), payload)
+    path = dataset_path(source_id)
+    if source_id != STANDARD_CARDS_SOURCE_ID or not _same_standard_cards_file(path, payload):
+        write_json(path, payload)
+    # A correct compatibility file does not establish that SQLite was synced.
     try:
         from .db import store_dataset_to_db
 

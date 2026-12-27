@@ -395,6 +395,8 @@ def _parse_percent(val: Any) -> float | None:
 
 def store_dataset_to_db(source_id: str, payload: dict[str, Any]) -> None:
     """Parse structured data from a dataset payload and store it in SQLite."""
+    from .dataset_publication_store import STANDARD_CARDS_SOURCE_ID
+
     init_db() # Ensure tables exist
 
     fetched_at = payload.get("fetched_at") or datetime.now(timezone.utc).isoformat()
@@ -410,11 +412,24 @@ def store_dataset_to_db(source_id: str, payload: dict[str, Any]) -> None:
     conn = get_db_connection()
     try:
         with conn:
-            # 1. Log the fetch run
-            conn.execute("""
-                INSERT INTO fetch_log (source_id, fetched_at, state, content_length)
-                VALUES (?, ?, ?, ?)
-            """, (source_id, fetched_at, state, content_length))
+            # The Legend 1d publication reconciler also runs on failures. A
+            # restored snapshot is one original observation, not a second fetch.
+            replay = False
+            if source_id == STANDARD_CARDS_SOURCE_ID and state == SourceState.OK:
+                # Check and insert under one SQLite writer lock, also for repair
+                # tools running outside the normal publication transaction.
+                conn.execute("BEGIN IMMEDIATE")
+                replay = conn.execute(
+                    """SELECT 1 FROM fetch_log
+                       WHERE source_id=? AND fetched_at=? AND state=?
+                       ORDER BY id DESC LIMIT 1""",
+                    (source_id, fetched_at, state),
+                ).fetchone() is not None
+            if not replay:
+                conn.execute("""
+                    INSERT INTO fetch_log (source_id, fetched_at, state, content_length)
+                    VALUES (?, ?, ?, ?)
+                """, (source_id, fetched_at, state, content_length))
 
             # 2. Extract and store decks
             # Source: hearthstone_decks (Hearthstone-Decks.net)
@@ -644,6 +659,15 @@ def store_dataset_to_db(source_id: str, payload: dict[str, Any]) -> None:
                     cls = cls.replace("Demonhunter", "DemonHunter").replace("Deathknight", "DeathKnight")
 
                     if card_name:
+                        if replay:
+                            existing = conn.execute(
+                                """SELECT popularity FROM card_popularity_history
+                                   WHERE source_id=? AND class=? AND archetype='Overall'
+                                     AND card_name=? AND recorded_at=?""",
+                                (source_id, cls, card_name, recorded_date),
+                            ).fetchone()
+                            if existing and existing[0] == pop:
+                                continue
                         conn.execute("""
                             INSERT INTO card_popularity_history (source_id, class, archetype, card_name, popularity, recorded_at)
                             VALUES (?, ?, ?, ?, ?, ?)
