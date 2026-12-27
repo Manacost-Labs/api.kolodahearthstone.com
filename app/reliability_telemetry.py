@@ -35,6 +35,7 @@ OUTCOMES = (
     "skipped",
 )
 ELIGIBLE_OUTCOMES = OUTCOMES[:-1]
+FAILURE_OUTCOMES = frozenset({"lkg_served", "failed", OUTCOME_TIMED_OUT})
 WINDOWS = (
     ("24h", timedelta(hours=24)),
     ("7d", timedelta(days=7)),
@@ -1869,7 +1870,7 @@ def _query_window(
             counts[str(outcome)] += int(count)
         if ineligible_reason == "upstream_not_published":
             upstream_pending_attempts += int(count)
-        if outcome in {"lkg_served", "failed", "timed_out"}:
+        if outcome in FAILURE_OUTCOMES:
             bounded_reason = str(reason) if reason in failure_reasons else "unknown"
             failure_reasons[bounded_reason] += int(count)
 
@@ -2422,7 +2423,7 @@ def _query_ai_quality(
             review_completed += 1
             review_counts[str(review_verdict)] += 1
         quarantined += int(int(ai_quarantined or 0) > 0)
-        if outcome not in {"lkg_served", "failed", OUTCOME_TIMED_OUT}:
+        if outcome not in FAILURE_OUTCOMES:
             continue
         problem_attempts += 1
         if diagnosis_state != "not_run":
