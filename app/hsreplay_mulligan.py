@@ -14,14 +14,11 @@ state (see :mod:`app.hsreplay_mulligan_store`); a target is due when it was
 never read or its TTL expired, and each run reads due targets in tier order up
 to a per-run and a per-UTC-day Scrape.do credit cap.
 
-Requests go through Scrape.do without rendering (1 credit each) with the
-project's HSReplay session cookie, at most five at a time: the account allows
-50 concurrent requests and the HSGuru mulligan uses 40 of them. Each run first
-checks the session on ``/api/v1/account/``. When HSReplay refuses it (401/403,
-which Scrape.do reports as 502 after rotating) or the account lost premium,
-premium slices are skipped, the source turns ``partial``, a Telegram alert goes
-out and the API answers premium slices with an explicit session status instead
-of an empty result.
+Phoenix keeps the public ALL dimension independent of the existing
+first-party account client. A normal run checks account availability before
+collecting premium data. A limited public run never checks the account.
+Rejections preserve previously published data and its observation time.
+The legacy provider retains its own concurrency and credit limits.
 """
 
 from __future__ import annotations
@@ -217,6 +214,8 @@ def _num(value: Any) -> float | None:
 
 
 def _int(value: Any) -> int | None:
+    if type(value) is int:
+        return value
     number = _num(value)
     return int(number) if number is not None else None
 
@@ -1094,6 +1093,10 @@ async def _refresh_unlocked(
             attempt_time = clock()
             attempted_at = attempt_time.isoformat()
             result = await counted(url)
+            if phoenix.enabled() and result.outcome == "ok":
+                # A freshly computed source timestamp can be after dispatch.
+                attempt_time = clock()
+                attempted_at = attempt_time.isoformat()
             if result.outcome == "budget":
                 async with lock:
                     stop_reason = stop_reason or ("phoenix_request_limit" if phoenix.enabled() else "scrape_do_budget")
@@ -1131,16 +1134,23 @@ async def _refresh_unlocked(
                     if failures_in_row >= RUN_CIRCUIT_THRESHOLD:
                         stop_reason = "provider_circuit_open"
                 return
-            outcomes[result.outcome] = outcomes.get(result.outcome, 0) + 1
+            outcome = result.outcome
             if result.outcome in {"ok", "no_data"}:
                 try:
-                    groups = (
-                        parse_mulligan_payload(
+                    if result.outcome == "no_data":
+                        groups = []
+                    elif phoenix.enabled():
+                        from .hsreplay_mulligan_validation import checked_groups
+
+                        groups = checked_groups(
+                            conn, target, result.payload,
+                            now=attempt_time, public_only=not client.include_opponent_groups,
+                            cards_by_dbf=cards_by_dbf,
+                        )
+                    else:
+                        groups = parse_mulligan_payload(
                             result.payload, cards_by_dbf=cards_by_dbf
                         )
-                        if result.outcome == "ok"
-                        else []
-                    )
                     if groups and target.get("latest_snapshot_id"):
                         previous_snapshot = store.snapshot(
                             conn, target["latest_snapshot_id"]
@@ -1172,8 +1182,10 @@ async def _refresh_unlocked(
                             "missing opponent breakdown from an existing snapshot"
                         )
                 except PayloadRejected as exc:
+                    outcome = "contract"
                     result = FetchResult("error", detail=f"contract: {exc}")
                 else:
+                    outcomes[outcome] = outcomes.get(outcome, 0) + 1
                     async with lock:
                         failures_in_row = 0
                         if target["premium"]:
@@ -1196,6 +1208,7 @@ async def _refresh_unlocked(
                         counts["no_data"] += 1
                     counts["changed" if changed else "unchanged"] += 1
                     return
+            outcomes[outcome] = outcomes.get(outcome, 0) + 1
             if result.stop_reason or result.outcome == "account":
                 async with lock:
                     stop_reason = result.stop_reason or "scrape_do_account"

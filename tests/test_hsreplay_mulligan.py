@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import sqlite3
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,8 @@ from app.hsreplay_mulligan import FetchResult, Settings
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests/fixtures/hsreplay_mulligan"
-NOW = datetime(2026, 10, 25, 9, 0, tzinfo=UTC)
+# Later than all source times in the trimmed live responses.
+NOW = datetime(2026, 10, 25, 13, 0, tzinfo=UTC)
 # Trimmed live answers (2026-10-25): COIN/Legend with premium (ALL, MAGE,
 # PRIEST groups) and the free Bronze-Gold ALL answer; a Wild deck list.
 COIN_LEGEND = json.loads((FIXTURES / "coin_legend.json").read_text())
@@ -323,10 +325,25 @@ class FakeHsReplay:
             query["time_range"],
         )
         if self.overrides.get(key):
-            return self.overrides[key].pop(0)
-        if key[:2] == ("BRONZE_THROUGH_GOLD", "ALL"):
-            return FetchResult("ok", payload=FREE_ALL, credits=1)
-        return self.premium
+            result = self.overrides[key].pop(0)
+        elif key[:2] == ("BRONZE_THROUGH_GOLD", "ALL"):
+            result = FetchResult("ok", payload=FREE_ALL, credits=1)
+        else:
+            result = self.premium
+        # These two reusable bodies represent many requests. Echo the actual
+        # test query on them only, leaving explicit negative cases untouched.
+        if result.payload is COIN_LEGEND or result.payload is FREE_ALL:
+            selected = {
+                **result.payload["metadata"]["selected_params"],
+                "LeagueRankRange": key[0],
+                "PlayerInitiative": key[1],
+                "TimeRange": key[2],
+                "GameType": query["game_type_filter"],
+                "shortid": query["shortid"],
+            }
+            meta = {**result.payload["metadata"], "selected_params": selected}
+            return replace(result, payload={**result.payload, "metadata": meta})
+        return result
 
     def mulligan_calls(self) -> list[str]:
         return [url for url in self.calls if url.startswith(mulligan.MULLIGAN_API)]
@@ -1406,7 +1423,8 @@ def test_recovery_replaces_the_public_read_with_a_full_observation(public_baseli
         results[0] = FetchResult(
             "ok",
             payload={
-                k: dict(v, as_of="2026-11-23T12:00:00Z") for k, v in COIN_LEGEND.items()
+                k: dict(v, as_of="2026-11-23T12:00:00Z")
+                for k, v in COIN_LEGEND.items() if k != "metadata"
             },
         )
     result = _refresh(recovered, now=NOW + timedelta(days=31))
@@ -1688,3 +1706,259 @@ def test_corrupt_rows_cannot_advance_public_freshness(public_baseline, extra):
     run = _refresh(_only_public(result), now=NOW + timedelta(days=14))
     assert run["public_aggregates"]["failed"] == 3
     assert _full_state() == public_baseline
+
+
+@pytest.fixture
+def primary_guide(isolated, monkeypatch):
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    assert _refresh(FakeHsReplay())["published"]
+    assert mulligan.get_mulligan(_public_guide())["rows"]
+    return _full_state()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"LeagueRankRange": "LEGEND"},
+        {"GameType": "RANKED_WILD"},
+        {"PlayerInitiative": "FIRST"},
+        {"shortid": "NotOurDeck"},
+        {"league_rank_range": "LEGEND"},  # Conflicting spelling.
+        {"Region": "EU"},
+        {"deck_id": "0"},
+        {"deck_id": True},
+        {"deck_id": 10**80},
+    ],
+)
+def test_primary_refuses_mismatched_filters(primary_guide, change):
+    result = _public_metadata(**change)
+    _assert_primary_rejected(primary_guide, result)
+
+
+def _assert_primary_rejected(baseline, result):
+    old = _rows(store.SNAPSHOTS)
+    run = _refresh(
+        _only_public(result),
+        now=NOW + timedelta(days=14),
+        public_only=True,
+        max_requests=3,
+    )
+    assert run["failed"] == run["attempted"] == 3
+    assert run["outcomes"] == {"contract": 3}
+    assert not run["published"] and run["scrape_do_credits"] == 0
+    assert _rows(store.SNAPSHOTS) == old
+    assert {k: v[:3] for k, v in _full_state().items()} == {
+        k: v[:3] for k, v in baseline.items()
+    }
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("as_of", "2126-11-06T01:00:00Z"),
+        ("as_of", "2026-11-06T01:00:00"),
+        ("as_of", "2026-02-31T23:59:59Z"),
+        ("as_of", None),
+        ("num_games", 22.8),
+        ("num_games", -2),
+        ("num_games", 2**65),
+        ("num_games", float("inf")),
+        ("base_winrate", -0.5),
+        ("metadata", {"class_games": True}),
+        ("query_score_scope", ["deck"]),
+    ],
+)
+def test_primary_refuses_damaged_group(primary_guide, key, value):
+    result = _public_result()
+    result.payload["ALL"][key] = value
+    _assert_primary_rejected(primary_guide, result)
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("dbf_id", "74"),
+        ("dbf_id", True),
+        ("dbf_id", -1),
+        ("dbf_id", 1.5),
+        ("dbf_id", 2**65),
+        ("keep_percentage", float("nan")),
+        ("winrate_when_played", 101),
+        ("opening_hand_winrate", "NaN"),
+        ("avg_turns_in_hand", -1),
+    ],
+)
+def test_primary_refuses_damaged_card(primary_guide, key, value):
+    from copy import deepcopy
+
+    result = deepcopy(_public_result())
+    result.payload["ALL"]["cards_by_dbf_id"][0][key] = value
+    _assert_primary_rejected(primary_guide, result)
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "metadata",
+        "null_group",
+        "unknown",
+        "extra",
+        "type",
+        "empty",
+        "truncated",
+        "duplicate",
+        "missing_field",
+    ],
+)
+def test_primary_refuses_damaged_report(primary_guide, defect):
+    from copy import deepcopy
+
+    result = deepcopy(_public_result())
+    p = result.payload
+    cards = p["ALL"]["cards_by_dbf_id"]
+    if defect == "metadata":
+        p["metadata"] = {"selected_params": []}
+    elif defect == "null_group":
+        p["MAGE"] = None
+    elif defect == "unknown":
+        p["UNLISTED"] = p["ALL"]
+    elif defect == "extra":
+        p["MAGE"] = p["ALL"]
+    elif defect == "type":
+        cards.append(False)
+    elif defect == "empty":
+        cards.append({})
+    elif defect == "truncated":
+        cards.pop()
+    elif defect == "duplicate":
+        cards.append(cards[0].copy())
+    else:
+        del cards[0]["keep_percentage"]
+    _assert_primary_rejected(primary_guide, result)
+
+
+@pytest.mark.parametrize("kind", ["bad_metadata", "rate", "big_id", "truncated_cards"])
+def test_supplement_never_accepts_invalid_numbers_or_a_truncated_list(
+    public_baseline, kind
+):
+    from copy import deepcopy
+
+    result = deepcopy(_public_result())
+    group = result.payload["ALL"]
+    if kind == "bad_metadata":
+        group["metadata"]["archetype_winrate"] = -0.5
+    elif kind == "big_id":
+        group["num_games"] = 2**73
+    elif kind == "truncated_cards":
+        group["cards_by_dbf_id"].pop()
+    else:
+        group["cards_by_dbf_id"][2]["opening_hand_winrate"] = float("inf")
+    old = _rows(store.SNAPSHOTS)
+    run = _refresh(_only_public(result), now=NOW + timedelta(days=14))
+    assert run["public_aggregates"]["failed"] == 3
+    assert _full_state() == public_baseline
+    assert _rows(store.SNAPSHOTS) == old
+
+
+@pytest.mark.parametrize(
+    "defect", ["bad_date", "wrong_cards", "corrupt", "missing_class", "stale"]
+)
+def test_failed_account_group_cannot_displace_the_other_classes(
+    public_baseline, defect
+):
+    from copy import deepcopy
+
+    fake = _rich_bronze_gold()
+    for queue in fake.overrides.values():
+        raw = deepcopy(COIN_LEGEND)
+        del raw["metadata"]
+        mage = raw["MAGE"]
+        if defect == "bad_date":
+            mage["as_of"] = "2127-03-01T10:00:00Z"
+        elif defect == "stale":
+            mage["as_of"] = "2021-03-01T10:00:00Z"
+        elif defect == "wrong_cards":
+            mage["cards_by_dbf_id"][0]["dbf_id"] = 777000
+        elif defect == "corrupt":
+            raw["MAGE"] = False
+        else:
+            del raw["MAGE"]
+            del raw["PRIEST"]
+        queue[0] = FetchResult("ok", status=200, payload=raw)
+    before = mulligan.get_mulligan(_public_guide(enemy="MAGE"))
+    run = _refresh(fake, now=NOW + timedelta(days=14))
+    assert run["failed"] == 3
+    assert run["outcomes"]["contract"] == 3
+    now = mulligan.get_mulligan(_public_guide(enemy="MAGE"))
+    assert now["rows"] == before["rows"]
+    assert now["snapshot_id"] == before["snapshot_id"]
+    assert now["checked_at"] == before["checked_at"]
+
+
+def test_accepted_primary_has_a_current_clock_and_unchanged_nullable_statistics(
+    primary_guide,
+):
+    from copy import deepcopy
+
+    fake = _only_public(_public_result())
+    for period in mulligan.PERIODS.values():
+        result = deepcopy(_public_metadata(shortid=DECK, TimeRange=period))
+        group = result.payload["ALL"]
+        group["cards_by_dbf_id"][0].update(keep_percentage=None, winrate_when_played=0)
+        group["metadata"]["deck_games"] = 2**63 - 1
+        fake.overrides[("BRONZE_THROUGH_GOLD", "ALL", period)] = [result]
+    run = _refresh(fake, now=NOW + timedelta(days=14), public_only=True, max_requests=3)
+    assert run["attempted"] == run["changed"] == 3
+    assert run["outcomes"] == {"ok": 3}
+    assert _rows(store.GROUPS)[-1]["deck_games"] == 2**63 - 1
+    current = mulligan.get_mulligan(_public_guide())
+    assert current["checked_at"] == (NOW + timedelta(days=14)).isoformat()
+    first = next(x for x in current["rows"] if x["dbf_id"] == FIRST_DBF)
+    assert first["keep_percentage"] is None
+    assert first["winrate_when_played"] == 0
+
+
+def test_response_time_prevents_misclassifying_an_answer_computed_in_flight(
+    primary_guide, monkeypatch
+):
+    now = NOW + timedelta(days=14)
+    clock = [now]
+    monkeypatch.setattr(mulligan, "_now", lambda: clock[0])
+
+    class Delayed:
+        async def __call__(self, url):
+            assert url.startswith(mulligan.MULLIGAN_API)
+            stamp = (clock[0] + timedelta(seconds=2)).isoformat()
+            clock[0] += timedelta(seconds=3)
+            return _public_result(when=stamp)
+
+    run = _refresh(Delayed(), now=None, public_only=True, max_requests=3)
+    assert run["changed"] == run["attempted"] == 3
+    view = mulligan.get_mulligan(_public_guide())
+    assert (
+        now
+        < datetime.fromisoformat(view["as_of"])
+        <= datetime.fromisoformat(view["checked_at"])
+        <= clock[0]
+    )
+
+
+@pytest.mark.parametrize("classification", ["processing", "no_data"])
+def test_known_non_payload_states_do_not_enter_group_validation(
+    primary_guide, monkeypatch, classification
+):
+    from app import hsreplay_mulligan_validation as validation
+
+    monkeypatch.setattr(
+        validation, "checked_groups", lambda *a, **k: pytest.fail("validation")
+    )
+    status = 202 if classification == "processing" else 204
+    run = _refresh(
+        _only_public(FetchResult(classification, status=status)),
+        now=NOW + timedelta(days=14),
+        public_only=True,
+        max_requests=3,
+    )
+    assert run[classification] == run["attempted"] == 3
+    assert run["outcomes"] == {classification: 3}
+    assert run["failed"] == 0
