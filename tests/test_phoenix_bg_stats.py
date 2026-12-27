@@ -149,6 +149,16 @@ def test_no_alternate_route_on_error(monkeypatch):
         run(listing.fetch_hsreplay_battlegrounds_heroes(SimpleNamespace(id="fixture")))
 
 
+@pytest.mark.parametrize("error", [ValueError("not JSON"), httpx.ReadTimeout("timeout")])
+def test_malformed_hero_api_response_never_reloads_the_premium_web_page(monkeypatch, error):
+    monkeypatch.setattr(listing, "fetch_hsreplay_json", AsyncMock(side_effect=error))
+    fallback = Mock(side_effect=AssertionError("unexpected alternate route"))
+    monkeypatch.setattr(listing, "hsreplay_cookies_for_fetch", fallback)
+    with pytest.raises(type(error)):
+        run(listing.fetch_hsreplay_battlegrounds_heroes(SimpleNamespace(id="fixture")))
+    fallback.assert_not_called()
+
+
 @pytest.mark.parametrize("status", [401, 403, 429])
 def test_direct_refusal_is_terminal_on_the_first_response(monkeypatch, status):
     monkeypatch.setattr(client, "api_json_attempts_per_channel", lambda: 3)

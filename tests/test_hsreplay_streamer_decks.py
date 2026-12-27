@@ -324,6 +324,22 @@ class RefreshTest(unittest.TestCase):
         self.assertNotIn(mod.SOURCE_ID, self.saved)
         self.assertTrue(self.statuses[-1]["serving_cached_dataset"])
         self.assertEqual(self.statuses[-1]["fetched_at"], _iso(3))
+        self.assertEqual(result["fetched_at"], _iso(3))
+        self.assertTrue(result["serving_cached_dataset"])
+        self.assertEqual(result["last_refresh_at"], self.statuses[-1]["last_refresh_at"])
+
+    def test_failed_first_attempt_does_not_create_an_observation(self) -> None:
+        error = RuntimeError("unavailable")
+        result = self._run(
+            {"FT_STANDARD": error, "FT_WILD": error, "TAVERN_BRAWL": error}
+        )
+        self.assertNotIn(mod.SOURCE_ID, self.saved)
+        self.assertFalse(result["published"])
+        for entry in (result, self.statuses[-1]):
+            self.assertIsNone(entry["fetched_at"])
+            self.assertTrue(entry["last_refresh_at"])
+            self.assertFalse(entry["serving_cached_dataset"])
+            self.assertEqual(entry["failure_reason_code"], "unavailable")
 
 
 class DefaultFetchTest(unittest.TestCase):

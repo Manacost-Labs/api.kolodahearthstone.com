@@ -17,6 +17,7 @@ from .hsreplay_client import (
     fetch_hsreplay_json,
     fetch_text_via_flaresolverr,
 )
+from . import phoenix_transport as phoenix
 from .phoenix_transport import PhoenixError
 from .scrape_do_budget import ScrapeDoBudgetExceeded
 from .sources import Source
@@ -352,6 +353,10 @@ async def fetch_hsreplay_battlegrounds_heroes(source: Source) -> dict[str, Any]:
         # The rendered page reads the same cold HSReplay query.
         raise
     except Exception as exc:
+        # A failed filtered analytics read cannot be replaced by an HTML list
+        # without independently verifying the requested filters.
+        if phoenix.supports(_HERO_STATS_API):
+            raise
         logger.warning(
             "HSReplay BG heroes JSON path failed; trying rendered-page fallback (%s)",
             type(exc).__name__,

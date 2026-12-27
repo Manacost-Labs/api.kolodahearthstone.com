@@ -361,6 +361,8 @@ async def _refresh_unlocked(
         else SourceState.FETCH_ERROR
     )
     finished_at = datetime.now(UTC).isoformat()
+    observed = structured["fetched_at"] if published else (previous or {}).get("fetched_at")
+    cached = not published and bool(observed)
     if published:
         save_dataset(
             SOURCE_ID,
@@ -396,14 +398,12 @@ async def _refresh_unlocked(
             "category": "streamer_decks",
             "url": PAGE_URL,
             "state": str(state),
-            "fetched_at": structured["fetched_at"]
-            if published
-            else (previous or {}).get("fetched_at") or finished_at,
+            "fetched_at": observed,
             "http_status": 200 if published else None,
             "backend": "hsreplay_json",
             "rows_total": len(structured["rows"]),
             "detail": detail,
-            "serving_cached_dataset": not published and bool(previous),
+            "serving_cached_dataset": cached,
             "last_refresh_state": str(state),
             "last_refresh_at": finished_at,
             **failure,
@@ -414,7 +414,10 @@ async def _refresh_unlocked(
         "state": str(state),
         "published": published,
         "source_id": SOURCE_ID,
-        "fetched_at": structured["fetched_at"],
+        "fetched_at": observed,
+        "last_refresh_at": finished_at,
+        "serving_cached_dataset": cached,
+        **({"failure_reason_code": failure["failure_reason_code"]} if failed else {}),
         "decks": len(structured["rows"]),
         "formats": counts,
         "failed_formats": failed,
