@@ -75,17 +75,32 @@ the limit it is about 1.2 GB.
 ## Incremental SQLite shadow transfer
 
 Scheduled shadow synchronization uses `bootstrap-shadow.php catalog-stage`
-for MariaDB and `stage-analytics.py` for the 17 public SQLite analytics tables.
+for MariaDB and `stage-analytics.py` for 45 public SQLite analytics tables.
+`radar-shadow.py` adds three deck radar tables to that transaction. Scheduled
+verification reads the lists from both writers and checks all 48 tables.
 The SQLite reader opens `/srv/hs-data-api/data/hs_parses.db` in read-only mode
 and holds one read transaction while hashing and copying. It creates no complete
 SQLite backup, runs no SQLite VACUUM, and does not use pgloader for analytics.
 The original manual `catalog`, `analytics`, `all` and `stage` bootstrap modes
 remain available and retain their existing full-bootstrap behavior.
+After manual bootstrap, apply outstanding migrations and run the incremental
+sync to populate projected matchup rows and radar history.
+
+Migration 027 mirrors HSGuru matchup payloads and numeric run results.
+The source is `hs_parses.db`. The top-level dataset contains the lightweight
+slice index. Internal URLs, job diagnostics, retry details and arbitrary new
+columns never enter the two matchup projections. Each changed matrix must
+pass the source digest, shape and count checks. A failed attempt can coexist
+with a usable older payload. Use `last_success_at` for age, `last_attempt_at`
+for monitoring and `active = 1` for the current plan. A completely empty source
+cannot silently erase a populated matchup mirror.
 
 Every source row is still read to detect corrections anywhere in history,
 including corrections with unchanged IDs, timestamps or row counts. Rows are
 fingerprinted in fixed ranges of the first integer primary-key column, 8192
-key values per range; composite keys retain their full identity. String-key
+key values per range. Large HSGuru matchup matrices use one ID per range to
+limit the cost of a single failure update. Composite keys retain their full
+identity. String-key
 tables use a whole-table fingerprint. The second read copies only changed
 ranges in the same SQLite snapshot. This reduces transfer and staging writes;
 it does not remove the full source comparison read. Copy conversion preserves

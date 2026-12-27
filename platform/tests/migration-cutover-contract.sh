@@ -204,6 +204,14 @@ assert_contains sql/018_hsguru_streamers.sql 'analytics.hsguru_streamer_decks' '
 assert_migration 018_hsguru_streamers 'the migration runner must install the HSGuru streamer tables'
 assert_contains scripts/stage-analytics.py "'hsguru_streamers'" 'HSGuru streamers must be mirrored by the analytics delta'
 
+assert_migration 027_hsguru_matchups 'public HSGuru matrices must exist before loading analytics'
+for table in hsguru_matchup_slices hsguru_matchup_runs; do
+  assert_contains sql/027_hsguru_matchups.sql "analytics.$table" "missing $table target"
+  assert_contains scripts/stage-analytics.py "'$table'" "missing $table source"
+  assert_contains scripts/merge-analytics.sql "'$table'" "missing $table merge contract"
+done
+assert_not_contains sql/027_hsguru_matchups.sql 'last_error|source_url|backend|stop_reason|next_attempt_after' \
+  'the matchup mirror must exclude operational fields'
 assert_migration 026_hsguru_mulligan_30plus 'install the optional HSGuru sample filter'
 assert_migration 025_statistics_retention 'the retention rule must be deployed before the import thins statistics'
 assert_not_contains sql/025_statistics_retention.sql '^BEGIN' 'DROP INDEX CONCURRENTLY cannot run inside a transaction'

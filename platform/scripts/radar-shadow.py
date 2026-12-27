@@ -6,6 +6,7 @@ Only an explicit public allowlist is read; private SQLite tables are never copie
 """
 
 import argparse
+import json
 import sqlite3
 import sys
 from pathlib import Path
@@ -101,7 +102,11 @@ def build_fragment(database):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database", default="/srv/hs-data-api/data/hs_parses.db")
+    parser.add_argument("--list-tables", action="store_true")
     args = parser.parse_args()
+    if args.list_tables:
+        print(json.dumps(list(TABLES)))
+        return 0
     try:
         fragment = build_fragment(args.database)
     except (OSError, sqlite3.Error, ValueError):

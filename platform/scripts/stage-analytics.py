@@ -30,7 +30,8 @@ TABLES = (
     'bg_minion_stat_purchases', 'bg_minion_stat_rounds', 'bg_minion_stat_snapshots',
     'bg_minion_stat_summaries', 'bg_minions', 'card_popularity_history', 'decks',
     'fetch_log', 'hearthstone_patches', 'hsguru_archetype_history',
-    'hsguru_class_matchups', 'hsguru_mulligan_cards', 'hsguru_stat_runs',
+    'hsguru_class_matchups', 'hsguru_matchup_slices', 'hsguru_matchup_runs',
+    'hsguru_mulligan_cards', 'hsguru_stat_runs',
     'hsguru_stat_snapshots', 'hsguru_stat_targets', 'hsguru_streamer_decks',
     'hsguru_streamer_live', 'hsguru_streamer_runs', 'hsguru_streamer_vods',
     'hsguru_streamers', 'hsreplay_archetypes', 'hsreplay_mulligan_cards',
@@ -220,11 +221,92 @@ class Writer:
         self.stderr.close()
 
 
+# Only these fields belong in the public mirror. An operational column added
+# later in SQLite must never enter a SELECT, a chunk digest or a COPY stream.
+PUBLIC_COLUMNS = {
+    'hsguru_matchup_slices': (
+        'id', 'slice_key', 'format', 'rank', 'period', 'coin', 'active', 'planned_at',
+        'state', 'last_attempt_at', 'last_success_at', 'last_changed_at',
+        'total_games', 'archetypes', 'cells', 'content_hash', 'payload_json',
+    ),
+    'hsguru_matchup_runs': (
+        'id', 'started_at', 'finished_at', 'state', 'slices_planned', 'slices_due',
+        'attempted', 'changed', 'unchanged', 'unavailable', 'failed',
+        'pages_free', 'pages_scrape_do', 'scrape_do_credits',
+    ),
+}
+
+
+def source_projection(table):
+    if table not in PUBLIC_COLUMNS:
+        return '*'
+    return ','.join(identifier(column) for column in PUBLIC_COLUMNS[table])
+
+
+def valid_percentage(value):
+    return type(value) in (float, int) and 0 <= value <= 100
+
+
+def validate_matrix(row):
+    # The source records a canonical content digest independently of the
+    # serialized field order. Check it once for each changed matrix.
+    content_hash, encoded = row[-2:]
+    if encoded is None and content_hash is None:
+        return
+    try:
+        matrix = json.loads(encoded)
+    except (ValueError, TypeError):
+        raise RuntimeError('Malformed HSGuru matchup payload') from None
+    if not isinstance(matrix, dict) or set(matrix) != {'archetypes', 'cells', 'total_games'}:
+        raise RuntimeError('Unexpected HSGuru matchup payload')
+    if not isinstance(matrix['archetypes'], list) or not isinstance(matrix['cells'], list):
+        raise TypeError('Malformed HSGuru matchup arrays')
+    if type(matrix['total_games']) is not int or matrix['total_games'] < 0:
+        raise RuntimeError('Invalid HSGuru matchup totals')
+    names = set()
+    for item in matrix['archetypes']:
+        if (
+            not isinstance(item, dict)
+            or set(item) != {'archetype', 'class', 'games', 'winrate'}
+            or not isinstance(item['archetype'], str)
+            or not item['archetype'].strip()
+            or item['archetype'] in names
+            or (item['class'] is not None and not isinstance(item['class'], str))
+            or type(item['games']) is not int
+            or item['games'] < 0
+            or (item['winrate'] is not None and not valid_percentage(item['winrate']))
+        ):
+            raise RuntimeError('Unexpected HSGuru matchup archetype fields')
+        names.add(item['archetype'])
+    size = len(names)
+    for cell in matrix['cells']:
+        if (
+            not isinstance(cell, list)
+            or len(cell) != 4
+            or type(cell[0]) is not int
+            or not 0 <= cell[0] < size
+            or type(cell[1]) is not int
+            or not 0 <= cell[1] < size
+            or not valid_percentage(cell[2])
+            or type(cell[3]) is not int
+            or cell[3] <= 0
+        ):
+            raise RuntimeError('Invalid HSGuru matchup cell')
+    canonical = json.dumps(matrix, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+    if hashlib.sha256(canonical.encode()).hexdigest() != content_hash:
+        raise RuntimeError('HSGuru matchup content hash mismatch')
+
+
 def scan_table(connection, table, meta, source_identity, previous, old_chunks, full):
     quoted = identifier(table)
     source_columns = connection.execute(f'PRAGMA table_info({quoted})').fetchall()
-    names = [c[1] for c in source_columns]
     keys = [c[1] for c in sorted(source_columns, key=lambda c: c[5]) if c[5]]
+    if table in PUBLIC_COLUMNS:
+        available = {c[1]: c for c in source_columns}
+        if not set(PUBLIC_COLUMNS[table]).issubset(available):
+            raise RuntimeError('Missing public column: ' + table)
+        source_columns = [available[name] for name in PUBLIC_COLUMNS[table]]
+    names = [c[1] for c in source_columns]
     if names != [c['name'] for c in meta['columns']] or not keys or keys != meta['primary_keys']:
         raise RuntimeError('Source/target column or primary-key mismatch: ' + table)
     if any(c['type'] not in ('int8', 'float4', 'text', 'jsonb') for c in meta['columns']):
@@ -234,7 +316,10 @@ def scan_table(connection, table, meta, source_identity, previous, old_chunks, f
     first = names.index(keys[0])
     bucket_column = keys[0] if meta['columns'][first]['type'] == 'int8' else None
     order = ','.join(identifier(k) for k in keys)
-    shape = digest([ENCODING_VERSION, BUCKET_WIDTH, source_columns, meta['columns'], keys])
+    # Each matrix is a large standalone JSON document. A failed refresh of
+    # one slice must not force a multi-megabyte rewrite of every other slice.
+    width = 1 if table == 'hsguru_matchup_slices' else BUCKET_WIDTH
+    shape = digest([ENCODING_VERSION, width, source_columns, meta['columns'], keys])
     old_valid = bool(previous and previous['manifest_hash'] == manifest_digest(old_chunks)
                      and previous['source_rows'] == sum(c['row_count'] for c in old_chunks.values()))
     force = full or not old_valid or any(previous.get(k) != value for k, value in (
@@ -246,10 +331,11 @@ def scan_table(connection, table, meta, source_identity, previous, old_chunks, f
     current_bucket = None
     hasher = None
     count = 0
-    for row in connection.execute(f'SELECT * FROM {quoted} ORDER BY {order}'):
+    projection = source_projection(table)
+    for row in connection.execute(f'SELECT {projection} FROM {quoted} ORDER BY {order}'):
         if bucket_column is not None and not isinstance(row[first], int):
             raise RuntimeError('Invalid integer primary key: ' + table)
-        bucket = row[first] // BUCKET_WIDTH if bucket_column is not None else 0
+        bucket = row[first] // width if bucket_column is not None else 0
         if bucket != current_bucket:
             if hasher is not None:
                 chunks[current_bucket] = {'row_count': count, 'digest': hasher.hexdigest()}
@@ -259,6 +345,8 @@ def scan_table(connection, table, meta, source_identity, previous, old_chunks, f
         count += 1
     if hasher is not None:
         chunks[current_bucket] = {'row_count': count, 'digest': hasher.hexdigest()}
+    if table in PUBLIC_COLUMNS and not chunks and meta['target_rows']:
+        raise RuntimeError('Refusing to erase a populated matchup mirror: ' + table)
     changed = set(chunks) if force else {
         bucket for bucket in set(chunks) | set(old_chunks)
         if chunks.get(bucket, {}).get('digest') != old_chunks.get(bucket, {}).get('digest')
@@ -269,7 +357,7 @@ def scan_table(connection, table, meta, source_identity, previous, old_chunks, f
         'source_rows': sum(c['row_count'] for c in chunks.values()),
         'target_oid': meta['target_oid'], 'target_relfilenode': meta['target_relfilenode'],
         'target_rows_before': meta['target_rows'], 'bucket_column': bucket_column,
-        'bucket_width': BUCKET_WIDTH, 'append_only': table in APPEND_ONLY,
+        'bucket_width': width, 'append_only': table in APPEND_ONLY,
         'base_generation': previous.get('generation') if previous else None,
         'full_reconcile': force, 'rows_staged': sum(chunks[b]['row_count'] for b in changed if b in chunks),
         'chunks_changed': len(changed), 'manifest_hash': manifest_digest(chunks),
@@ -356,12 +444,16 @@ def stage_analytics(source: Path, pg_command: list[str], full: bool = False) -> 
                 where, parameters = '', []
                 if p['bucket_column'] is not None:
                     key = identifier(p['bucket_column'])
-                    lower = bucket * BUCKET_WIDTH
+                    width = p['bucket_width']
+                    lower = bucket * width
                     where = f' WHERE {key} >= ? AND {key} < ?'
-                    parameters = [lower, min(lower + BUCKET_WIDTH, 2**63 - 1)]
-                    if lower + BUCKET_WIDTH >= 2**63:
+                    parameters = [lower, min(lower + width, 2**63 - 1)]
+                    if lower + width >= 2**63:
                         where = f' WHERE {key} >= ?'; parameters = [lower]
-                for row in connection.execute(f'SELECT * FROM {table}{where} ORDER BY {order}', parameters):
+                projection = source_projection(p['table_name'])
+                for row in connection.execute(f'SELECT {projection} FROM {table}{where} ORDER BY {order}', parameters):
+                    if p['table_name'] == 'hsguru_matchup_slices':
+                        validate_matrix(row)
                     writer.write(copy_line([copy_cell(v, c['type']) for v, c in zip(row, p['columns'])]))
                     copied += 1
             if copied != p['rows_staged']:

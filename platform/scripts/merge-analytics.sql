@@ -34,7 +34,8 @@ DECLARE
         'bg_minion_stat_purchases', 'bg_minion_stat_rounds', 'bg_minion_stat_snapshots',
         'bg_minion_stat_summaries', 'bg_minions', 'card_popularity_history', 'decks',
         'fetch_log', 'hearthstone_patches', 'hsguru_archetype_history',
-        'hsguru_class_matchups', 'hsguru_mulligan_cards', 'hsguru_stat_runs',
+        'hsguru_class_matchups', 'hsguru_matchup_slices', 'hsguru_matchup_runs',
+        'hsguru_mulligan_cards', 'hsguru_stat_runs',
         'hsguru_stat_snapshots', 'hsguru_stat_targets', 'hsguru_streamer_decks',
         'hsguru_streamer_live', 'hsguru_streamer_runs', 'hsguru_streamer_vods',
         'hsguru_streamers', 'hsreplay_archetypes', 'hsreplay_mulligan_cards',
@@ -119,7 +120,8 @@ BEGIN
         SELECT CASE WHEN c->>'type'='int8' THEN primary_keys[1] ELSE NULL END
           INTO expected_bucket_column FROM jsonb_array_elements(target_columns) c
          WHERE c->>'name'=primary_keys[1];
-        IF plan.bucket_column IS DISTINCT FROM expected_bucket_column OR plan.bucket_width <> 8192
+        IF plan.bucket_column IS DISTINCT FROM expected_bucket_column
+           OR plan.bucket_width <> (CASE WHEN plan.table_name='hsguru_matchup_slices' THEN 1 ELSE 8192 END)
            OR plan.append_only IS DISTINCT FROM (plan.table_name = ANY(append_only_tables)) THEN
             RAISE EXCEPTION 'Invalid analytics chunk policy: %', plan.table_name;
         END IF;
@@ -147,8 +149,8 @@ BEGIN
                 'SELECT count(*) FROM analytics_stage.%1$I incoming WHERE NOT EXISTS ('
                 'SELECT 1 FROM analytics_sync_stage.changed_chunks c WHERE c.table_name=%2$L '
                 'AND c.bucket = CASE WHEN incoming.%3$I < 0 '
-                'THEN (incoming.%3$I + 1) / 8192 - 1 ELSE incoming.%3$I / 8192 END)',
-                plan.table_name, plan.table_name, plan.bucket_column) INTO actual_count;
+                'THEN (incoming.%3$I + 1) / %4$s - 1 ELSE incoming.%3$I / %4$s END)',
+                plan.table_name, plan.table_name, plan.bucket_column, plan.bucket_width) INTO actual_count;
             IF actual_count <> 0 THEN
                 RAISE EXCEPTION 'Analytics staged rows outside changed chunks: %', plan.table_name;
             END IF;
@@ -197,9 +199,9 @@ BEGIN
                     -- test compared every target row with every range, which after a
                     -- long outage exceeded the statement timeout.
                     deletion_scope := format(
-                        '(CASE WHEN target.%1$I < 0 THEN (target.%1$I + 1) / 8192 - 1 ELSE target.%1$I / 8192 END) '
+                        '(CASE WHEN target.%1$I < 0 THEN (target.%1$I + 1) / %3$s - 1 ELSE target.%1$I / %3$s END) '
                         'IN (SELECT c.bucket FROM analytics_sync_stage.changed_chunks c WHERE c.table_name=%2$L)',
-                        plan.bucket_column, plan.table_name);
+                        plan.bucket_column, plan.table_name, plan.bucket_width);
                 END IF;
             END IF;
             EXECUTE format(

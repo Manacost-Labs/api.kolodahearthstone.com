@@ -78,6 +78,41 @@ function sqliteScalar(string $sql): string
     return runProcess(['/usr/bin/sqlite3', '-noheader', ANALYTICS_DB, $sql]);
 }
 
+function combineAnalyticsContracts(array ...$groups): array
+{
+    $tables = [];
+    foreach ($groups as $group) {
+        if ($group === [] || !array_is_list($group)) {
+            throw new RuntimeException('Invalid analytics synchronization contract');
+        }
+        foreach ($group as $table) {
+            if (!is_string($table) || !preg_match('/^[a-z][a-z0-9_]*$/D', $table)
+                || in_array($table, PRIVATE_ANALYTICS_TABLES, true) || isset($tables[$table])) {
+                throw new RuntimeException('Invalid or overlapping public analytics contract');
+            }
+            $tables[$table] = true;
+        }
+    }
+    return array_keys($tables);
+}
+
+function incrementalAnalyticsTables(): array
+{
+    // Radar emits a separate SQL fragment in the same commit, so its rows
+    // and primary keys also belong in the post-commit verification.
+    $groups = [];
+    foreach (['stage-analytics.py', 'radar-shadow.py'] as $script) {
+        $list = json_decode(runProcess([
+            '/usr/bin/python3', __DIR__ . '/' . $script, '--list-tables',
+        ]), true, 512, JSON_THROW_ON_ERROR);
+        if (!is_array($list)) {
+            throw new RuntimeException('Missing analytics synchronization contract');
+        }
+        $groups[] = $list;
+    }
+    return combineAnalyticsContracts(...$groups);
+}
+
 function analyticsSourceTables(): array
 {
     $tables = array_filter(explode(PHP_EOL, sqliteScalar(
@@ -93,12 +128,7 @@ function analyticsSourceTables(): array
     }
     // Scheduled incremental synchronization owns an explicit table contract.
     // Full/manual verification still checks every public source table.
-    $contract = json_decode(runProcess([
-        '/usr/bin/python3', __DIR__ . '/stage-analytics.py', '--list-tables',
-    ]), true, 512, JSON_THROW_ON_ERROR);
-    if (!is_array($contract) || $contract === [] || !array_is_list($contract)) {
-        throw new RuntimeException('Invalid analytics synchronization contract');
-    }
+    $contract = incrementalAnalyticsTables();
     foreach ($contract as $table) {
         if (!is_string($table) || !in_array($table, $tables, true)) {
             throw new RuntimeException('An analytics contract source table is missing');
@@ -257,6 +287,13 @@ function compareSqliteCounts(): array
         'card_popularity_history',
         'fetch_log',
         'hsguru_archetype_history',
+        // New runs, slice IDs or radar results may arrive after the read
+        // snapshot. A target with more rows still fails verification.
+        'hsguru_matchup_runs',
+        'hsguru_matchup_slices',
+        'hsguru_deck_radar_snapshots',
+        'hsguru_deck_radar_observations',
+        'hsguru_deck_radar_events',
     ];
     // The daily minion-statistics writer can add a snapshot or prune expired
     // detail rows between staging and this check. Either direction converges

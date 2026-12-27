@@ -13,6 +13,7 @@ boundaries.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -26,7 +27,7 @@ import threading
 import unittest
 from pathlib import Path
 from typing import Any
-
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 STAGE_PATH = ROOT / "scripts" / "stage-analytics.py"
@@ -63,6 +64,8 @@ PUBLIC_TABLES = (
     "hearthstone_patches",
     "hsguru_archetype_history",
     "hsguru_class_matchups",
+    "hsguru_matchup_slices",
+    "hsguru_matchup_runs",
     "hsguru_mulligan_cards",
     "hsguru_stat_runs",
     "hsguru_stat_snapshots",
@@ -206,6 +209,7 @@ class IncrementalShadowFixture(unittest.TestCase):
             "DROP SCHEMA IF EXISTS platform CASCADE;",
             "CREATE SCHEMA analytics;",
             "CREATE SCHEMA platform;",
+            "CREATE TABLE platform.schema_migrations (version text PRIMARY KEY);",
         ]
         for table in PUBLIC_TABLES:
             if table == "archetype_deck_cards":
@@ -221,6 +225,10 @@ class IncrementalShadowFixture(unittest.TestCase):
                     "archetype text NOT NULL, card_name text NOT NULL, popularity real, recorded_at text NOT NULL, "
                     "UNIQUE (source_id, class, archetype, card_name, recorded_at));"
                 )
+            elif table == "hsguru_matchup_slices":
+                definitions.append((ROOT / "sql/027_hsguru_matchups.sql").read_text())
+            elif table == "hsguru_matchup_runs":
+                continue  # Installed by the same migration.
             elif table == "hearthstone_patches":
                 definitions.append(
                     "CREATE TABLE analytics.hearthstone_patches "
@@ -252,6 +260,47 @@ class IncrementalShadowFixture(unittest.TestCase):
                     connection.execute(
                         "INSERT INTO card_popularity_history VALUES (1, 7, 'MAGE', 'Arcane', 'Spark', ?, '2026-09-06T00:00:00Z')",
                         (0.123456789,),
+                    )
+                elif table == "hsguru_matchup_slices":
+                    connection.execute(
+                        "CREATE TABLE hsguru_matchup_slices (id INTEGER PRIMARY KEY,"
+                        "slice_key TEXT NOT NULL,format TEXT,rank TEXT,period TEXT,coin TEXT,"
+                        "active INTEGER,planned_at TEXT,state TEXT,last_attempt_at TEXT,"
+                        "last_success_at TEXT,last_changed_at TEXT,consecutive_failures INTEGER,"
+                        "next_attempt_after TEXT,last_error TEXT,total_games INTEGER,"
+                        "archetypes INTEGER,cells INTEGER,content_hash TEXT,source_url TEXT,"
+                        "backend TEXT,request_credits INTEGER,payload_json TEXT)"
+                    )
+                    payload = json.dumps(
+                        {
+                            "total_games": 100,
+                            "archetypes": [
+                                {"archetype": "Маг", "class": "MAGE", "games": 100, "winrate": 50.0}
+                            ],
+                            "cells": [[0, 0, 50.0, 100]],
+                        },
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    )
+                    connection.execute(
+                        "INSERT INTO hsguru_matchup_slices VALUES (1,'one','standard','legend',"
+                        "'last_7_days','all',1,'2026-10-12','failed','2026-10-14','2026-10-13',"
+                        "'2026-10-13',2,NULL,'private fixture message',100,1,1,?,"
+                        "'private fixture URL','internal',0,?)",
+                        (hashlib.sha256(payload.encode()).hexdigest(), payload),
+                    )
+                elif table == "hsguru_matchup_runs":
+                    connection.execute(
+                        "CREATE TABLE hsguru_matchup_runs (id INTEGER PRIMARY KEY,"
+                        "started_at TEXT,finished_at TEXT,state TEXT,slices_planned INTEGER,"
+                        "slices_due INTEGER,attempted INTEGER,changed INTEGER,unchanged INTEGER,"
+                        "unavailable INTEGER,failed INTEGER,pages_free INTEGER,"
+                        "pages_scrape_do INTEGER,scrape_do_credits INTEGER,stop_reason TEXT)"
+                    )
+                    connection.execute(
+                        "INSERT INTO hsguru_matchup_runs VALUES (1,'2026-10-14','2026-10-14',"
+                        "'failed',1,1,1,0,0,0,1,1,0,0,'private fixture details')"
                     )
                 elif table == "hearthstone_patches":
                     connection.execute("CREATE TABLE hearthstone_patches (patch TEXT PRIMARY KEY, payload_json TEXT)")
@@ -342,6 +391,131 @@ class IncrementalShadowFixture(unittest.TestCase):
         self.merge()
         self.assertEqual(self.checkpoints().__len__(), len(PUBLIC_TABLES))
         self.assertTrue(all(self.table_count(table) == 1 for table in PUBLIC_TABLES))
+
+    def test_matchup_payload_preserves_last_good_data_and_excludes_internal_details(self) -> None:
+        self.sync()
+        data = json.loads(scalar("SELECT to_jsonb(m)::text FROM analytics.hsguru_matchup_slices m"))
+        self.assertEqual(data["last_success_at"], "2026-10-13")
+        self.assertEqual(data["last_attempt_at"], "2026-10-14")
+        self.assertEqual(data["state"], "failed")
+        self.assertEqual(data["payload_json"]["archetypes"][0]["archetype"], "Маг")
+        self.assertEqual(data["payload_json"]["cells"][0], [0, 0, 50.0, 100])
+        self.assertFalse({"last_error", "source_url", "backend", "next_attempt_after"} & data.keys())
+        run = json.loads(scalar("SELECT to_jsonb(r)::text FROM analytics.hsguru_matchup_runs r"))
+        self.assertEqual(run["failed"], 1)
+        self.assertNotIn("stop_reason", run)
+        self.assertNotIn("private fixture", json.dumps([data, run]))
+        self.sqlite("UPDATE hsguru_matchup_slices SET last_error='different internal message'")
+        self.sqlite("UPDATE hsguru_matchup_runs SET stop_reason='new internal details'")
+        report = self.sync()
+        self.assertEqual(report["rows_staged"], 0)
+        self.sqlite("UPDATE hsguru_matchup_slices SET active=0, state='ok'")
+        self.assertEqual(self.sync()["rows_staged"], 1)
+        self.assertEqual(scalar("SELECT active::text FROM analytics.hsguru_matchup_slices"), "0")
+        self.assertEqual(scalar("SELECT last_success_at FROM analytics.hsguru_matchup_slices"), "2026-10-13")
+
+    def test_incomplete_matchup_and_unexpected_public_columns_fail_closed(self) -> None:
+        self.sync()
+        initial = self.checkpoints()
+        self.sqlite("UPDATE hsguru_matchup_slices SET cells=99")
+        self.stage()
+        self.assertNotEqual(self.merge(check=False).returncode, 0)
+        self.assertEqual(self.checkpoints(), initial)
+        self.assertEqual(scalar("SELECT cells::text FROM analytics.hsguru_matchup_slices"), "1")
+        self.sqlite("UPDATE hsguru_matchup_slices SET cells=1")
+        self.sqlite("ALTER TABLE hsguru_matchup_slices ADD COLUMN local_notes TEXT")
+        self.sqlite("UPDATE hsguru_matchup_slices SET local_notes='do not mirror'")
+        self.assertEqual(self.sync()["rows_staged"], 0)
+        psql("ALTER TABLE analytics.hsguru_matchup_slices ADD COLUMN local_notes text;")
+        with self.assertRaisesRegex(RuntimeError, "mismatch"):
+            self.stage()
+
+    def test_bad_matchup_digest_missing_public_column_or_emptied_source_cannot_replace_rows(self) -> None:
+        self.sync()
+        initial = self.checkpoints()
+        checksum = scalar("SELECT content_hash FROM analytics.hsguru_matchup_slices")
+        self.sqlite("UPDATE hsguru_matchup_slices SET content_hash = ?", ("f" * 64,))
+        with self.assertRaisesRegex(RuntimeError, "content hash mismatch"):
+            self.stage()
+        self.assertEqual(self.checkpoints(), initial)
+        self.sqlite("UPDATE hsguru_matchup_slices SET content_hash = ?", (checksum,))
+        self.sqlite("DELETE FROM hsguru_matchup_slices")
+        with self.assertRaisesRegex(RuntimeError, "Refusing to erase"):
+            self.stage()
+        self.assertEqual(self.checkpoints(), initial)
+        self.sqlite("ALTER TABLE hsguru_matchup_slices RENAME COLUMN active TO unrecognized")
+        with self.assertRaisesRegex(RuntimeError, "Missing public column"):
+            self.stage()
+        self.assertEqual(self.checkpoints(), initial)
+        self.assertEqual(self.table_count("hsguru_matchup_slices"), 1)
+
+    def test_matchup_payload_does_not_copy_nested_private_values(self) -> None:
+        self.sync()
+        prior = self.checkpoints()
+        for bad in (
+            {"archetypes": [], "cells": [], "total_games": 0, "source_url": "private"},
+            {"archetypes": [{"notes": "private"}], "cells": [], "total_games": 0},
+            {"archetypes": [], "cells": [[0, 0, "private", 1]], "total_games": 1},
+            {"archetypes": [], "cells": [[0, 0, None, 1]], "total_games": 1},
+            {
+                "archetypes": [{"archetype": "foo", "class": "MAGE", "games": 5, "winrate": "private"}],
+                "cells": [],
+                "total_games": 5,
+            },
+        ):
+            with self.subTest(bad=bad):
+                payload = json.dumps(bad, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+                self.sqlite(
+                    "UPDATE hsguru_matchup_slices SET payload_json=?, content_hash=?",
+                    (payload, hashlib.sha256(payload.encode()).hexdigest()),
+                )
+                with self.assertRaisesRegex(RuntimeError, "HSGuru matchup"):
+                    self.stage()
+                self.assertEqual(self.checkpoints(), prior)
+
+    def test_large_matchup_rows_are_reconciled_individually(self) -> None:
+        self.sqlite(
+            "INSERT INTO hsguru_matchup_slices "
+            "(id,slice_key,format,rank,period,coin,active,planned_at,state)"
+            " VALUES (2,'two','standard','gold','last_7_days','all',1,'2026-10-12','pending')"
+        )
+        self.sync()
+        self.sqlite("UPDATE hsguru_matchup_slices SET state='failed' WHERE id=2")
+        delta = self.stage()
+        self.assertEqual(report_table(delta, "hsguru_matchup_slices")["rows_staged"], 1)
+        self.assertEqual(scalar("SELECT id FROM analytics_stage.hsguru_matchup_slices"), "2")
+        psql(
+            "UPDATE analytics_sync_stage.tables SET bucket_width=8192 WHERE table_name='hsguru_matchup_slices';"
+        )
+        self.assertIn("Invalid analytics chunk policy", self.merge(check=False).stderr)
+        self.sync()
+        self.sqlite("DELETE FROM hsguru_matchup_slices WHERE id=2")
+        self.assertEqual(self.sync()["rows_staged"], 0)
+        self.assertEqual(scalar("SELECT id FROM analytics.hsguru_matchup_slices"), "1")
+        self.assertEqual(scalar("SELECT state FROM analytics.hsguru_matchup_slices"), "failed")
+
+    def test_sqlite_authorizer_rejects_even_reading_private_matchup_columns(self) -> None:
+        connect = sqlite3.connect
+        private = {"last_error", "backend", "stop_reason", "source_url", "next_attempt_after", "local_notes"}
+        visited = set()
+
+        def authorize(action, table, column, _schema, _trigger):
+            if action == sqlite3.SQLITE_READ and table in self.module.PUBLIC_COLUMNS:
+                visited.add(table)
+                if column in private:
+                    return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        def limited(*args, **kwargs):
+            connection = connect(*args, **kwargs)
+            connection.set_authorizer(authorize)
+            return connection
+
+        self.sqlite("ALTER TABLE hsguru_matchup_runs ADD COLUMN local_notes TEXT")
+        with patch.object(self.module.sqlite3, "connect", limited):
+            self.sync()
+            self.assertEqual(self.sync()["rows_staged"], 0)
+        self.assertEqual(visited, set(self.module.PUBLIC_COLUMNS))
 
     def test_second_unchanged_run_stages_nothing_and_keeps_canonical_xmin(self) -> None:
         self.sync()
