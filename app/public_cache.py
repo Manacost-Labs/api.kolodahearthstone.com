@@ -53,6 +53,12 @@ def _no_store_path(path: str) -> bool:
 
 
 def _cacheable_path(path: str) -> bool:
+    if path.rstrip("/") == "/datasets/hsguru_meta_matrix":
+        from .phoenix_transport import enabled
+
+        if enabled():
+            # The handler checks the exact validated file, including deck-only updates.
+            return False
     if path.rstrip("/") in _TIME_SENSITIVE_HSGURU_PATHS:
         # Slice or catalog freshness can change without another publication.
         return False
@@ -107,6 +113,12 @@ _FETCHED_AT: dict[str, tuple[tuple[int, int, int, int], Any]] = {}
 _FETCHED_AT_LOCK = threading.Lock()
 
 
+def _read_fetched_at(source_id: str) -> str | None:
+    dataset = load_dataset(source_id)
+    value = dataset.get("fetched_at") if isinstance(dataset, dict) else None
+    return value if isinstance(value, str) else None
+
+
 def _dataset_fetched_at(source_id: str) -> Any:
     # The path of storage.dataset_path, without its directory creation: this
     # only reads metadata. Without a file, read through storage as before.
@@ -114,14 +126,14 @@ def _dataset_fetched_at(source_id: str) -> Any:
     try:
         stat = path.stat()
     except OSError:
-        return (load_dataset(source_id) or {}).get("fetched_at")
+        return _read_fetched_at(source_id)
     identity = (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
     key = str(path)
     with _FETCHED_AT_LOCK:
         cached = _FETCHED_AT.get(key)
     if cached and cached[0] == identity:
         return cached[1]
-    value = (load_dataset(source_id) or {}).get("fetched_at")
+    value = _read_fetched_at(source_id)
     with _FETCHED_AT_LOCK:
         _FETCHED_AT[key] = (identity, value)
     return value

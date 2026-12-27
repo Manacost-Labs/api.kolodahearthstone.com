@@ -557,3 +557,84 @@ def test_concurrent_matrix_readers_share_one_parse(matrix_views, monkeypatch):
         results = list(pool.map(lambda fn: fn()["meta"]["count"], [meta, catalog] * 3))
     assert results == [1, 2] * 3
     assert load.call_count == 1
+
+
+def test_raw_matrix_etag_tracks_same_date_replacements_and_corruption(matrix_views, monkeypatch):
+    import os
+    from starlette.testclient import TestClient
+    from app.main import app
+    from app import main
+
+    client = TestClient(app, raise_server_exceptions=False)
+    path, meta, _ = matrix_views
+    before = path.stat()
+    url = "/datasets/hsguru_meta_matrix"
+    initial = client.get(url)
+    assert initial.status_code == 200 and initial.headers.get("etag")
+    headers = {"If-None-Match": initial.headers["etag"]}
+    assert client.get(url, headers=headers).status_code == 304
+    data = initial.json()
+    assert data["fetched_at"] == CACHED_AT
+    assert meta()["data"]["items"][0]["archetype"] == "Mage"
+    new = path.with_suffix(".tmp")
+    new.write_text(path.read_text().replace("Mage", "Test"))
+    os.utime(new, ns=(before.st_atime_ns, before.st_mtime_ns))
+    new.replace(path)
+    updated = client.get(url, headers=headers)
+    assert updated.status_code == 200
+    assert updated.json()["data"]["structured"]["slices"][0]["rows"][0]["archetype"] == "Test"
+    assert updated.headers["etag"] != initial.headers["etag"]
+    assert updated.json()["fetched_at"] == CACHED_AT
+    headers = {"If-None-Match": updated.headers["etag"]}
+    # A conditional hit should skip serialization of a full 50 MB response.
+    monkeypatch.setattr(main, "public_dataset_payload", Mock(side_effect=AssertionError("full response")))
+    for method in (client.get, client.head):
+        hit = method(url, headers=headers)
+        assert hit.status_code == 304 and hit.content == b""
+        assert hit.headers["etag"] == updated.headers["etag"]
+    main.public_dataset_payload.assert_not_called()
+    for bad in ('{"source_id":"hsguru_meta_matrix","data":{}}', '{', '[]'):
+        path.write_text(bad)
+        failed = client.get(url, headers=headers)
+        assert failed.status_code == 503
+        assert "no-store" in failed.headers["Cache-Control"]
+        assert "etag" not in failed.headers
+
+
+def test_raw_matrix_never_serves_an_unvalidated_or_provisional_snapshot(matrix_views):
+    import json
+    from starlette.testclient import TestClient
+    from app.main import app
+
+    client = TestClient(app, raise_server_exceptions=False)
+    path, _, _ = matrix_views
+    data = json.loads(path.read_text())
+    url = "/datasets/hsguru_meta_matrix"
+    for bad in ({}, ["bogus"], {"source_id": matrix.SOURCE_ID, "data": {}}):
+        path.write_text(json.dumps(bad))
+        assert client.get(url).status_code == 503
+    data["data"]["structured"]["provisional"] = True
+    path.write_text(json.dumps(data))
+    assert client.get(url).status_code == 503
+
+
+def test_corrupt_matrix_cannot_break_unrelated_cache_keys(matrix_views):
+    from app.public_cache import _dataset_timestamp, _latest_dataset_timestamp
+
+    path, _, _ = matrix_views
+    path.write_text('["invalid"]')
+    assert _dataset_timestamp(matrix.SOURCE_ID) is None
+    assert isinstance(_latest_dataset_timestamp(), (str, type(None)))
+
+
+def test_matrix_readers_respect_a_disabled_source(matrix_views, monkeypatch):
+    from fastapi import HTTPException
+    from app import config
+
+    _, meta, catalog = matrix_views
+    assert meta()["meta"]["count"] == 1
+    monkeypatch.setattr(config, "source_operationally_enabled", lambda _: False)
+    for endpoint in (meta, catalog):
+        with pytest.raises(HTTPException) as exc:
+            endpoint()
+        assert exc.value.status_code == 503

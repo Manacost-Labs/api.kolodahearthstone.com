@@ -482,7 +482,7 @@ def valid_published_matrix(
         observed(dataset["fetched_at"])
         data = dataset["data"]["structured"]
         if (
-            data["type"] != SOURCE_ID or data["schema_version"] != 9
+            data["type"] != SOURCE_ID or data["schema_version"] != 9 or data.get("provisional")
             or data["fetched_at"] != dataset["fetched_at"]
             or any(type(data[k]) is not int for k in (
                 "cached_base_slice_count", "reused_base_slice_count",

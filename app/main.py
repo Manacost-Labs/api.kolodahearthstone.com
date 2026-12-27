@@ -41,6 +41,7 @@ from .graphql_api import canonical_graphql_router, graphql_router
 from .graphql_api.governance import GraphQLGovernanceMiddleware
 from .graphql_api.repository import close_graphql_repository
 from .http_observability import RequestObservabilityMiddleware, generic_server_error
+from . import phoenix_transport
 from .public_cache import PublicCacheMiddleware
 from .redis_cache import close_tiered_cache
 from .routers.api_tokens import router as api_tokens_router
@@ -1245,9 +1246,9 @@ def list_datasets() -> dict:
     }
 
 
-@app.head("/datasets/{source_id}", include_in_schema=False)
-@app.get("/datasets/{source_id}")
-def get_dataset(source_id: str, response: Response) -> dict:
+@app.head("/datasets/{source_id}", include_in_schema=False, response_model=dict)
+@app.get("/datasets/{source_id}", response_model=dict)
+def get_dataset(source_id: str, response: Response, request: Request) -> dict | Response:
     if source_id not in SOURCE_BY_ID:
         raise HTTPException(status_code=404, detail="Unknown source")
     from .dataset_publication_store import (
@@ -1278,6 +1279,34 @@ def get_dataset(source_id: str, response: Response) -> dict:
             dataset,
             publication_read=publication_read,
         )
+    if source_id == "hsguru_meta_matrix" and phoenix_transport.enabled():
+        from .parser_control import resolve_public_dataset
+        from .public_cache import PUBLIC_CACHE_CONTROL, _etag_matches, build_etag
+        from .routers.hsguru_meta import matrix_publication
+
+        current = matrix_publication()
+        if current is None:
+            raise HTTPException(
+                status_code=503, detail="No validated HSGuru matrix is available",
+                headers=_PUBLICATION_UNAVAILABLE_HEADERS,
+            )
+        revision, dataset = current
+        published = resolve_public_dataset(source_id, dataset)
+        if published is not dataset:
+            raise HTTPException(
+                status_code=404, detail="Stable dataset is not available yet",
+                headers=_PUBLICATION_UNAVAILABLE_HEADERS,
+            )
+        # Joining a new deck catalog updates the document without moving the
+        # observation clock. Bind the ETag to the verified file that was read.
+        etag = build_etag(
+            request.url.path, request.scope.get("query_string") or b"", str(revision)
+        )
+        headers = {"Cache-Control": PUBLIC_CACHE_CONTROL, "ETag": etag}
+        if _etag_matches(request.headers.get("if-none-match"), etag):
+            return Response(status_code=304, headers=headers)
+        response.headers.update(headers)
+        return public_dataset_payload(source_id, published)
     dataset = load_dataset(source_id)
     if dataset is None:
         status = load_status(source_id)

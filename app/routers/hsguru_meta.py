@@ -7,8 +7,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
 
-from .. import phoenix_transport as phoenix
-from ..config import data_dir
+from .. import config, phoenix_transport as phoenix
 from ..hsguru_decks import is_patch_period
 from ..hsguru_meta_matrix import (
     CATALOG_PERIODS,
@@ -31,32 +30,39 @@ _matrix_cache: tuple[tuple, dict[str, Any]] | None = None
 
 
 def _matrix_revision() -> tuple:
-    path = data_dir() / "datasets" / f"{SOURCE_ID}.json"
+    path = config.data_dir() / "datasets" / f"{SOURCE_ID}.json"
     s = path.stat()
     return path, s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
 
 
-def _published_matrix() -> dict[str, Any] | None:
-    """Share one validated 50 MB snapshot. Never cache status, age, or response objects."""
+def matrix_publication() -> tuple[tuple, dict[str, Any]] | None:
+    """Share one validated snapshot. Never cache status, age, or response objects."""
     global _matrix_cache
-    if not phoenix.enabled():
-        return load_dataset(SOURCE_ID)
+    if not config.source_operationally_enabled(SOURCE_ID):
+        return None
     with _matrix_lock:
         try:
             for _ in range(2):
                 revision = _matrix_revision()
                 if _matrix_cache is not None and _matrix_cache[0] == revision:
-                    return _matrix_cache[1]
+                    return _matrix_cache
                 _matrix_cache = None
                 data = load_dataset(SOURCE_ID)
                 if not valid_published_matrix(data, now=datetime.now(UTC)):
                     return None
                 if _matrix_revision() == revision:
                     _matrix_cache = revision, data
-                    return data
+                    return _matrix_cache
         except (OSError, ValueError, RecursionError):
             _matrix_cache = None
     return None
+
+
+def _published_matrix() -> dict[str, Any] | None:
+    if not phoenix.enabled():
+        return load_dataset(SOURCE_ID)
+    current = matrix_publication()
+    return current[1] if current else None
 
 
 def _publication_flags(dataset: dict[str, Any]) -> dict[str, bool]:

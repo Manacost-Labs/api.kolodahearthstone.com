@@ -478,6 +478,12 @@ curl -s "https://api.kolodahearthstone.com/datasets/hsreplay_battlegrounds_comps
 который не прошёл проверку, не учитывается как доступные данные при отказе.
 Без пригодного снимка оба запроса возвращают HTTP 503.
 
+Полный ответ `GET /datasets/hsguru_meta_matrix` проходит ту же проверку.
+Его `ETag` относится к версии файла. Обновление колод в каталоге меняет
+версию даже при неизменной дате статистики. При совпадении `If-None-Match`
+API возвращает HTTP 304 без повторной сериализации матрицы. Если чтение или
+проверка не удались, ответ HTTP 503 не кешируется.
+
 | Endpoint | Что возвращает |
 | --- | --- |
 | `GET /v1/hsguru/archetypes` | Каталог архетипов текущего окна; с `period=black_empire_ban` — окна Bans, с `period=patch_<версия>` — текущего патча HSGuru (номер не зашит: это патч последнего прогона матрицы, он же `meta.current_patch_period`; `null`, если отдельного каталога патча нет; предыдущий патч отвечает 422 с `allowed_periods`). Опубликованные окна — `meta.available_periods`. Фильтры: `format`, `q`, `min_games` (по умолчанию 10), `has_decks`, `sort`, `order`, `limit`, `offset` |
