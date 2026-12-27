@@ -766,11 +766,11 @@ def test_phoenix_page_refusal_keeps_snapshot_and_stops_queue(
     monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
     previous = {"fetched_at": old, "data": {"structured": {"marker": "test"}}}
     if old:
-        if source_id == brawl.SOURCE_ID:
-            seed = asyncio.run(runner(fetcher=RoutedFetcher(_brawl_route)))
-            assert seed["published"]
-            previous = load_dataset(source_id)
-            previous["fetched_at"] = previous["data"]["structured"]["fetched_at"] = old
+        route = _brawl_route if source_id == brawl.SOURCE_ID else _esports_route(datetime.now(UTC))
+        seed = asyncio.run(runner(fetcher=RoutedFetcher(route)))
+        assert seed["published"]
+        previous = load_dataset(source_id)
+        previous["fetched_at"] = previous["data"]["structured"]["fetched_at"] = old
         save_dataset(source_id, previous)
     calls = []
 

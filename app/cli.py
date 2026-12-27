@@ -2034,7 +2034,8 @@ def main(argv: list[str] | None = None) -> int:
             "legacy": LEGACY_SOURCE_ID,
         }
         selected = [parts[name] for name in dict.fromkeys(args.part or parts)]
-        results: dict[str, object] = {}
+        results: dict[str, dict[str, object]] = {}
+        batch_stop: str | None = None
         for source_id in selected:
             if args.scheduled:
                 from .parser_control import is_source_scheduled_enabled
@@ -2053,23 +2054,29 @@ def main(argv: list[str] | None = None) -> int:
                     continue
             refresh = REFRESHERS[source_id]
             # The weekly archive answers "skipped" while its snapshot is fresh.
-            options = (
-                {"force": True}
-                if source_id == LEGACY_SOURCE_ID and args.force_legacy
-                else {}
-            )
+            options: dict[str, object] = {}
+            if source_id == LEGACY_SOURCE_ID and args.force_legacy:
+                options["force"] = True
+            if batch_stop:
+                options["stop_reason"] = batch_stop
             results[source_id] = _run_pipeline_command_with_telemetry(
                 source_id,
                 lambda refresh=refresh, options=options: asyncio.run(refresh(**options)),
                 refresh_window_id=dedicated_refresh_window_id,
             )
+            reason = results[source_id].get("stop_reason")
+            if isinstance(reason, str) and reason.startswith("phoenix_") and phoenix.stop_fields(reason):
+                batch_stop = reason
         print(json.dumps(results, ensure_ascii=False, indent=2, default=str))
-        if all(
-            isinstance(item, dict) and item.get("ok") for item in results.values()
-        ):
+        if all(item.get("ok") for item in results.values()):
             return int(ExitCode.OK)
-        if any(
-            isinstance(item, dict) and item.get("ok") for item in results.values()
+        # A skipped archive is not evidence that an active part has data.
+        active = {k: v for k, v in results.items() if not v.get("skipped")}
+        if any(item.get("published") for item in active.values()):
+            return int(ExitCode.DEGRADED)
+        if args.scheduled and active and all(
+            _hsguru_refresh_exit(key, item, scheduled=True) == ExitCode.DEGRADED
+            for key, item in active.items()
         ):
             return int(ExitCode.DEGRADED)
         return int(ExitCode.ERROR)

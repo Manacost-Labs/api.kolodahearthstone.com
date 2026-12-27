@@ -40,8 +40,9 @@ from .hsguru_pages import (
     table_headers,
     text,
 )
+from .hsguru_publication import cached_data
 from .source_state import SourceState
-from .storage import load_dataset, save_dataset, save_status
+from .storage import save_dataset, save_status
 
 TOURNAMENTS_SOURCE_ID = "hsguru_esports_tournaments"
 POINTS_SOURCE_ID = "hsguru_esports_points"
@@ -452,11 +453,13 @@ def _reusable(previous: dict[str, Any] | None, now: datetime) -> bool:
 
 
 def _previous_tournaments() -> dict[str, dict[str, Any]]:
-    dataset = load_dataset(TOURNAMENTS_SOURCE_ID) or {}
-    structured = (dataset.get("data") or {}).get("structured") or {}
+    prior = cached_data(TOURNAMENTS_SOURCE_ID, checked_at=datetime.now(UTC).isoformat())
+    tournaments = (prior or {}).get("tournaments")
+    if not isinstance(tournaments, list):
+        return {}
     return {
         str(item.get("tournament_id")): item
-        for item in structured.get("tournaments") or []
+        for item in tournaments
         if isinstance(item, dict) and item.get("tournament_id")
     }
 
@@ -494,7 +497,7 @@ async def collect_tournaments(reader: PageReader) -> dict[str, Any]:
                 "tags": item["tags"],
                 "kind": "community",
             }
-    previous = _previous_tournaments()
+    previous = _previous_tournaments() if candidates else {}
     reused: list[dict[str, Any]] = []
     pending: list[dict[str, Any]] = []
     for tournament_id, tournament in candidates.items():
@@ -750,15 +753,53 @@ def _rows_total(source_id: str, structured: dict[str, Any]) -> int:
     )
 
 
-def _publishable(source_id: str, structured: dict[str, Any]) -> bool:
+def _usable_rows(source_id: str, data: dict[str, Any]) -> int:
+    """Individual boards can be empty, but a header alone is never a snapshot."""
+    missing = data.get("missing")
+    if not isinstance(missing, list):
+        return 0
     if source_id == TOURNAMENTS_SOURCE_ID:
-        return (
-            bool(structured.get("tournaments"))
-            and "tour_stops" not in structured["missing"]
-        )
+        items = data.get("tournaments")
+        if (
+            "tour_stops" in missing
+            or not isinstance(items, list)
+            or not all(isinstance(t, dict) and t.get("tournament_id") and t.get("name")
+                       for t in items)
+        ):
+            return 0
+        return len(items)
     if source_id == POINTS_SOURCE_ID:
-        return bool(structured.get("seasons"))
-    return bool((structured.get("mt_stats") or {}).get("rows"))
+        tables = data.get("seasons")
+        if not isinstance(tables, list) or not all(
+            isinstance(t, dict) and t.get("season") and t.get("leaderboard") for t in tables
+        ):
+            return 0
+    else:
+        stats = data.get("mt_stats")
+        qualifiers = data.get("qualifier_stats", [])
+        points = data.get("mt_points", [])
+        if (
+            not isinstance(stats, dict) or not stats.get("rows")
+            or not isinstance(qualifiers, list) or not isinstance(points, list)
+        ):
+            return 0
+        tables = [stats, *qualifiers, *points]
+    total = 0
+    for table in tables:
+        rows = table.get("rows") if isinstance(table, dict) else None
+        if not isinstance(rows, list) or not all(
+            isinstance(r, dict) and isinstance(r.get("player"), dict) and r["player"]
+            for r in rows
+        ):
+            return 0
+        total += len(rows)
+    return total
+
+
+def _cached_rows(source_id: str, checked_at: str) -> tuple[str | None, int]:
+    data = cached_data(source_id, checked_at=checked_at)
+    count = _usable_rows(source_id, data) if data else 0
+    return (data["fetched_at"], count) if data and count else (None, 0)
 
 
 def _publish(
@@ -768,10 +809,10 @@ def _publish(
     acquisition = reader.summary()
     structured["acquisition"] = acquisition
     stop = phoenix.stop_fields(reader.stop_reason)
-    published = not stop and _publishable(source_id, structured)
-    previous = load_dataset(source_id) or {}
-    observed_at = structured["fetched_at"] if published else previous.get("fetched_at")
+    published = not stop and bool(_usable_rows(source_id, structured))
     if published:
+        observed_at = structured["fetched_at"]
+        cached_count = 0
         save_dataset(
             source_id,
             {
@@ -786,6 +827,8 @@ def _publish(
                 "data": {"structured": structured},
             },
         )
+    else:
+        observed_at, cached_count = _cached_rows(source_id, finished_at)
     missing = list(structured.get("missing") or [])
     state = (
         SourceState.OK
@@ -795,6 +838,13 @@ def _publish(
         else SourceState.FETCH_ERROR
     )
     rows = _rows_total(source_id, structured)
+    outcome = {
+        "serving_cached_dataset": cached_count > 0,
+        "rows_total": rows if published else cached_count,
+        **stop,
+    }
+    if not published and not stop:
+        outcome["failure_reason_code"] = "unavailable" if missing else "contract"
     save_status(
         source_id,
         {
@@ -806,16 +856,14 @@ def _publish(
             "fetched_at": observed_at,
             "http_status": 200 if published else None,
             "backend": phoenix.backend(),
-            "rows_total": rows,
             "detail": (
                 f"{source_id}: {rows} rows, {len(missing)} missing, pages "
                 f"{acquisition['pages_ok']} ok / {acquisition['pages_failed']} failed, "
                 f"{phoenix.backend()} credits {acquisition['scrape_do_credits']}"
             ),
-            "serving_cached_dataset": not published and bool(previous),
             "last_refresh_state": str(state),
             "last_refresh_at": finished_at,
-            **stop,
+            **outcome,
         },
     )
     return {
@@ -824,41 +872,48 @@ def _publish(
         "published": published,
         "source_id": source_id,
         "fetched_at": observed_at,
-        **stop,
+        **outcome,
         "rows": rows,
         "missing": missing[:50],
         "acquisition": acquisition,
     }
 
 
+def _fresh_archive(now: datetime) -> tuple[str, int] | None:
+    observed, count = _cached_rows(LEGACY_SOURCE_ID, now.isoformat())
+    if observed and now - datetime.fromisoformat(observed) < LEGACY_MAX_AGE:
+        return observed, count
+    return None
+
+
 def legacy_is_fresh(now: datetime | None = None) -> bool:
-    dataset = load_dataset(LEGACY_SOURCE_ID) or {}
-    fetched = _parse_time(dataset.get("fetched_at"))
-    return bool(fetched and (now or datetime.now(UTC)) - fetched < LEGACY_MAX_AGE)
+    return _fresh_archive(now or datetime.now(UTC)) is not None
 
 
 async def refresh_hsguru_esports_tournaments(
-    *, fetcher: PageFetcher | None = None
+    *, fetcher: PageFetcher | None = None, stop_reason: str | None = None
 ) -> dict[str, Any]:
-    reader = PageReader(TOURNAMENTS_SOURCE_ID, fetcher=fetcher)
+    reader = PageReader(TOURNAMENTS_SOURCE_ID, fetcher=fetcher, stop_reason=stop_reason)
     structured = await collect_tournaments(reader)
     return _publish(TOURNAMENTS_SOURCE_ID, TOUR_STOPS_URL, structured, reader)
 
 
 async def refresh_hsguru_esports_points(
-    *, fetcher: PageFetcher | None = None
+    *, fetcher: PageFetcher | None = None, stop_reason: str | None = None
 ) -> dict[str, Any]:
-    reader = PageReader(POINTS_SOURCE_ID, fetcher=fetcher)
+    reader = PageReader(POINTS_SOURCE_ID, fetcher=fetcher, stop_reason=stop_reason)
     structured = await collect_points(reader)
     structured.setdefault("fetched_at", datetime.now(UTC).isoformat())
     return _publish(POINTS_SOURCE_ID, POINTS_URL, structured, reader)
 
 
 async def refresh_hsguru_esports_legacy(
-    *, fetcher: PageFetcher | None = None, force: bool = False
+    *, fetcher: PageFetcher | None = None, force: bool = False, stop_reason: str | None = None
 ) -> dict[str, Any]:
-    if not force and legacy_is_fresh():
+    if not force and (archive := _fresh_archive(datetime.now(UTC))):
         return {
+            "fetched_at": archive[0],
+            "rows_total": archive[1],
             "ok": True,
             "state": str(SourceState.OK),
             "published": False,
@@ -866,7 +921,7 @@ async def refresh_hsguru_esports_legacy(
             "reason": "archive_fresh",
             "source_id": LEGACY_SOURCE_ID,
         }
-    reader = PageReader(LEGACY_SOURCE_ID, fetcher=fetcher)
+    reader = PageReader(LEGACY_SOURCE_ID, fetcher=fetcher, stop_reason=stop_reason)
     structured = await collect_legacy(reader)
     return _publish(LEGACY_SOURCE_ID, LEGACY_MT_STATS_URL, structured, reader)
 
