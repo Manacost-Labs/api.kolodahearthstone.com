@@ -231,3 +231,103 @@ def test_reader_does_not_mutate_a_stored_distribution(stored, monkeypatch):
         ][0]
         == original
     )
+
+
+def test_raw_dataset_must_not_serve_corrupt_slices_or_old_tag(stored):
+    from starlette.testclient import TestClient
+
+    from app.main import app
+
+    mod, _, specs, path, _ = stored
+    client = TestClient(app, raise_server_exceptions=False)
+    endpoint = "/datasets/" + mod.SOURCE_ID
+    saved = client.get(endpoint)
+    assert saved.status_code == 200 and saved.headers.get("etag")
+    old = {"If-None-Match": saved.headers["etag"]}
+    for method in (client.get, client.head):
+        hit = method(endpoint, headers=old)
+        assert hit.status_code == 304 and hit.content == b""
+    doc = load_dataset(mod.SOURCE_ID)
+    first = doc["data"]["structured"]["slices"][specs[0].key]
+    first["rows"][0]["pick_rate"] = 5.67891
+    first["content_hash"] = mod.content_hash(first["rows"])
+    path.write_text(json.dumps(doc))
+    updated = client.get(endpoint, headers=old)
+    assert updated.status_code == 200
+    assert updated.headers["etag"] != saved.headers["etag"]
+    assert updated.json()["fetched_at"] == saved.json()["fetched_at"]
+    first["count"] += 1
+    for damaged in (json.dumps(doc), "{", "[]", "false"):
+        path.write_text(damaged)
+        for method in (client.get, client.head):
+            response = method(endpoint, headers={"If-None-Match": "*"})
+            assert response.status_code == 503
+            assert "no-store" in response.headers["cache-control"]
+            assert "etag" not in response.headers
+
+
+def test_raw_rejects_an_invalid_clock_but_individual_valid_slices_stay_available(
+    stored,
+):
+    from starlette.testclient import TestClient
+
+    from app.main import app
+
+    mod, _, _, path, _ = stored
+    client = TestClient(app, raise_server_exceptions=False)
+    dataset = load_dataset(mod.SOURCE_ID)
+    dataset["fetched_at"] = dataset["data"]["structured"]["fetched_at"] = (
+        LATER.isoformat()
+    )
+    path.write_text(json.dumps(dataset))
+    response = client.get("/datasets/" + mod.SOURCE_ID)
+    assert (
+        response.status_code == 503 and "no-store" in response.headers["cache-control"]
+    )
+    assert len(mod.available_slices()) == 2
+
+
+def test_raw_respects_policy_and_does_not_replace_earlier_publication(
+    stored, monkeypatch
+):
+    from starlette.testclient import TestClient
+
+    from app import parser_control
+    from app.main import app
+
+    mod, _, _, path, _ = stored
+    client = TestClient(app, raise_server_exceptions=False)
+    url = "/datasets/" + mod.SOURCE_ID
+    previous = load_dataset(mod.SOURCE_ID)
+    old = client.get(url)
+    assert old.status_code == 200
+    dataset = deepcopy(previous)
+    dataset["data"]["structured"]["slices"] = {}
+    path.write_text(json.dumps(dataset))
+    monkeypatch.setattr(parser_control, "resolve_public_dataset", lambda *_: previous)
+    assert client.get(url).json() == old.json()
+    monkeypatch.setattr(parser_control, "resolve_public_dataset", lambda *_: None)
+    response = client.get(url, headers={"If-None-Match": "*"})
+    assert response.status_code == 404 and "etag" not in response.headers
+
+
+def test_selected_slice_rejects_invalid_data_and_keeps_healthy_sibling(stored):
+    from starlette.testclient import TestClient
+
+    from app.main import app
+
+    mod, _, (first, second), path, _ = stored
+    client = TestClient(app, raise_server_exceptions=False)
+    endpoint = "/v1/battlegrounds/" + (
+        "heroes/stats" if mod == heroes else "timewarped"
+    )
+    dataset = load_dataset(mod.SOURCE_ID)
+    dataset["data"]["structured"]["slices"][first.key]["content_hash"] = "0" * 16
+    path.write_text(json.dumps(dataset))
+    response = client.get(endpoint, params={"mmr": first.mmr, "period": first.period})
+    assert response.status_code == 503 and "etag" not in response.headers
+    remaining = client.get(endpoint + "/slices")
+    assert remaining.status_code == 200
+    assert [(s["mmr"], s["period"]) for s in remaining.json()["data"]] == [
+        (second.mmr, second.period)
+    ]

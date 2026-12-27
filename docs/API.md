@@ -1474,6 +1474,22 @@ analytics-запроса HSReplay. Каждый отдаёт сразу все �
 GraphQL: `battlegroundMinionStats(minion, mmrPercentile, timeRange, compositionId)`
 возвращает тот же объект, что `data` REST, из зеркала PostgreSQL.
 
+## Проверка сохранённой статистики героев и искажённых карт
+
+Для `hsreplay_battlegrounds_hero_stats` и `hsreplay_battlegrounds_timewarped`
+после ошибки допускается выдача ранее полученного среза с прежней датой.
+Сверяются тип документа, MMR, интервал, число строк, контрольная сумма,
+состав полей и диапазоны значений. Дата среза должна содержать часовой пояс
+и укладываться во время публикации.
+
+`GET /v1/battlegrounds/heroes/stats` и `GET /v1/battlegrounds/timewarped`
+возвращают HTTP 503 для повреждённого среза. Остальные проверенные срезы остаются
+доступны, в том числе через списки `/slices`. Возраст определяется по времени
+получения соответствующего среза. В режиме Phoenix общий маршрут
+`GET /datasets/{source_id}` проверяет весь документ, выбранный политикой публикации.
+При повреждении он отвечает HTTP 503 с `Cache-Control: no-store`. Изменение
+содержимого при прежней дате меняет `ETag` для полного и для отдельных отчётов.
+
 ## HSReplay Battlegrounds Timewarped Cards
 
 Источник `hsreplay_battlegrounds_timewarped` (pipeline) — статистика

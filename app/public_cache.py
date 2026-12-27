@@ -8,6 +8,7 @@ from urllib.parse import parse_qs
 from starlette.datastructures import MutableHeaders
 from starlette.requests import Request
 
+from . import bg_slice_cache
 from .config import data_dir
 from .sources import SOURCES
 from .storage import load_dataset
@@ -53,11 +54,14 @@ def _no_store_path(path: str) -> bool:
 
 
 def _cacheable_path(path: str) -> bool:
-    if path.rstrip("/") == "/datasets/hsguru_meta_matrix":
+    if path.startswith("/datasets/") and (
+        path.rstrip("/") == "/datasets/hsguru_meta_matrix"
+        or path.removeprefix("/datasets/").rstrip("/") in bg_slice_cache.SOURCE_IDS
+    ):
         from .phoenix_transport import enabled
 
         if enabled():
-            # The handler checks the exact validated file, including deck-only updates.
+            # These handlers bind conditional responses to the validated document.
             return False
     if path.rstrip("/") in _TIME_SENSITIVE_HSGURU_PATHS:
         # Slice or catalog freshness can change without another publication.

@@ -21,6 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import bg_slice_cache
 from .api_token_limits import ApiTokenLimitsMiddleware
 from .api_tokens import (
     ApiTokenError,
@@ -1246,6 +1247,48 @@ def list_datasets() -> dict:
     }
 
 
+def _bg_slice_document(source_id: str, request: Request) -> Response:
+    """Verify the exact BG file selected by publication policy, then answer GET or HEAD."""
+    from hashlib import sha256
+
+    from fastapi.responses import JSONResponse
+
+    from .parser_control import resolve_public_dataset
+    from .public_cache import PUBLIC_CACHE_CONTROL, _etag_matches, build_etag
+
+    unavailable = HTTPException(
+        status_code=503,
+        detail="No validated Battlegrounds document is available",
+        headers=_PUBLICATION_UNAVAILABLE_HEADERS,
+    )
+    try:
+        dataset = load_dataset(source_id)
+    except (ValueError, RecursionError, OSError) as exc:
+        raise unavailable from exc
+    if dataset is not None and not isinstance(dataset, dict):
+        raise unavailable
+    published = resolve_public_dataset(source_id, dataset) if dataset is not None else None
+    if published is None:
+        raise HTTPException(
+            status_code=404, detail="Stable dataset is not available yet",
+            headers=_PUBLICATION_UNAVAILABLE_HEADERS,
+        )
+    if not bg_slice_cache.valid_document(source_id, published):
+        raise unavailable
+    try:
+        document = JSONResponse(public_dataset_payload(source_id, published))
+    except (ValueError, TypeError, RecursionError, OverflowError) as exc:
+        raise unavailable from exc
+    etag = build_etag(
+        request.url.path, request.scope.get("query_string") or b"", sha256(document.body).hexdigest()
+    )
+    headers = {"Cache-Control": PUBLIC_CACHE_CONTROL, "ETag": etag}
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    document.headers.update(headers)
+    return document
+
+
 @app.head("/datasets/{source_id}", include_in_schema=False, response_model=dict)
 @app.get("/datasets/{source_id}", response_model=dict)
 def get_dataset(source_id: str, response: Response, request: Request) -> dict | Response:
@@ -1279,6 +1322,8 @@ def get_dataset(source_id: str, response: Response, request: Request) -> dict | 
             dataset,
             publication_read=publication_read,
         )
+    if source_id in bg_slice_cache.SOURCE_IDS and phoenix_transport.enabled():
+        return _bg_slice_document(source_id, request)
     if source_id == "hsguru_meta_matrix" and phoenix_transport.enabled():
         from .parser_control import resolve_public_dataset
         from .public_cache import PUBLIC_CACHE_CONTROL, _etag_matches, build_etag

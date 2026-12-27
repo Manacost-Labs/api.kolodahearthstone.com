@@ -112,3 +112,27 @@ def published(
             except OSError:
                 break
         return {}
+
+
+SOURCE_IDS = frozenset(
+    {
+        "hsreplay_battlegrounds_hero_stats",
+        "hsreplay_battlegrounds_timewarped",
+    }
+)
+
+
+def valid_document(source_id: str, publication: dict[str, Any]) -> bool:
+    """A raw document is indivisible. A single-slice reader can still use good siblings."""
+    from . import hsreplay_bg_hero_stats as heroes
+    from . import hsreplay_bg_timewarped as warp
+
+    if source_id not in SOURCE_IDS:
+        return False
+    mod = heroes if source_id == heroes.SOURCE_ID else warp
+    valid = mod._stored_slices(publication)
+    return (
+        bool(valid)
+        and len(valid) == len(publication["data"]["structured"]["slices"])
+        and newest(valid) == publication["fetched_at"]
+    )
