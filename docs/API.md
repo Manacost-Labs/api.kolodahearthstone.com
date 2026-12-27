@@ -1746,6 +1746,11 @@ curl -s "https://api.kolodahearthstone.com/api/bg/heroes?mode=duos" | jq .
 сбрасывает её. Для ответов этих маршрутов, зависящих от возраста и доступности
 копий, действует `Cache-Control: no-store`.
 
+Для `GET` и `HEAD` исходных документов `hsreplay_battlegrounds_hero_details` и
+`hsreplay_battlegrounds_heroes` применяются те же проверки. Условный запрос
+получает HTTP 304 только после проверки выбранной публикации. При повреждении
+документа API возвращает HTTP 503 без кеширования.
+
 Пакет деталей пересобирается дважды в неделю, а список героев
 `hsreplay_battlegrounds_heroes` — ежедневно. Поэтому в solo-списке числа
 списка (`tier`, `pick_rate`, `pick_rate_value`, `avg_placement`,

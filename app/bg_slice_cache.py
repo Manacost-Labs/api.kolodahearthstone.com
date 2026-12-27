@@ -118,6 +118,8 @@ SOURCE_IDS = frozenset(
     {
         "hsreplay_battlegrounds_hero_stats",
         "hsreplay_battlegrounds_timewarped",
+        "hsreplay_battlegrounds_hero_details",
+        "hsreplay_battlegrounds_heroes",
     }
 )
 
@@ -129,6 +131,12 @@ def valid_document(source_id: str, publication: dict[str, Any]) -> bool:
 
     if source_id not in SOURCE_IDS:
         return False
+    from . import hsreplay_bg_hero_details as details
+
+    if source_id == details.SOURCE_ID:
+        return details._validated_snapshot(publication) is not None
+    if source_id == details.HEROES_SOURCE_ID:
+        return details.validated_daily_list(publication) is not None
     mod = heroes if source_id == heroes.SOURCE_ID else warp
     valid = mod._stored_slices(publication)
     return (

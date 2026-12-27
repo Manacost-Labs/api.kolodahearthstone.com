@@ -378,3 +378,56 @@ def test_accept_the_distinct_fetcher_and_mirror_envelopes(local, layout):
         data["data"]["structured"]["source"]["status"] = 403
     store(details.HEROES_SOURCE_ID, data)
     assert details.list_bg_heroes()["count"] == (35 if layout in {"daily", "mirror"} else 0)
+
+
+@pytest.mark.parametrize("sid", [details.SOURCE_ID, details.HEROES_SOURCE_ID])
+def test_raw_documents_and_conditional_responses_respect_the_same_contract(local, sid):
+    from app.main import app
+    from app.storage import dataset_path
+    from starlette.testclient import TestClient
+
+    bundle = sid == details.SOURCE_ID
+    doc = snapshot() if bundle else daily_fixture()
+    store(sid, doc)
+    url = "/datasets/" + sid
+    client = TestClient(app, raise_server_exceptions=False)
+    first = client.get(url)
+    assert first.status_code == 200 and first.headers.get("etag")
+    old = {"If-None-Match": first.headers["etag"]}
+    for method in (client.get, client.head):
+        assert method(url, headers=old).status_code == 304
+    data = doc["data"]["structured"]
+    data["heroes"][0]["hero"] = "Valid correction"
+    store(sid, doc)
+    changed = client.get(url, headers=old)
+    assert changed.status_code == 200 and changed.headers["etag"] != old["If-None-Match"]
+    assert changed.json()["fetched_at"] == doc["fetched_at"]
+    if bundle:
+        data["details"]["101"]["hero"]["dbfId"] = 102
+    else:
+        data["heroes"][0]["dbfId"] = -1
+    store(sid, doc)
+    for broken in (False, True):
+        if broken:
+            dataset_path(sid).write_text("{")
+        for method in (client.get, client.head):
+            response = method(url, headers={"If-None-Match": "*"})
+            assert response.status_code == 503
+            assert "no-store" in response.headers["cache-control"]
+            assert "etag" not in response.headers
+
+
+def test_composition_projection_is_immutable_to_callers_and_refuses_a_bad_replacement(local, monkeypatch):
+    from app.storage import dataset_path
+
+    monkeypatch.setattr(details, "_card", lambda dbf: {"id": f"HERO_{dbf}"})
+    data = snapshot()
+    store(details.SOURCE_ID, data)
+    first = details.list_bg_hero_compositions()
+    assert first["count"] == 35
+    first["heroes"].clear()
+    assert len(details.list_bg_hero_compositions()["heroes"]) == 35
+    dataset_path(details.SOURCE_ID).write_text("{")
+    assert details.list_bg_hero_compositions()["count"] == 0
+    store(details.SOURCE_ID, data)
+    assert details.list_bg_hero_compositions()["count"] == 35

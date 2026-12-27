@@ -964,7 +964,13 @@ def _preserve_bg_hero_details_after_failure(
 
 def _checked_daily_list() -> dict[str, Any] | None:
     try:
-        dataset = load_dataset(HEROES_SOURCE_ID)
+        return validated_daily_list(load_dataset(HEROES_SOURCE_ID))
+    except (OSError, ValueError, RecursionError, OverflowError):
+        return None
+
+
+def validated_daily_list(dataset: Any) -> dict[str, Any] | None:
+    try:
         if not isinstance(dataset, dict) or not isinstance(dataset.get("data"), dict):
             return None
         structured = dataset["data"].get("structured")
@@ -1300,8 +1306,13 @@ def _composition_types() -> tuple[dict[int, str], str | None]:
         dataset = load_dataset(COMPOSITIONS_SOURCE_ID) or {}
     except (OSError, UnicodeError, ValueError):
         return {}, None
-    structured = (dataset.get("data") or {}).get("structured") or {}
-    if not isinstance(structured, dict) or structured.get("type") != "bg_compositions":
+    if not isinstance(dataset, dict) or not isinstance(dataset.get("data"), dict):
+        return {}, None
+    structured = dataset["data"].get("structured")
+    if (
+        not isinstance(structured, dict) or structured.get("type") != "bg_compositions"
+        or not isinstance(structured.get("compositions"), list)
+    ):
         return {}, None
     types: dict[int, str] = {}
     for row in structured.get("compositions") or []:
@@ -1330,15 +1341,23 @@ def _file_revision(source_id: str) -> tuple[str, int, int, int, int, int] | None
 def list_bg_hero_compositions() -> dict[str, Any]:
     """Compact per-hero composition statistics of the stored detail bundle.
 
-    The bundle is ~18 MB of JSON; the projection is cached per file revision
-    so that only the first request after a publication parses it.
+    Only the first reader of a new publication parses the complete bundle.
     """
 
-    key = (_file_revision(SOURCE_ID), _file_revision(COMPOSITIONS_SOURCE_ID))
     with _hero_compositions_lock:
+        key = (_file_revision(SOURCE_ID), _file_revision(COMPOSITIONS_SOURCE_ID))
         cached = _hero_compositions_cache.get(key)
-    if cached is not None:
-        return cached
+        if cached is None:
+            cached = _project_compositions()
+            _hero_compositions_cache.clear()
+            if key[0] and cached["count"] and key == (
+                _file_revision(SOURCE_ID), _file_revision(COMPOSITIONS_SOURCE_ID),
+            ):
+                _hero_compositions_cache[key] = cached
+    return deepcopy(cached)
+
+
+def _project_compositions() -> dict[str, Any]:
     payload = load_bg_hero_details()
     types, tribes_fetched_at = _composition_types()
     rows: list[dict[str, Any]] = []
@@ -1389,9 +1408,6 @@ def list_bg_hero_compositions() -> dict[str, Any]:
         "tribes_fetched_at": tribes_fetched_at,
         "heroes": rows,
     }
-    with _hero_compositions_lock:
-        _hero_compositions_cache.clear()
-        _hero_compositions_cache[key] = result
     return result
 
 
