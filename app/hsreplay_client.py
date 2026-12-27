@@ -6,7 +6,8 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
@@ -41,7 +42,7 @@ from .refresh_context import (
     set_cached_hsreplay_json,
 )
 from .refresh_log import log_action
-from . import phoenix_transport, provider_usage
+from . import phoenix_account_pause, phoenix_transport, provider_usage
 from .scrape_do_backend import ScrapeDoContentError, ScrapeDoRequestError, scrape_url
 from .scrape_do_budget import ScrapeDoBudgetExceeded
 from .scrapers.curl_impersonate import guarded_curl_get
@@ -137,9 +138,6 @@ class _HsReplayTransportState:
     phoenix_gates: dict[bool, asyncio.Lock] = field(default_factory=dict)
     phoenix_stops: dict[bool, phoenix_transport.BatchStop] = field(default_factory=dict)
     source_json_transports: dict[str, set[str]] = field(default_factory=dict)
-    pending_target_headers: dict[tuple[str, str], dict[str, str]] = field(
-        default_factory=dict
-    )
     # Cost is authoritative only after the provider responds. Keep exactly one
     # physical call in flight so concurrent responses cannot overshoot the
     # refresh stop threshold together.
@@ -278,6 +276,8 @@ def _record_json_transport(
         )
         if target_headers:
             state.json_cache_target_headers[cache_key] = dict(target_headers)
+        else:
+            state.json_cache_target_headers.pop(cache_key, None)
 
 
 def _safe_target_headers(headers: Mapping[str, object] | None) -> dict[str, str]:
@@ -298,26 +298,39 @@ def _safe_target_headers(headers: Mapping[str, object] | None) -> dict[str, str]
     return safe
 
 
+# Different cache keys may fetch the same (source, URL) concurrently. A
+# worker thread or child task inherits its caller's response capture, but a
+# cancelled request must never leave evidence for the next channel or poll.
+_response_headers: ContextVar[dict[tuple[str, str], dict[str, str]] | None] = ContextVar(
+    "hsreplay_response_headers", default=None
+)
+
+
+@contextmanager
+def _capture_response_headers() -> Iterator[None]:
+    token = _response_headers.set({})
+    try:
+        yield
+    finally:
+        _response_headers.reset(token)
+
+
 def _record_pending_target_headers(
     source_id: str,
     url: str,
     headers: Mapping[str, object] | None,
 ) -> None:
-    safe = _safe_target_headers(headers)
-    if not safe:
-        return
-    state = _current_transport_state()
-    with state.lock:
-        state.pending_target_headers[(source_id, url)] = safe
+    capture = _response_headers.get()
+    if capture is not None:
+        capture[(source_id, url)] = _safe_target_headers(headers)
 
 
 def _take_pending_target_headers(
     source_id: str,
     url: str,
 ) -> dict[str, str]:
-    state = _current_transport_state()
-    with state.lock:
-        return state.pending_target_headers.pop((source_id, url), {})
+    capture = _response_headers.get()
+    return capture.pop((source_id, url), {}) if capture is not None else {}
 
 
 def get_hsreplay_json_target_headers(cache_key: str) -> dict[str, str]:
@@ -987,6 +1000,12 @@ def _markdown_channel_urls(page_url: str) -> list[tuple[str, str]]:
 
 async def _fetch_phoenix_json_body(url: str, source_id: str) -> str:
     """Stop queued reads on a provider refusal, including distinct cache keys."""
+    # Direct body readers also need the current 202 response's retry delay.
+    with _capture_response_headers() if _response_headers.get() is None else nullcontext():
+        return await _read_phoenix_json(url, source_id)
+
+
+async def _read_phoenix_json(url: str, source_id: str) -> str:
     state = _current_transport_state()
     account = phoenix_transport.requires_account(url)
     with state.lock:
@@ -1005,6 +1024,8 @@ async def _fetch_phoenix_json_body(url: str, source_id: str) -> str:
                 with state.lock:
                     state.phoenix_stops[account] = stop
             raise
+        if not account:
+            _record_pending_target_headers(source_id, url, dict(page.json_timing))
         if page.status_code == 202:
             pending = _take_pending_target_headers(source_id, url)
             raise _HsReplayQueryStillProcessing(pending.get("retry-after"))
@@ -1247,7 +1268,19 @@ async def _fetch_hsreplay_json_serialized(
             )
         except _HsReplayQueryStillProcessing as exc:
             delay = _query_processing_delay(exc.retry_after)
-            will_retry = attempt < attempts and _reserve_query_processing_wait(delay)
+            # Do not shorten a server's requested wait to fit the poll cap.
+            # Budget exhaustion defers just this query to the next refresh.
+            requested = (
+                phoenix_account_pause.seconds(exc.retry_after)
+                if phoenix_transport.supports(api_url)
+                else 0
+            )
+            delay = max(delay, requested)
+            will_retry = (
+                attempt < attempts
+                and requested <= _MAX_QUERY_PROCESSING_RETRY_AFTER_SECONDS
+                and _reserve_query_processing_wait(delay)
+            )
             log_action(
                 (
                     "api.upstream_processing.retry"
@@ -1334,16 +1367,14 @@ async def _fetch_hsreplay_json_channels(
         if not proxy_backed:
             independent_channel_attempted = True
         try:
-            body = await _fetch_body_with_proxy_probe_gate(
-                label,
-                fetch_url,
-                source_id=source_id,
-                proxy_backed=proxy_backed,
-            )
-            target_headers = _take_pending_target_headers(
-                source_id,
-                fetch_url,
-            )
+            with _capture_response_headers():
+                body = await _fetch_body_with_proxy_probe_gate(
+                    label,
+                    fetch_url,
+                    source_id=source_id,
+                    proxy_backed=proxy_backed,
+                )
+                target_headers = _take_pending_target_headers(source_id, fetch_url)
             payload = extract_json_payload(body)
             if is_hsreplay_query_processing(payload):
                 # Every channel reaches the same HSReplay query worker, so a

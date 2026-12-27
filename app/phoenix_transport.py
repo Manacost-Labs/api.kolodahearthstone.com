@@ -12,6 +12,8 @@ import threading
 import time
 from collections.abc import Awaitable, Iterable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import format_datetime
 from time import monotonic
 from typing import TypeVar
 from urllib.parse import parse_qs, urlsplit
@@ -297,6 +299,30 @@ class Page:
     usage_call_id: int | None = None
     request_cost: int = 0
     super_proxy: bool = False
+    json_timing: tuple[tuple[str, str], ...] = ()
+
+
+def _json_timing(result: dict) -> tuple[tuple[str, str], ...]:
+    """Only numeric metadata from a public JSON result. Never forward raw headers."""
+    fields = {}
+    if result["status"] in (200, 202):
+        wait = result.get("retry_after")
+        if type(wait) is int and 0 < wait <= 86400:
+            fields["retry-after"] = str(wait)
+    clock = result.get("source_time")
+    if result["status"] == 200 and isinstance(clock, dict):
+        if "modified_unix" in clock:
+            stamp = clock["modified_unix"]
+            # The freshness check treats an invalid value differently from absence.
+            fields["last-modified"] = (
+                format_datetime(datetime.fromtimestamp(stamp, UTC), usegmt=True)
+                if type(stamp) is int and 0 <= stamp <= 253402300799
+                else "invalid"
+            )
+        if "age_seconds" in clock:
+            age = clock["age_seconds"]
+            fields["age"] = str(age) if type(age) is int and 0 <= age < 10**12 else "invalid"
+    return tuple(fields.items())
 
 
 def _exchange(options: dict) -> dict:
@@ -484,7 +510,8 @@ def read(
     call_id = provider_usage.record_call(
         "phoenix", status=status, content=body, **usage
     )
-    return Page(body, status, final, result.get("image"), call_id)
+    timing = _json_timing(result) if kind == "json" and host == "hsreplay.net" else ()
+    return Page(body, status, final, result.get("image"), call_id, json_timing=timing)
 
 
 def requires_account(url: str) -> bool:
