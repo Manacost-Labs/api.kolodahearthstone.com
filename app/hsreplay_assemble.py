@@ -36,8 +36,8 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
 
-from . import phoenix_transport as phoenix
 from . import card_choice_pools as pools
+from . import phoenix_transport as phoenix
 from .assemble_pools import (
     AssembleTexts,
     DonorPools,
@@ -50,8 +50,8 @@ from .hsreplay_mulligan import (
     JsonFetcher,
     ScrapeDoClient,
     _parse_time,
-    source_date_regressed,
     _utc_day_start,
+    source_date_regressed,
 )
 from .resource_locks import ResourceLocked, ResourceLockSet
 from .source_state import SourceState
@@ -135,7 +135,7 @@ def _num(value: Any) -> float | None:
         return None
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -157,8 +157,8 @@ def _whole(value: Any, what: str) -> int:
         raise PayloadRejected(f"{what} is not a number")
     if isinstance(value, float) and not (math.isfinite(value) and value.is_integer()):
         raise PayloadRejected(f"{what} is not a whole number")
-    if value < 0:
-        raise PayloadRejected(f"{what} is negative")
+    if value < 0 or value > 2**63 - 1:
+        raise PayloadRejected(f"{what} is outside the non-negative integer range")
     return int(value)
 
 
@@ -167,12 +167,35 @@ def _count(value: Any) -> int:
 
 
 def _dbf(value: Any) -> int:
-    return _whole(value, "a card id")
+    dbf = _whole(value, "a card id")
+    if not dbf:
+        raise PayloadRejected("a card id must be positive")
+    return dbf
 
 
 # One merged row: [donor dbf, offered, effect picks, trigger picks, effect win, trigger win]
 # One base: [base dbf, times the base was the middle one, [donor rows]]
 Rows = dict[str, list[list[Any]]]
+
+
+def _check_filters(payload: Any, format_name: str) -> None:
+    """Legacy answers may omit the filters. An explicit mismatch is never valid."""
+    if not isinstance(payload, dict):
+        raise PayloadRejected("assemble payload is not an object")
+    expected = {"GameType": FORMATS[format_name], "TimeRange": TIME_RANGE}
+    for node in (payload, payload.get("series")):
+        if not isinstance(node, dict):
+            continue
+        meta = node.get("metadata", {})
+        if not isinstance(meta, dict):
+            raise PayloadRejected("invalid assemble metadata")
+        for container in (node, meta):
+            params = container.get("selected_params", {})
+            if not isinstance(params, dict) or any(
+                key in params and params[key] != value
+                for key, value in expected.items()
+            ):
+                raise PayloadRejected("assemble filters differ from the request")
 
 
 def parse_payload(payload: Any) -> tuple[Rows, str | None]:
@@ -184,10 +207,15 @@ def parse_payload(payload: Any) -> tuple[Rows, str | None]:
         raise PayloadRejected("assemble payload has no series.data object")
     cards: Rows = {}
     for key, rows in data.items():
-        try:
-            card_dbf = int(key)
-        except (TypeError, ValueError):
-            raise PayloadRejected("series.data key is not a card id") from None
+        if isinstance(key, str):
+            if not (
+                key.isascii() and key.isdecimal() and len(key) <= 19
+            ) or key.startswith("0"):
+                raise PayloadRejected("series.data key is not a card id")
+            key = int(key)
+        if type(key) is not int or str(key) in cards:
+            raise PayloadRejected("ambiguous Assemble card id")
+        card_dbf = _dbf(key)
         if not isinstance(rows, list):
             raise PayloadRejected("series.data value is not a list")
         middles: dict[int, dict[str, Any]] = {}
@@ -205,7 +233,10 @@ def parse_payload(payload: Any) -> tuple[Rows, str | None]:
             effect_picks = _count(row.get("effect_picks"))
             trigger_picks = _count(row.get("trigger_picks"))
             merged = entry["donors"].setdefault(donor, [0, 0, 0, 0.0, 0.0])
-            merged[0] += _count(row.get("times_offered"))
+            offered = _count(row.get("times_offered"))
+            if effect_picks + trigger_picks > offered:
+                raise PayloadRejected("donor picks exceed offers")
+            merged[0] += offered
             merged[1] += effect_picks
             merged[2] += trigger_picks
             merged[3] += _win(row.get("effect_win_rate"), effect_picks) * effect_picks
@@ -317,9 +348,42 @@ def _now() -> datetime:
 
 
 def _stored_formats(dataset: Mapping[str, Any] | None) -> dict[str, Any]:
-    structured = ((dataset or {}).get("data") or {}).get("structured") or {}
-    formats = structured.get("formats") if isinstance(structured, dict) else None
-    return dict(formats) if isinstance(formats, dict) else {}
+    node: Any = dataset
+    for key in ("data", "structured", "formats"):
+        node = node.get(key) if isinstance(node, dict) else None
+    if not isinstance(node, dict):
+        return {}
+    stored = {}
+    for name, row in node.items():
+        if name not in FORMATS or not isinstance(row, dict):
+            continue
+        cards = row.get("cards")
+        if (
+            row.get("format", name) != name
+            or row.get("game_type", FORMATS[name]) != FORMATS[name]
+            or row.get("time_range", TIME_RANGE) != TIME_RANGE
+            or not isinstance(cards, dict)
+            or not all(isinstance(v, list) for v in cards.values())
+            or ("content_hash" in row and row["content_hash"] != content_hash(cards))
+        ):
+            continue
+        stored[name] = row
+    return stored
+
+
+def _checked_at(snapshot: Mapping[str, Any] | None, now: datetime) -> str | None:
+    value = (snapshot or {}).get("checked_at")
+    parsed = _parse_time(value)
+    return value if isinstance(value, str) and parsed and parsed <= now else None
+
+
+def _newest_check(snapshots: Iterable[Mapping[str, Any]], now: datetime) -> str | None:
+    # Date strings can carry different UTC offsets.
+    return max(
+        (stamp for row in snapshots if (stamp := _checked_at(row, now))),
+        key=lambda stamp: _parse_time(stamp) or datetime.min.replace(tzinfo=UTC),
+        default=None,
+    )
 
 
 def is_due(
@@ -332,7 +396,7 @@ def is_due(
     """Read again when never read, the last good read is old or the last attempt failed."""
 
     checked = _parse_time((snapshot or {}).get("checked_at"))
-    if checked is None:
+    if checked is None or checked > now:
         return True
     if (state or {}).get("last_outcome") not in (None, "ok"):
         return True
@@ -369,14 +433,17 @@ async def _refresh_unlocked(
     previous_dataset = load_dataset(SOURCE_ID) or {}
     previous_status = load_status(SOURCE_ID) or {}
     snapshots = _stored_formats(previous_dataset)
+    old_states = previous_status.get("formats")
     format_state: dict[str, Any] = {
         name: dict(value)
-        for name, value in (previous_status.get("formats") or {}).items()
+        for name, value in (old_states if isinstance(old_states, dict) else {}).items()
         if isinstance(value, dict)
     }
     spent_before = _spent_today(previous_status, started)
     credit_cap = phoenix.request_budget(
-        len(settings.formats) if phoenix.enabled() else settings.scrape_do_daily_credits,
+        len(settings.formats)
+        if phoenix.enabled()
+        else settings.scrape_do_daily_credits,
         settings.scrape_do_daily_credits - spent_before,
         max_requests,
     )
@@ -390,6 +457,7 @@ async def _refresh_unlocked(
     failures: dict[str, str] = {}
     published: list[str] = []
     stop_reason: str | None = None
+    last_http_status: int | None = None
     for format_name in settings.formats:
         if not is_due(
             format_name,
@@ -402,15 +470,29 @@ async def _refresh_unlocked(
             continue
         result = await client.fetch(query_url(format_name))
         attempted_at = clock().isoformat()
+        last_http_status = (
+            result.status
+            if not result.local_hold
+            and type(result.status) is int
+            and 100 <= result.status <= 599
+            else None
+        )
         if result.outcome == "budget":
-            stop_reason = "phoenix_request_limit" if phoenix.enabled() else "scrape_do_budget"
+            stop_reason = (
+                "phoenix_request_limit" if phoenix.enabled() else "scrape_do_budget"
+            )
             outcomes[format_name] = "budget"
-            failures[format_name] = ("Phoenix request limit" if phoenix.enabled() else "daily Scrape.do credit budget exhausted")
+            failures[format_name] = (
+                "Phoenix request limit"
+                if phoenix.enabled()
+                else "daily Scrape.do credit budget exhausted"
+            )
             break
         outcome, error = result.outcome, result.detail or result.outcome
         candidate: dict[str, Any] | None = None
         if result.outcome == "ok":
             try:
+                _check_filters(result.payload, format_name)
                 cards, as_of = parse_payload(result.payload)
                 if source_date_regressed(
                     (snapshots.get(format_name) or {}).get("as_of"), as_of
@@ -436,6 +518,7 @@ async def _refresh_unlocked(
         entry = {
             **format_state.get(format_name, {}),
             "last_attempt_at": attempted_at,
+            "last_http_status": last_http_status,
             "last_outcome": "ok" if candidate else outcome,
             "last_error": None if candidate else error,
             "credits": result.credits,
@@ -454,28 +537,30 @@ async def _refresh_unlocked(
         entry["last_success_at"] = attempted_at
         published.append(format_name)
 
-    finished_at = clock().isoformat()
-    newest = max(
-        (
-            str(item["checked_at"])
-            for item in snapshots.values()
-            if item.get("checked_at")
-        ),
-        default=None,
+    finished = clock()
+    finished_at = finished.isoformat()
+    requested = {
+        name: snapshots[name] for name in settings.formats if name in snapshots
+    }
+    newest = _newest_check(requested.values(), finished)
+    usable = bool(requested) and all(
+        name in requested and _checked_at(requested[name], finished)
+        for name in settings.formats
     )
     if published:
+        dataset_time = _newest_check(snapshots.values(), finished)
         save_dataset(
             SOURCE_ID,
             {
                 "state": SourceState.OK,
-                "fetched_at": newest,
+                "fetched_at": dataset_time,
                 "http_status": 200,
                 "final_url": SOURCE_URL,
                 "backend": phoenix.backend(),
                 "data": {
                     "structured": {
                         "type": SOURCE_ID,
-                        "fetched_at": newest,
+                        "fetched_at": dataset_time,
                         "game_types": {
                             name: item.get("game_type")
                             for name, item in snapshots.items()
@@ -515,13 +600,14 @@ async def _refresh_unlocked(
         "url": SOURCE_URL,
         "state": str(state),
         "fetched_at": newest,
-        "http_status": 200 if snapshots else None,
+        "http_status": 200 if newest else None,
+        "last_refresh_http_status": last_http_status,
         "backend": phoenix.backend(),
         "rows_total": sum(
-            1 for item in snapshots.values() for rows in item["cards"].values() if rows
+            1 for item in requested.values() for rows in item["cards"].values() if rows
         ),
         "detail": detail[:1500],
-        "serving_cached_dataset": bool(failures) and bool(snapshots),
+        "serving_cached_dataset": bool(failures) and usable,
         "last_refresh_state": str(state),
         "last_refresh_at": finished_at,
         "formats": format_state,
@@ -529,9 +615,17 @@ async def _refresh_unlocked(
     }
     if failures:
         status["last_refresh_failure_class"] = str(SourceState.FETCH_ERROR)
-    status.update(phoenix.stop_fields(stop_reason))
-    save_status(SOURCE_ID, status)
+    reason_fields = phoenix.stop_fields(stop_reason)
+    if not reason_fields and any(
+        outcome in {"contract", "rejected"} for outcome in outcomes.values()
+    ):
+        reason_fields["failure_reason_code"] = "contract"
+    status.update(reason_fields)
+    if attempted:
+        save_status(SOURCE_ID, status)
     return {
+        **reason_fields,
+        "last_refresh_http_status": last_http_status,
         "serving_cached_dataset": status["serving_cached_dataset"],
         "ok": not failures,
         "state": str(state),
@@ -892,7 +986,7 @@ def _load_state() -> tuple[dict[str, Any], dict[str, Any]]:
 
 def _stale(checked_at: str | None, now: datetime) -> bool:
     checked = _parse_time(checked_at)
-    if checked is None:
+    if checked is None or checked > now:
         return True
     return (now - checked).total_seconds() / 3600 > STALE_HOURS
 
@@ -990,7 +1084,7 @@ def get_assemble(
             else None
         )
         out_bases.append(out_base)
-    checked_at = (snapshot or {}).get("checked_at")
+    checked_at = _checked_at(snapshot, moment)
     data = {
         "card": {
             **card_ref(card_base, card),
@@ -1029,7 +1123,7 @@ def list_assemble_cards(
     moment = now or _now()
     texts = AssembleTexts(card_base)
     configured = _is_configured(format_name)
-    checked_at = (snapshot or {}).get("checked_at")
+    checked_at = _checked_at(snapshot, moment)
     result = []
     for card in assemble_cards(card_base, format_name):
         rows = ((snapshot or {}).get("cards") or {}).get(str(card["dbfId"]))

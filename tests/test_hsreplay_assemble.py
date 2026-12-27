@@ -166,14 +166,20 @@ def test_markers_and_spaces_are_cleaned() -> None:
         # HearthstoneJSON ruRU, 2026-11-19: the ``[d]`` hyphenation marker sits
         # inside a word and is followed by a run of no-break spaces.
         (
-            "[x]<b>Боевой клич:</b> в начале\nвашего следующего хода\nатака этого существа "
-            "ста[d]\xa0\xa0\xa0\xa0\xa0новится БЕСКОНЕЧНОЙ!\xa0\xa0\xa0\xa0",
-            "Боевой клич: в начале вашего следующего хода атака этого существа "
-            "становится БЕСКОНЕЧНОЙ!",
+            (
+                "[x]<b>Боевой клич:</b> в начале\nвашего следующего хода\nатака этого существа "
+                "ста[d]\xa0\xa0\xa0\xa0\xa0новится БЕСКОНЕЧНОЙ!\xa0\xa0\xa0\xa0"
+            ),
+            (
+                "Боевой клич: в начале вашего следующего хода атака этого существа "
+                "становится БЕСКОНЕЧНОЙ!"
+            ),
         ),
         (
-            "[x]<b>Перемотка</b>\nМетает в случайных против[d]ников 3\xa0кинжала, наносящих\n"
-            "по $2 ед. урона.",
+            (
+                "[x]<b>Перемотка</b>\nМетает в случайных против[d]ников 3\xa0кинжала, наносящих\n"
+                "по $2 ед. урона."
+            ),
             "Перемотка Метает в случайных противников 3 кинжала, наносящих по 2 ед. урона.",
         ),
         (
@@ -611,7 +617,10 @@ def _unknown_bases(data) -> None:
 def _short_donors(data) -> None:
     for row in data[str(F3TCH3R)]:
         if row["middle_dbf_id"] == HOURGLASS:
+            # Isolate the aggregate gate. Each row still has feasible counts.
             row["times_offered"] //= 2
+            row["effect_picks"] //= 2
+            row["trigger_picks"] //= 2
 
 
 def _no_picks(data) -> None:
@@ -1181,6 +1190,8 @@ def test_unresolved_rows_are_counted_and_left_out(isolated, base) -> None:
             **donor_row,
             "times_middle_offered": 980,
             "times_offered": 3,
+            "trigger_picks": 1,
+            "effect_picks": 1,
             "option_position": 1,
         }
     ]
@@ -1721,3 +1732,180 @@ def test_assemble_refusal_preserves_both_formats_and_stops(
     assert result["stop_reason"] == load_status(ha.SOURCE_ID)["stop_reason"] == stop
     assert result["fetched_at"] == first["fetched_at"]
     assert previous == load_dataset(ha.SOURCE_ID)
+
+
+@pytest.mark.parametrize("where", ("root", "series"))
+@pytest.mark.parametrize(
+    "echo",
+    [
+        {"GameType": "RANKED_WILD"},
+        {"TimeRange": "LAST_30_DAYS"},
+        {"TimeRange": None},
+        ["RANKED_STANDARD"],
+    ],
+)
+def test_wrong_assemble_filters_cannot_replace_the_last_good_format(
+    isolated, base, where, echo
+):
+    settings = ha.Settings(formats=("standard",))
+    _refresh(base, FakeHsReplay(base), settings=settings)
+    before = load_dataset(ha.SOURCE_ID)
+    payload = good_payload(base)
+    node = payload if where == "root" else payload["series"]
+    node["metadata"] = {"selected_params": echo}
+    result = _refresh(
+        base,
+        FakeHsReplay(
+            base, RANKED_STANDARD=FetchResult("ok", status=200, payload=payload)
+        ),
+        now=NOW + timedelta(days=1),
+        settings=settings,
+    )
+    assert not result["published"] and result["serving_cached_dataset"]
+    assert result["failure_reason_code"] == "contract"
+    assert load_status(ha.SOURCE_ID)["last_refresh_http_status"] == 200
+    assert load_dataset(ha.SOURCE_ID) == before
+
+
+def test_matching_assemble_filters_work_with_legacy_response(isolated, base):
+    payload = good_payload(base)
+    payload["metadata"] = {"selected_params": {"GameType": "RANKED_STANDARD"}}
+    payload["series"]["metadata"] = {"selected_params": {"TimeRange": "LAST_7_DAYS"}}
+    result = _refresh(
+        base,
+        FakeHsReplay(
+            base, RANKED_STANDARD=FetchResult("ok", status=200, payload=payload)
+        ),
+    )
+    assert result["ok"] and result["published_formats"] == ["standard", "wild"]
+
+
+@pytest.mark.parametrize("key", ["-2", "0", "1.5", " 1", "1_0", "01", True, 2.7])
+def test_assemble_never_coerces_invalid_keys_into_another_card(key):
+    with pytest.raises(ha.PayloadRejected):
+        ha.parse_payload({"series": {"data": {"1": [_row()], key: [_row()]}}})
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        _row(option_dbf_id=0),
+        _row(middle_dbf_id=0),
+        _row(times_offered=10, trigger_picks=6, effect_picks=5),
+        _row(effect_win_rate=10**400),
+        _row(times_middle_offered=10**400),
+    ],
+)
+def test_assemble_does_not_accept_impossible_donor_counts(row):
+    with pytest.raises(ha.PayloadRejected):
+        ha.parse_payload({"series": {"data": {"1": [row]}}})
+
+
+def test_assemble_nothing_due_preserves_the_observation(isolated, base):
+    first = _refresh(base, FakeHsReplay(base))
+    status = load_status(ha.SOURCE_ID)
+    fake = FakeHsReplay(base)
+    later = _refresh(base, fake, now=NOW + timedelta(hours=6))
+    assert not fake.calls and not later["published"] and later["ok"]
+    assert later["fetched_at"] == first["fetched_at"]
+    assert ha.phoenix.nothing_due(ha.SOURCE_ID, later)
+    assert load_status(ha.SOURCE_ID) == status
+
+
+@pytest.mark.parametrize(
+    "reason,code,expected",
+    [
+        ("challenge_confirmed", 403, 403),
+        ("paused", 429, None),
+        ("overloaded", 503, None),
+    ],
+)
+def test_assemble_separates_local_holds_from_responses(
+    isolated, base, monkeypatch, reason, code, expected
+):
+    _refresh(base, FakeHsReplay(base))
+    prior = load_dataset(ha.SOURCE_ID)
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+
+    async def offline(url, *args, **kwargs):
+        raise ha.phoenix.PhoenixError(reason, code)
+
+    monkeypatch.setattr(ha.phoenix, "replay", offline)
+    result = _refresh(base, None, now=NOW + timedelta(days=2))
+    assert result["requests"] == int(expected is not None)
+    held = load_status(ha.SOURCE_ID)
+    assert (
+        held["last_refresh_http_status"]
+        == result["last_refresh_http_status"]
+        == expected
+    )
+    assert held["formats"]["standard"]["last_http_status"] == expected
+    assert held["http_status"] == prior["http_status"] == 200
+    assert load_dataset(ha.SOURCE_ID) == prior
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"format": "wild"},
+        {"time_range": "LAST_30_DAYS"},
+        {"game_type": "RANKED_WILD"},
+        {"content_hash": "0" * 64},
+        {"cards": ["malformed"]},
+        {"cards": None},
+        {"checked_at": (NOW + timedelta(days=2)).isoformat()},
+        {"checked_at": "bad-clock"},
+    ],
+)
+def test_assemble_bad_cache_does_not_prevent_a_single_format_repair(
+    isolated, base, bad
+):
+    from app.storage import save_dataset
+
+    _refresh(base, FakeHsReplay(base))
+    previous = load_dataset(ha.SOURCE_ID)
+    previous["data"]["structured"]["formats"]["standard"].update(bad)
+    save_dataset(ha.SOURCE_ID, previous)
+    fake = FakeHsReplay(base)
+    later = NOW + timedelta(hours=1)
+    result = _refresh(base, fake, now=later)
+    assert result["published_formats"] == ["standard"] and len(fake.calls) == 1
+    assert result["fetched_at"] == later.isoformat()
+    after = load_dataset(ha.SOURCE_ID)["data"]["structured"]["formats"]
+    assert after["wild"] == previous["data"]["structured"]["formats"]["wild"]
+    assert (
+        ha.content_hash(after["standard"]["cards"]) == after["standard"]["content_hash"]
+    )
+
+
+def test_assemble_future_check_is_stale_on_the_read_and_due_for_recovery(
+    isolated, base
+):
+    _refresh(base, FakeHsReplay(base), now=NOW + timedelta(days=2))
+    stats = ha.get_assemble("BE_044", base=base, now=NOW)["stats"]
+    assert stats["stale"] and stats["checked_at"] is None
+    cards = ha.list_assemble_cards(base=base, now=NOW)
+    assert all(c["stale"] and c["checked_at"] is None for c in cards)
+    assert ha.is_due(
+        "standard", {"checked_at": (NOW + timedelta(days=2)).isoformat()}, {}, NOW
+    )
+
+
+def test_assemble_refusal_with_only_an_unrelated_format_is_not_a_warm_start(
+    isolated, base, monkeypatch
+):
+    from app.cli import _hsreplay_refresh_exit
+
+    _refresh(base, FakeHsReplay(base), settings=ha.Settings(formats=("wild",)))
+    previous = load_dataset(ha.SOURCE_ID)
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+
+    async def offline(url, *args, **kwargs):
+        raise ha.phoenix.PhoenixError("challenge_confirmed", 403)
+
+    monkeypatch.setattr(ha.phoenix, "replay", offline)
+    result = _refresh(base, None, settings=ha.Settings(formats=("standard",)))
+    assert not result["serving_cached_dataset"]
+    assert result["fetched_at"] is None
+    assert _hsreplay_refresh_exit(ha.SOURCE_ID, result, scheduled=True) == 1
+    assert load_dataset(ha.SOURCE_ID) == previous
