@@ -15,7 +15,7 @@ def test_reliability_report_cache_reuses_recent_snapshot_despite_telemetry_write
 
     system._reset_reliability_report_cache_for_tests()
     with (
-        patch("app.routers.system.time.monotonic", side_effect=[100.0, 100.0, 110.0]),
+        patch("app.stale_while_revalidate.time.monotonic", side_effect=[100.0, 100.0, 110.0]),
         patch(
             "app.routers.system.build_reliability_report",
             return_value={"version": 1},
@@ -44,7 +44,7 @@ def test_reliability_report_cache_refreshes_stale_snapshot_in_background() -> No
 
     system._reset_reliability_report_cache_for_tests()
     with (
-        patch("app.routers.system.time.monotonic", side_effect=[100.0, 100.0, 116.0]),
+        patch("app.stale_while_revalidate.time.monotonic", side_effect=[100.0, 100.0, 116.0]),
         patch(
             "app.routers.system.build_reliability_report",
             return_value={"version": 1},
@@ -53,7 +53,7 @@ def test_reliability_report_cache_refreshes_stale_snapshot_in_background() -> No
             "app.routers.system.ConvergenceStore.public_summary",
             return_value={"chains": 1},
         ),
-        patch("app.routers.system.threading.Thread") as thread,
+        patch("app.stale_while_revalidate.threading.Thread") as thread,
     ):
         expected = {"version": 1, "convergence": {"chains": 1}}
         assert system._cached_reliability_report() == expected

@@ -1753,6 +1753,8 @@ def _query_outcome_recovery(
     incidents that still have no later terminal explanation.
     """
 
+    # Resolve by the latest physical evidence per source *before* selecting
+    # a logical winner. Skipped attempts can carry valid pending evidence.
     rows = connection.execute(
         """
         WITH ranked_attempts AS (
@@ -1761,6 +1763,12 @@ def _query_outcome_recovery(
                 source_id,
                 outcome,
                 finished_at,
+                MAX(CASE WHEN outcome = 'fresh_published' THEN finished_at END)
+                    OVER (PARTITION BY source_id) AS fresh_at,
+                MAX(CASE
+                    WHEN outcome = 'skipped'
+                     AND independently_ineligible_reason = 'upstream_not_published'
+                    THEN finished_at END) OVER (PARTITION BY source_id) AS pending_at,
                 ROW_NUMBER() OVER (
                     PARTITION BY
                         source_id,
@@ -1778,43 +1786,23 @@ def _query_outcome_recovery(
             FROM source_attempts
             WHERE finished_at >= ? AND finished_at <= ?
         ),
-        bad_events AS (
-            SELECT source_id, outcome, finished_at
+        classified AS (
+            SELECT
+                outcome,
+                CASE
+                    WHEN fresh_at > finished_at THEN 'recovered_to_fresh'
+                    WHEN pending_at > finished_at THEN 'reclassified_upstream_pending'
+                    ELSE 'unresolved'
+                END AS resolution
             FROM ranked_attempts
             WHERE logical_rank = 1
               AND outcome IN ('provisional', 'lkg_served')
-        ),
-        classified AS (
-            SELECT
-                bad.outcome,
-                CASE
-                    WHEN EXISTS (
-                        SELECT 1
-                        FROM source_attempts AS later
-                        WHERE later.source_id = bad.source_id
-                          AND later.outcome = 'fresh_published'
-                          AND later.finished_at > bad.finished_at
-                          AND later.finished_at <= ?
-                    ) THEN 'recovered_to_fresh'
-                    WHEN EXISTS (
-                        SELECT 1
-                        FROM source_attempts AS later
-                        WHERE later.source_id = bad.source_id
-                          AND later.outcome = 'skipped'
-                          AND later.independently_ineligible_reason =
-                              'upstream_not_published'
-                          AND later.finished_at > bad.finished_at
-                          AND later.finished_at <= ?
-                    ) THEN 'reclassified_upstream_pending'
-                    ELSE 'unresolved'
-                END AS resolution
-            FROM bad_events AS bad
         )
         SELECT outcome, resolution, COUNT(*)
         FROM classified
         GROUP BY outcome, resolution
         """,
-        (from_epoch, to_epoch, to_epoch, to_epoch),
+        (from_epoch, to_epoch),
     ).fetchall()
     recovery = _empty_outcome_recovery()
     for outcome, resolution, count in rows:
@@ -1848,6 +1836,7 @@ def _query_window(
                 attempt_id,
                 outcome,
                 independently_ineligible_reason,
+                COALESCE(reason_code, 'unknown') AS failure_reason,
                 ROW_NUMBER() OVER (
                     PARTITION BY
                         source_id,
@@ -1865,57 +1854,24 @@ def _query_window(
             FROM source_attempts
             WHERE finished_at >= ? AND finished_at <= ?
         )
-        SELECT outcome, independently_ineligible_reason, COUNT(*)
+        SELECT outcome, independently_ineligible_reason, failure_reason, COUNT(*)
         FROM ranked_attempts
         WHERE logical_rank = 1
-        GROUP BY outcome, independently_ineligible_reason
+        GROUP BY outcome, independently_ineligible_reason, failure_reason
         """,
         (from_at.timestamp(), report_at.timestamp()),
     ).fetchall()
     counts = {outcome: 0 for outcome in OUTCOMES}
     upstream_pending_attempts = 0
-    for outcome, ineligible_reason, count in rows:
+    failure_reasons = {reason: 0 for reason in FAILURE_REASONS}
+    for outcome, ineligible_reason, reason, count in rows:
         if outcome in counts:
             counts[str(outcome)] += int(count)
         if ineligible_reason == "upstream_not_published":
             upstream_pending_attempts += int(count)
-
-    reason_rows = connection.execute(
-        """
-        WITH ranked_attempts AS (
-            SELECT
-                attempt_id,
-                outcome,
-                reason_code,
-                ROW_NUMBER() OVER (
-                    PARTITION BY
-                        source_id,
-                        CASE
-                            WHEN refresh_window_id != ''
-                                THEN 'window:' || refresh_window_id
-                            ELSE 'attempt:' || attempt_id
-                        END
-                    ORDER BY
-                        CASE WHEN outcome = 'skipped' THEN 1 ELSE 0 END,
-                        finished_at DESC,
-                        recorded_at DESC,
-                        attempt_id DESC
-                ) AS logical_rank
-            FROM source_attempts
-            WHERE finished_at >= ? AND finished_at <= ?
-        )
-        SELECT COALESCE(reason_code, 'unknown'), COUNT(*)
-        FROM ranked_attempts
-        WHERE logical_rank = 1
-          AND outcome IN ('lkg_served', 'failed', 'timed_out')
-        GROUP BY COALESCE(reason_code, 'unknown')
-        """,
-        (from_at.timestamp(), report_at.timestamp()),
-    ).fetchall()
-    failure_reasons = {reason: 0 for reason in FAILURE_REASONS}
-    for reason, count in reason_rows:
-        bounded_reason = str(reason) if reason in failure_reasons else "unknown"
-        failure_reasons[bounded_reason] += int(count)
+        if outcome in {"lkg_served", "failed", "timed_out"}:
+            bounded_reason = str(reason) if reason in failure_reasons else "unknown"
+            failure_reasons[bounded_reason] += int(count)
 
     physical_attempts = int(
         connection.execute(
@@ -2189,10 +2145,13 @@ def _query_scheduled_reliability(
         else 0.0
     )
 
+    # One row per (occurrence_id, source_id) is guaranteed by the ledger.
+    # Carry eligibility and deadline through grouping. Joining these flags
+    # back to the materialized slots becomes a nested full scan on SQLite 3.40.
     counts_row = connection.execute(
         """
         WITH relevant_slots AS (
-            SELECT *
+            SELECT occurrence_id, source_id, eligible, deadline_at
             FROM schedule_source_windows
             WHERE cohort_hash = ?
               AND deadline_at >= ?
@@ -2202,6 +2161,8 @@ def _query_scheduled_reliability(
             SELECT
                 slots.occurrence_id,
                 slots.source_id,
+                slots.eligible,
+                slots.deadline_at,
                 MAX(CASE
                     WHEN attempts.outcome = 'fresh_published'
                      AND attempts.finished_at <= slots.deadline_at
@@ -2232,7 +2193,7 @@ def _query_scheduled_reliability(
               ON attempts.refresh_window_id = slots.occurrence_id
              AND attempts.source_id = slots.source_id
              AND attempts.finished_at <= ?
-            GROUP BY slots.occurrence_id, slots.source_id
+            GROUP BY slots.occurrence_id, slots.source_id, slots.eligible, slots.deadline_at
         )
         SELECT
             COUNT(*),
@@ -2246,34 +2207,33 @@ def _query_scheduled_reliability(
             END), 0),
             COALESCE(SUM(CASE
                 WHEN slots.eligible = 1 AND slots.deadline_at <= ?
-                 AND flags.on_time_fresh = 1 THEN 1 ELSE 0
+                 AND slots.on_time_fresh = 1 THEN 1 ELSE 0
             END), 0),
             COALESCE(SUM(CASE
                 WHEN slots.eligible = 1 AND slots.deadline_at <= ?
-                 AND flags.on_time_fresh = 0
-                 AND flags.on_time_upstream_pending = 1 THEN 1 ELSE 0
+                 AND slots.on_time_fresh = 0
+                 AND slots.on_time_upstream_pending = 1 THEN 1 ELSE 0
             END), 0),
             COALESCE(SUM(CASE
                 WHEN slots.eligible = 1 AND slots.deadline_at <= ?
-                 AND flags.on_time_fresh = 0
-                 AND flags.on_time_upstream_pending = 0
-                 AND flags.on_time_terminal = 1
+                 AND slots.on_time_fresh = 0
+                 AND slots.on_time_upstream_pending = 0
+                 AND slots.on_time_terminal = 1
                 THEN 1 ELSE 0
             END), 0),
             COALESCE(SUM(CASE
                 WHEN slots.eligible = 1 AND slots.deadline_at <= ?
-                 AND flags.on_time_fresh = 0 AND flags.on_time_terminal = 0
-                 AND flags.on_time_upstream_pending = 0
-                 AND flags.late_terminal = 1 THEN 1 ELSE 0
+                 AND slots.on_time_fresh = 0 AND slots.on_time_terminal = 0
+                 AND slots.on_time_upstream_pending = 0
+                 AND slots.late_terminal = 1 THEN 1 ELSE 0
             END), 0),
             COALESCE(SUM(CASE
                 WHEN slots.eligible = 1 AND slots.deadline_at <= ?
-                 AND flags.on_time_fresh = 0 AND flags.on_time_terminal = 0
-                 AND flags.on_time_upstream_pending = 0
-                 AND flags.late_terminal = 0 THEN 1 ELSE 0
+                 AND slots.on_time_fresh = 0 AND slots.on_time_terminal = 0
+                 AND slots.on_time_upstream_pending = 0
+                 AND slots.late_terminal = 0 THEN 1 ELSE 0
             END), 0)
-        FROM relevant_slots AS slots
-        JOIN attempt_flags AS flags USING (occurrence_id, source_id)
+        FROM attempt_flags AS slots
         """,
         (
             cohort_hash,

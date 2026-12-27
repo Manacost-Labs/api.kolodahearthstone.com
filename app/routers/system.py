@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import threading
-import time
+import sqlite3
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..convergence_store import ConvergenceStore
@@ -29,10 +28,6 @@ router = APIRouter(prefix="/v1/system", tags=["v1-system"])
 canonical_router = APIRouter(prefix="/v1", tags=["v1-system"])
 
 _RELIABILITY_REPORT_CACHE_TTL_SECONDS = 15.0
-_reliability_report_cache_lock = threading.Lock()
-_reliability_report_cache_payload: dict[str, Any] | None = None
-_reliability_report_cache_at = 0.0
-_reliability_report_refresh_in_progress = False
 
 
 def _build_reliability_report_payload() -> dict[str, Any]:
@@ -42,66 +37,24 @@ def _build_reliability_report_payload() -> dict[str, Any]:
     }
 
 
-def _refresh_reliability_report_cache() -> None:
-    global _reliability_report_cache_at
-    global _reliability_report_cache_payload
-    global _reliability_report_refresh_in_progress
-
-    try:
-        payload = _build_reliability_report_payload()
-    finally:
-        with _reliability_report_cache_lock:
-            if "payload" in locals():
-                _reliability_report_cache_payload = payload
-                _reliability_report_cache_at = time.monotonic()
-            _reliability_report_refresh_in_progress = False
+_reliability_snapshot = StaleWhileRevalidate(
+    "reliability-report",
+    lambda: _build_reliability_report_payload(),
+    ttl_seconds=_RELIABILITY_REPORT_CACHE_TTL_SECONDS,
+    max_stale_seconds=600.0,
+)
 
 
-def _cached_reliability_report() -> dict[str, Any]:
-    """Return a short-lived report cache without blocking reads on refresh.
-
-    The public route remains ``Cache-Control: no-store``. This only coalesces
-    duplicate local SQLite aggregations. A stale snapshot starts one background
-    refresh, so operational polling never waits on a report aggregation.
-    """
-
-    global _reliability_report_cache_at
-    global _reliability_report_cache_payload
-    global _reliability_report_refresh_in_progress
-
-    now = time.monotonic()
-    with _reliability_report_cache_lock:
-        if _reliability_report_cache_payload is not None:
-            if (
-                now - _reliability_report_cache_at >= _RELIABILITY_REPORT_CACHE_TTL_SECONDS
-                and not _reliability_report_refresh_in_progress
-            ):
-                _reliability_report_refresh_in_progress = True
-                threading.Thread(
-                    target=_refresh_reliability_report_cache,
-                    name="reliability-report-refresh",
-                    daemon=True,
-                ).start()
-            return _reliability_report_cache_payload
-
-        _reliability_report_refresh_in_progress = True
-
-    _refresh_reliability_report_cache()
-    with _reliability_report_cache_lock:
-        if _reliability_report_cache_payload is None:
-            raise RuntimeError("reliability report cache was not populated")
-        return _reliability_report_cache_payload
+def _cached_reliability_report(response: Response | None = None) -> dict[str, Any]:
+    """Build once on cold start and bound stale data if the ledger is unavailable."""
+    payload, age = _reliability_snapshot.get_with_age()
+    if response is not None:
+        response.headers["X-Reliability-Snapshot-Age"] = str(int(age))
+    return payload
 
 
 def _reset_reliability_report_cache_for_tests() -> None:
-    global _reliability_report_cache_at
-    global _reliability_report_cache_payload
-    global _reliability_report_refresh_in_progress
-
-    with _reliability_report_cache_lock:
-        _reliability_report_cache_payload = None
-        _reliability_report_cache_at = 0.0
-        _reliability_report_refresh_in_progress = False
+    _reliability_snapshot.reset()
 
 
 class SourceFreshnessSummary(BaseModel):
@@ -764,7 +717,17 @@ def health(response: Response) -> Envelope[dict[str, Any]]:
 )
 def parsing_reliability(response: Response) -> Envelope[ReliabilityReport]:
     response.headers["Cache-Control"] = "no-store"
-    report_payload = _cached_reliability_report()
+    try:
+        report_payload = _cached_reliability_report(response)
+    except (sqlite3.Error, OSError):
+        raise HTTPException(
+            status_code=503,
+            detail="Reliability data is temporarily unavailable",
+            headers={
+                "Cache-Control": "no-store",
+                "Retry-After": str(int(_RELIABILITY_REPORT_CACHE_TTL_SECONDS)),
+            },
+        ) from None
     report = ReliabilityReport.model_validate(report_payload)
     day = next((window for window in report.windows if window.window == "24h"), None)
     eligible_attempts = day.eligible_attempts if day is not None else 0
