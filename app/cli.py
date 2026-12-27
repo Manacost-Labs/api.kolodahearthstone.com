@@ -701,6 +701,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Limit Phoenix requests or legacy provider credits for this run.",
     )
     hsreplay_mulligan.add_argument(
+        "--public-only", action="store_true",
+        help="Manually check overdue public Bronze-Gold totals only. Requires Phoenix and --max-requests.",
+    )
+    hsreplay_mulligan.add_argument(
         "--estimate",
         action="store_true",
         help="Print the stored deck pool's targets and requests per day; fetch nothing.",
@@ -1918,6 +1922,12 @@ def main(argv: list[str] | None = None) -> int:
         return _hsguru_refresh_exit(source_id, result, scheduled=args.scheduled)
     if args.command == "refresh-hsreplay-mulligan":
         source_id = "hsreplay_mulligan"
+        if args.public_only and (
+            args.scheduled or args.schedule_id or args.estimate or not phoenix.enabled()
+            or args.max_requests is None or args.max_requests <= 0
+        ):
+            print("--public-only requires manual Phoenix mode and a positive --max-requests", file=sys.stderr)
+            return int(ExitCode.ERROR)
         if args.estimate:
             from .db import get_db_connection, init_db
             from .hsreplay_mulligan import estimate_plan
@@ -1952,7 +1962,9 @@ def main(argv: list[str] | None = None) -> int:
         result = _run_pipeline_command_with_telemetry(
             source_id,
             lambda: asyncio.run(
-                refresh_hsreplay_mulligan(max_requests=args.max_requests)
+                refresh_hsreplay_mulligan(
+                    max_requests=args.max_requests, public_only=args.public_only
+                )
             ),
             diagnostic=args.max_requests is not None,
             refresh_window_id=dedicated_refresh_window_id,

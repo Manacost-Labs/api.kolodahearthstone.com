@@ -987,6 +987,7 @@ async def _refresh_unlocked(
     call_json: JsonFetcher | None,
     now: datetime | None,
     max_requests: int | None,
+    public_only: bool = False,
 ) -> dict[str, Any]:
     started = now or _now()
     started_at = started.isoformat()
@@ -1018,15 +1019,15 @@ async def _refresh_unlocked(
                 counters["credits"] += max(0, int(result.credits or 0))
             return result
 
-        premium = await probe_premium(counted)
         prior_run = store.latest_finished_run(conn)
         previous = premium_session_from_run(prior_run)
-        premium = keep_known_denial(premium, previous)
+        premium = previous if public_only else keep_known_denial(await probe_premium(counted), previous)
+        account_skipped = public_only or bool(premium.get("local_hold"))
 
         # A public answer contains only ALL. Use the existing first-party client
         # for per-class groups only after the account has actually been verified.
         def premium_blocked() -> bool:
-            return premium["state"] in PREMIUM_BAD_STATES or (
+            return public_only or premium["state"] in PREMIUM_BAD_STATES or (
                 phoenix.enabled() and premium["state"] != "ok"
             )
 
@@ -1034,28 +1035,36 @@ async def _refresh_unlocked(
         premium_denials = 0
         premium_ok_in_run = False
         alerted = premium["state"] in PREMIUM_BAD_STATES
-        if alerted and not premium.get("local_hold"):
+        if alerted and not account_skipped:
             await _alert_premium(str(premium["detail"]))
 
-        pools = await _refresh_deck_pools(
-            conn,
-            counted,
-            settings=settings,
-            now=started,
-            premium_ok=not premium_blocked(),
-        )
+        if public_only:
+            # Operate solely on existing targets. Neither update the deck index
+            # nor deactivate other ranks as part of this bounded repair.
+            pools = {"listed": {}, "failed": {}, "skipped": [], "public_only": True}
+        else:
+            pools = await _refresh_deck_pools(
+                conn,
+                counted,
+                settings=settings,
+                now=started,
+                premium_ok=not premium_blocked(),
+            )
         stop_reason: str | None = pools.get("stop_reason")
         premium_denials += sum(
             1 for outcome in pools["failed"].values() if outcome == "denied"
         )
         decks = store.active_decks(conn)
-        planned = plan_targets(decks)
-        if planned:
-            store.sync_targets(conn, planned, planned_at=started_at)
+        if not public_only:
+            planned = plan_targets(decks)
+            if planned:
+                store.sync_targets(conn, planned, planned_at=started_at)
         # Fetch the shared card index only once a slice needs parsing. Paused,
         # skipped, deferred and empty results must not trigger a catalog request.
         index_task: asyncio.Task[dict[int, dict[str, Any]]] | None = None
         active = store.active_targets(conn)
+        if public_only:
+            planned = active
         due = due_targets(active, started)
         aggregates = public.Aggregates(prior_run, active)
         supplements: list[dict[str, Any]] = []
@@ -1077,7 +1086,7 @@ async def _refresh_unlocked(
             nonlocal failures_in_row, premium_denials, premium_ok_in_run, stop_reason
             nonlocal index_task
             url = mulligan_api_url(target)
-            if aggregate and (
+            if (aggregate or public_only) and (
                 not public.eligible(target) or phoenix.requires_account(url)
                 or client.include_opponent_groups
             ):
@@ -1245,6 +1254,12 @@ async def _refresh_unlocked(
                         stop_reason = "deadline"
                         return
                     target = queue.pop(0)
+                    if public_only and (
+                        not public.eligible(target) or target["state"] != "ok"
+                        or phoenix.requires_account(mulligan_api_url(target))
+                    ):
+                        counts["skipped_premium"] += int(bool(target["premium"]))
+                        continue
                     if premium_blocked() and (
                         target["premium"]
                         or (
@@ -1290,14 +1305,17 @@ async def _refresh_unlocked(
                     if separate:
                         counts["skipped_premium"] += 1
                 await handle(target, aggregate=separate)
-        if phoenix.enabled() and premium_blocked() and stop_reason is None:
+        if not public_only and phoenix.enabled() and premium_blocked() and stop_reason is None:
             stop_reason = "premium_session"
         if premium["state"] in PREMIUM_BAD_STATES and not alerted:
             await _alert_premium(str(premium["detail"]))
-        pruned = store.prune(
-            conn, now=started, snapshot_days=settings.snapshot_days,
-            public_snapshot_ids=aggregates.retained_ids(),
-        )
+        if public_only:
+            pruned = {"snapshots": 0, "groups": 0, "cards": 0, "runs": 0}
+        else:
+            pruned = store.prune(
+                conn, now=started, snapshot_days=settings.snapshot_days,
+                public_snapshot_ids=aggregates.retained_ids(),
+            )
         coverage = store.coverage(conn)
         succeeded = counts["changed"] + counts["unchanged"]
         if not planned or (counts["failed"] and not succeeded):
@@ -1327,7 +1345,8 @@ async def _refresh_unlocked(
                 "outcomes": outcomes,
                 "public_aggregates": aggregates.counts,
                 "public_observations": aggregates.entries,
-                "account_probe_skipped": bool(premium.get("local_hold")),
+                "account_probe_skipped": account_skipped,
+                "public_only": public_only,
                 "processing": counts["processing"],
                 "scrape_do_credit_cap": credit_cap,
                 "scrape_do_spent_today_before_run": spent_today,
@@ -1367,7 +1386,7 @@ async def _refresh_unlocked(
             },
         )
     previous = load_dataset(SOURCE_ID) or {}
-    premium_note = (
+    premium_note = "; public totals only" if public_only else (
         f"; PREMIUM SESSION {premium['state'].upper()}: {premium['detail']}"
         if premium_blocked()
         else ""
@@ -1395,9 +1414,9 @@ async def _refresh_unlocked(
         "last_refresh_state": str(state),
         "last_refresh_at": finished_at,
     }
-    if counts["failed"] or premium_blocked():
+    if counts["failed"] or (not public_only and premium_blocked()):
         status["last_refresh_failure_class"] = str(
-            SourceState.HTTP_ERROR if premium_blocked() else SourceState.FETCH_ERROR
+            SourceState.HTTP_ERROR if not public_only and premium_blocked() else SourceState.FETCH_ERROR
         )
     status.update(phoenix.pipeline_fields(SOURCE_ID, {
         "stop_reason": stop_reason, "premium_session": premium,
@@ -1411,7 +1430,8 @@ async def _refresh_unlocked(
         "source_id": SOURCE_ID,
         "fetched_at": status["fetched_at"],
         "premium_session": premium,
-        "account_probe_skipped": bool(premium.get("local_hold")),
+        "account_probe_skipped": account_skipped,
+        "public_only": public_only,
         "deck_pools": pools,
         "decks": decks_total,
         "targets": active_total,
@@ -1435,8 +1455,12 @@ async def refresh_hsreplay_mulligan(
     call_json: JsonFetcher | None = None,
     now: datetime | None = None,
     max_requests: int | None = None,
+    public_only: bool = False,
 ) -> dict[str, Any]:
     """Read the most overdue HSReplay mulligan slices unless another run owns them."""
+
+    if public_only and (not phoenix.enabled() or max_requests is None or max_requests <= 0):
+        raise ValueError("public totals require Phoenix and a positive request limit")
 
     locks = ResourceLockSet(
         [SOURCE_ID], metadata={"operation": "refresh_hsreplay_mulligan"}
@@ -1456,6 +1480,7 @@ async def refresh_hsreplay_mulligan(
             call_json=call_json,
             now=now,
             max_requests=max_requests,
+            public_only=public_only,
         )
     finally:
         locks.release()

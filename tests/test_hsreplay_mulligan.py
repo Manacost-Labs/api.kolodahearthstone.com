@@ -1084,6 +1084,92 @@ def public_baseline(isolated, monkeypatch):
     return _full_state()
 
 
+@pytest.mark.parametrize("with_classes", [False, True])
+def test_public_only_refresh_is_bounded_and_never_uses_an_account(
+    isolated, monkeypatch, with_classes,
+):
+    from app.storage import load_status
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    previous = _refresh(_rich_bronze_gold() if with_classes else FakeHsReplay())
+    snapshot = _rows(store.TARGETS)
+    strict = _only_public(_public_result())
+    monkeypatch.setattr(mulligan, "probe_premium", lambda *_: pytest.fail("account probe"))
+    monkeypatch.setattr(mulligan, "_refresh_deck_pools", lambda *_: pytest.fail("deck index"))
+    monkeypatch.setattr(store, "sync_targets", lambda *_: pytest.fail("replace active targets"))
+    monkeypatch.setattr(store, "prune", lambda *a, **k: pytest.fail("prune history"))
+    result = _refresh(strict, now=NOW + timedelta(days=14), public_only=True, max_requests=3)
+    assert set(strict.calls) == set(strict.mulligan_calls())
+    assert result["account_probe_skipped"] and result["public_only"]
+    assert result["requests"] == len(strict.calls) == 3 and isolated == []
+    assert all(not mulligan.phoenix.requires_account(url) for url in strict.calls)
+    assert result["premium_session"]["checked_at"] == previous["premium_session"]["checked_at"]
+    assert result["state"] == "partial" and result["stop_reason"] is None
+    assert "last_refresh_failure_class" not in load_status(mulligan.SOURCE_ID)
+    assert not result["scrape_do_credits"] and result["skipped_premium"] == 33 + 3 * with_classes
+    assert result["public_aggregates"]["changed"] == 3 * with_classes
+    assert result["attempted"] == 3 * (not with_classes)
+    for old, new in zip(snapshot, _rows(store.TARGETS), strict=True):
+        if with_classes or old["premium"]:
+            assert old == new
+    strict.calls.clear()
+    result = _refresh(strict, now=NOW + timedelta(days=14, minutes=1), public_only=True, max_requests=3)
+    assert not strict.calls and result["requests"] == 0
+    assert result["public_aggregates"]["attempted"] == 0 and not result["published"]
+
+
+@pytest.mark.parametrize("enabled,limit", [(False, 3), (True, None), (True, 0), (True, -1)])
+def test_public_only_requires_phoenix_and_positive_limit(isolated, monkeypatch, enabled, limit):
+    monkeypatch.setattr(mulligan.phoenix, "enabled", lambda: enabled)
+    fake = FakeHsReplay()
+    with pytest.raises(ValueError, match="public"):
+        _refresh(fake, public_only=True, max_requests=limit)
+    assert not fake.calls
+
+
+def test_public_only_honors_stops_and_limits(isolated, monkeypatch):
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    _refresh(_rich_bronze_gold())
+    fake = _only_public(_public_result())
+    result = _refresh(fake, now=NOW + timedelta(days=14), public_only=True, max_requests=1)
+    assert result["requests"] == len(fake.calls) == 1
+    assert result["public_aggregates"]["changed"] == 1
+    denied = _only_public(FetchResult(
+        "denied", status=403, stop_reason="phoenix_access_denied",
+    ))
+    result = _refresh(denied, now=NOW + timedelta(days=14, minutes=1), public_only=True, max_requests=3)
+    assert result["requests"] == len(denied.calls) == 1
+    assert result["stop_reason"] == "phoenix_access_denied"
+
+
+@pytest.mark.parametrize("extra", [[], ["--scheduled", "--max-requests", "3"], ["--max-requests", "0"]])
+def test_public_only_cli_rejects_an_invalid_scope(isolated, monkeypatch, extra):
+    from app import cli
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    monkeypatch.setattr(cli, "load_env_file", lambda: None)
+    monkeypatch.setattr(cli, "_run_pipeline_command_with_telemetry", lambda *_: pytest.fail("ran"))
+    assert cli.main(["refresh-hsreplay-mulligan", "--public-only", *extra]) == 1
+
+
+def test_public_only_cli_always_marks_the_run_as_diagnostic(isolated, monkeypatch):
+    from app import cli
+
+    async def refresh(**kwargs):
+        assert kwargs == {"public_only": True, "max_requests": 3}
+        return {"published": True, "state": "partial", "ok": False}
+
+    def pipeline(source_id, command, **kwargs):
+        assert kwargs["diagnostic"] and source_id == mulligan.SOURCE_ID
+        return command()
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    monkeypatch.setattr(cli, "load_env_file", lambda: None)
+    monkeypatch.setattr(cli, "_run_pipeline_command_with_telemetry", pipeline)
+    monkeypatch.setattr(mulligan, "refresh_hsreplay_mulligan", refresh)
+    assert cli.main(["refresh-hsreplay-mulligan", "--public-only", "--max-requests", "3"]) == 10
+
+
 def test_mulligan_skips_an_account_on_hold_and_keeps_its_previous_check(
     isolated, monkeypatch,
 ):
