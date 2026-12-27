@@ -438,3 +438,197 @@ def test_parser_control_runs_bg_compositions_screenshot_pipeline() -> None:
         )
 
     assert result["state"] == "ok"
+
+
+@pytest.mark.parametrize(
+    "source,refresh_name,reason,code",
+    [
+        (
+            "hsguru_brawl",
+            "app.hsguru_brawl.refresh_hsguru_brawl",
+            "phoenix_paused",
+            "rate_limited",
+        ),
+        (
+            "hsguru_mulligan",
+            "app.hsguru_mulligan.refresh_hsguru_mulligan",
+            "phoenix_daily_limit",
+            "rate_limited",
+        ),
+        (
+            "hsreplay_mulligan",
+            "app.hsreplay_mulligan.refresh_hsreplay_mulligan",
+            "card_index_unavailable",
+            "unavailable",
+        ),
+        (
+            "hsreplay_card_choices",
+            "app.hsreplay_card_choices.refresh_hsreplay_card_choices",
+            "phoenix_access_denied",
+            "access_blocked",
+        ),
+        (
+            "hsreplay_assemble",
+            "app.hsreplay_assemble.refresh_hsreplay_assemble",
+            "phoenix_upstream_unavailable",
+            "upstream_5xx",
+        ),
+    ],
+)
+def test_phoenix_cli_and_panel_preserve_typed_stops_and_null_observation(
+    source, refresh_name, reason, code
+):
+    result = {
+        "source_id": source,
+        "state": "fetch_error",
+        "ok": False,
+        "published": False,
+        "stop_reason": reason,
+        "fetched_at": None,
+    }
+    original = result.copy()
+    with patch("app.reliability_telemetry.record_terminal_results") as record:
+        assert _run_pipeline_command_with_telemetry(source, lambda: result) is result
+        observed = record.call_args.args[1][0]
+    with patch(refresh_name, new=AsyncMock(return_value=result)):
+        panel = asyncio.run(_run_pipeline_source(source))
+    assert result == original
+    assert panel.get("fetched_at") is None
+    for status in (observed, panel):
+        assert status["stop_reason"] == reason
+        assert classify_failure_reason(status) == code
+        assert classify_terminal_status(status) == "failed"
+
+
+@pytest.mark.parametrize(
+    "source", ["hsreplay_assemble", "hsreplay_mulligan", "hsreplay_card_choices"]
+)
+def test_phoenix_checks_with_nothing_due_are_not_publications(source):
+    raw = {
+        "source_id": source,
+        "state": "ok",
+        "ok": True,
+        "published": False,
+        "attempted": 0,
+        "targets_due": 0,
+        "targets": 3,
+        "targets_with_data": 3,
+        "formats": {"standard": "fresh", "wild": "fresh"},
+        "fetched_at": "2026-03-04T06:00:00Z",
+        "serving_cached_dataset": source != "hsreplay_assemble",
+    }
+    original = raw.copy()
+    with patch("app.reliability_telemetry.record_terminal_results") as record:
+        _run_pipeline_command_with_telemetry(source, lambda: raw)
+        observed = record.call_args.args[1][0]
+    with patch(f"app.{source}.refresh_{source}", new=AsyncMock(return_value=raw)):
+        panel = asyncio.run(_run_pipeline_source(source))
+    assert raw == original
+    for status in (observed, panel):
+        assert status["fetched_at"] == raw["fetched_at"]
+        assert classify_terminal_status(status) == "skipped"
+        assert status["reason"] == "nothing_due"
+
+
+@pytest.mark.parametrize(
+    "source", ["hsreplay_mulligan", "hsreplay_card_choices", "hsreplay_assemble"]
+)
+@pytest.mark.parametrize("cached,expected", [(True, 10), (False, 1)])
+def test_phoenix_scheduled_unpublished_run_reports_reusable_cache_only_when_present(
+    monkeypatch, tmp_path, source, cached, expected
+):
+    monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
+    result = {
+        "source_id": source,
+        "ok": False,
+        "state": "fetch_error",
+        "published": False,
+        "serving_cached_dataset": cached,
+        "fetched_at": "2026-03-04T06:00:00Z" if cached else None,
+        "stop_reason": "phoenix_paused",
+        "attempted": 1,
+    }
+    with (
+        patch("app.reliability_telemetry.record_terminal_results") as record,
+        patch(f"app.{source}.refresh_{source}", new=AsyncMock(return_value=result)),
+        patch("app.parser_control.is_source_scheduled_enabled", return_value=True),
+    ):
+        exit_code = cli.main(["refresh-" + source.replace("_", "-"), "--scheduled"])
+    assert exit_code == expected
+    terminal = record.call_args.args[1][0]
+    assert classify_terminal_status(terminal) == ("lkg_served" if cached else "failed")
+    assert classify_failure_reason(terminal) == "rate_limited"
+
+
+@pytest.mark.parametrize("source", ["hsreplay_mulligan", "hsreplay_card_choices"])
+def test_phoenix_scheduled_check_with_nothing_due_is_a_successful_skip(
+    monkeypatch, tmp_path, source
+):
+    monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
+    result = {
+        "source_id": source,
+        "ok": True,
+        "state": "ok",
+        "published": False,
+        "serving_cached_dataset": True,
+        "fetched_at": "2026-03-04T06:00:00Z",
+        "attempted": 0,
+        "targets_due": 0,
+        "targets": 3,
+        "targets_with_data": 3,
+    }
+    with (
+        patch("app.reliability_telemetry.record_terminal_results") as record,
+        patch(f"app.{source}.refresh_{source}", new=AsyncMock(return_value=result)),
+        patch("app.parser_control.is_source_scheduled_enabled", return_value=True),
+    ):
+        exit_code = cli.main(["refresh-" + source.replace("_", "-"), "--scheduled"])
+    assert exit_code == 0
+    assert classify_terminal_status(record.call_args.args[1][0]) == "skipped"
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        {"stop_reason": "phoenix_paused"},
+        {"failed": 1},
+        {"targets_due": 1},
+        {"attempted": 1},
+        {"targets_with_data": 2},
+        {"fetched_at": None},
+        {"targets": 0, "targets_with_data": 0},
+    ],
+)
+def test_phoenix_missing_or_deferred_slices_are_never_skipped_as_current(flag):
+    result = {
+        "source_id": "hsreplay_mulligan",
+        "ok": True,
+        "state": "ok",
+        "published": False,
+        "serving_cached_dataset": True,
+        "fetched_at": "2026-03-04T06:00:00Z",
+        "attempted": 0,
+        "targets_due": 0,
+        "targets": 3,
+        "targets_with_data": 3,
+        **flag,
+    }
+    with patch("app.reliability_telemetry.record_terminal_results") as record:
+        _run_pipeline_command_with_telemetry("hsreplay_mulligan", lambda: result)
+    assert classify_terminal_status(record.call_args.args[1][0]) == "lkg_served"
+
+
+def test_phoenix_unknown_reason_does_not_expose_unstructured_text_to_panel():
+    source = "hsreplay_mulligan"
+    raw = {
+        "source_id": source,
+        "state": "fetch_error",
+        "ok": False,
+        "published": False,
+        "stop_reason": "unknown message",
+        "fetched_at": None,
+    }
+    with patch(f"app.{source}.refresh_{source}", new=AsyncMock(return_value=raw)):
+        panel = asyncio.run(_run_pipeline_source(source))
+    assert "unknown message" not in repr(panel)
+    assert panel.get("fetched_at") is None

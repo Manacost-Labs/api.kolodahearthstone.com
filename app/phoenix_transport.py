@@ -8,7 +8,7 @@ import json
 import os
 import socket
 import time
-from collections.abc import Awaitable, Iterable
+from collections.abc import Awaitable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TypeVar
 from urllib.parse import parse_qs, urlsplit
@@ -137,6 +137,57 @@ def batch_stop(exc: BaseException) -> BatchStop | None:
     return BatchStop(
         exc.stop_reason, failure, failure in {"transport", "unavailable", "upstream_5xx"}
     )
+
+
+def nothing_due(source_id: str, result: Mapping[str, object]) -> bool:
+    """A completed TTL check did not publish data and is not a failed refresh."""
+    if (
+        result.get("state") != "ok"
+        or result.get("ok") is not True
+        or result.get("published") is not False
+        or result.get("attempted") != 0
+        or not result.get("fetched_at")
+        or result.get("failed")
+        or result.get("failures")
+        or result.get("stop_reason")
+        or result.get("skipped_premium")
+    ):
+        return False
+    if source_id == "hsreplay_assemble":
+        formats = result.get("formats")
+        return (
+            isinstance(formats, Mapping)
+            and bool(formats)
+            and all(value == "fresh" for value in formats.values())
+        )
+    targets = result.get("targets")
+    return (
+        source_id in {"hsreplay_mulligan", "hsreplay_card_choices"}
+        and type(targets) is int
+        and targets > 0
+        and result.get("targets_due") == 0
+        and result.get("targets_with_data") == targets
+        and result.get("serving_cached_dataset") is True
+    )
+
+
+def pipeline_fields(
+    source_id: str, result: Mapping[str, object]
+) -> dict[str, object]:
+    """Normalize bounded labels for both the scheduled CLI and manual runs."""
+    if nothing_due(source_id, result):
+        return {"skipped": True, "reason": "nothing_due"}
+    reason = result.get("stop_reason")
+    fields = stop_fields(reason if isinstance(reason, str) else None)
+    if reason == "card_index_unavailable":
+        return {"stop_reason": reason, "failure_reason_code": "unavailable"}
+    if reason == "premium_session":
+        premium = result.get("premium_session")
+        if isinstance(premium, Mapping) and premium.get("state") in (
+            "denied", "not_premium", "missing_session"
+        ):
+            fields["failure_reason_code"] = "authentication"
+    return dict(fields)
 
 
 def stop_fields(reason: str | None) -> dict[str, str]:

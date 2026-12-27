@@ -12,6 +12,7 @@ from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 
+from . import phoenix_transport as phoenix
 from .config import source_operationally_enabled
 from .exit_codes import ExitCode
 from .fetcher import refresh_sources
@@ -118,6 +119,8 @@ def _run_pipeline_command_with_telemetry(
         raise
 
     terminal = dict(result)
+    for name, value in phoenix.pipeline_fields(source_id, result).items():
+        terminal.setdefault(name, value)
     terminal["source_id"] = source_id
     if (
         source_id == "hsguru_meta_matrix"
@@ -173,6 +176,26 @@ def _run_pipeline_command_with_telemetry(
 
     record(terminal)
     return result
+
+
+def _hsreplay_refresh_exit(
+    source_id: str, result: dict[str, object], *, scheduled: bool
+) -> int:
+    if scheduled and result.get("state") == "locked":
+        return int(ExitCode.DEGRADED)
+    if result.get("ok") and (
+        result.get("published")
+        or source_id == "hsreplay_assemble"
+        or (scheduled and phoenix.nothing_due(source_id, result))
+    ):
+        return int(ExitCode.OK)
+    if result.get("published") or (
+        scheduled
+        and result.get("serving_cached_dataset") is True
+        and result.get("fetched_at")
+    ):
+        return int(ExitCode.DEGRADED)
+    return int(ExitCode.ERROR)
 
 
 def _is_fresh_refresh_result(result: dict[str, object]) -> bool:
@@ -1923,14 +1946,7 @@ def main(argv: list[str] | None = None) -> int:
             refresh_window_id=dedicated_refresh_window_id,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
-        if args.scheduled and result.get("state") == "locked":
-            return int(ExitCode.DEGRADED)
-        if result.get("ok") and result.get("published"):
-            return int(ExitCode.OK)
-        if result.get("published"):
-            # Partial: some slices failed or the premium session is rejected.
-            return int(ExitCode.DEGRADED)
-        return int(ExitCode.ERROR)
+        return _hsreplay_refresh_exit(source_id, result, scheduled=args.scheduled)
     if args.command == "refresh-hsguru-matchups":
         source_id = "hsguru_matchups"
         if args.estimate:
@@ -2087,13 +2103,7 @@ def main(argv: list[str] | None = None) -> int:
             refresh_window_id=dedicated_refresh_window_id,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
-        if args.scheduled and result.get("state") == "locked":
-            return int(ExitCode.DEGRADED)
-        if result.get("ok") and result.get("published"):
-            return int(ExitCode.OK)
-        if result.get("published"):
-            return int(ExitCode.DEGRADED)
-        return int(ExitCode.ERROR)
+        return _hsreplay_refresh_exit(source_id, result, scheduled=args.scheduled)
     if args.command == "assemble-donor-pool-report":
         from . import assemble_pool_report as donor_report
         from . import card_choice_pools
@@ -2173,13 +2183,7 @@ def main(argv: list[str] | None = None) -> int:
             refresh_window_id=dedicated_refresh_window_id,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
-        if args.scheduled and result.get("state") == "locked":
-            return int(ExitCode.DEGRADED)
-        if result.get("ok"):
-            return int(ExitCode.OK)
-        if result.get("published"):
-            return int(ExitCode.DEGRADED)
-        return int(ExitCode.ERROR)
+        return _hsreplay_refresh_exit(source_id, result, scheduled=args.scheduled)
     if args.command == "refresh-hsguru-archetype-analysis":
         if args.scheduled:
             from .parser_control import is_source_scheduled_enabled

@@ -532,6 +532,7 @@ async def _refresh_unlocked(
     status.update(phoenix.stop_fields(stop_reason))
     save_status(SOURCE_ID, status)
     return {
+        "serving_cached_dataset": status["serving_cached_dataset"],
         "ok": not failures,
         "state": str(state),
         "published": bool(published),

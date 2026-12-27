@@ -930,3 +930,95 @@ def test_phoenix_skips_disabled_formats_but_reports_a_failed_enabled_pool(
     )
     assert len(result["deck_pools"]["failed"]) == (4 if enabled_wild else 0)
     assert len(result["deck_pools"]["skipped"]) == (0 if enabled_wild else 4)
+
+
+@pytest.mark.parametrize(
+    "stage", ["pool", "slice", "no_data", "processing", "budget", "fresh"]
+)
+def test_card_index_is_not_needed_without_a_new_payload(isolated, monkeypatch, stage):
+    from app.storage import load_status
+    from unittest.mock import Mock
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    if stage == "fresh":
+        assert _refresh(FakeHsReplay())["published"]
+    resolver = Mock(side_effect=RuntimeError("index was called before usable data"))
+    monkeypatch.setattr(mulligan.cards_index, "cards_by_dbfid", resolver)
+
+    async def offline(url):
+        if url == mulligan.ACCOUNT_API:
+            return FetchResult("ok", payload={"is_premium": True})
+        if url.startswith(mulligan.DECK_LIST_API) and stage != "pool":
+            return FetchResult("ok", payload=DECK_LIST)
+        if stage in {"processing", "no_data"}:
+            return FetchResult(stage, status=202 if stage == "processing" else 204)
+        return FetchResult("error", status=429, stop_reason="phoenix_paused")
+
+    result = _refresh(offline, max_requests=0 if stage == "budget" else 90)
+    resolver.assert_not_called()
+    # HTTP 204 confirms an empty result. It updates the catalog but serves no cards.
+    assert result["published"] is (stage == "no_data")
+    if stage == "no_data":
+        targets = _rows(store.TARGETS)
+        assert len(targets) == 36
+        assert all(t["state"] == "no_data" and not t["latest_snapshot_id"] for t in targets)
+    assert _rows(store.RUNS)[-1]["finished_at"]
+    if stage in {"pool", "slice"}:
+        assert result["stop_reason"] == "phoenix_paused"
+        assert load_status(mulligan.SOURCE_ID)["failure_reason_code"] == "rate_limited"
+        assert result["requests"] == (2 if stage == "pool" else 6)
+    if stage == "fresh":
+        assert result["attempted"] == 0
+    if stage in {"no_data", "processing"}:
+        assert result[stage] == 36
+
+
+@pytest.mark.parametrize("via_phoenix", [True, False])
+def test_unavailable_card_index_retains_publication_and_finalizes_run(
+    isolated, monkeypatch, via_phoenix
+):
+    from app.storage import load_dataset, load_status
+    from unittest.mock import Mock
+
+    if via_phoenix:
+        monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    else:
+        monkeypatch.delenv("HS_PHOENIX_SOCKET", raising=False)
+    assert _refresh(FakeHsReplay())["published"]
+    old_data = load_dataset(mulligan.SOURCE_ID)
+    old_ids = {row["id"]: row["latest_snapshot_id"] for row in _rows(store.TARGETS)}
+    index = Mock(side_effect=OSError("test detail must stay private"))
+    monkeypatch.setattr(mulligan.cards_index, "cards_by_dbfid", index)
+    result = _refresh(FakeHsReplay(), now=NOW + timedelta(days=15))
+    index.assert_called_once_with()
+    assert (
+        not result["published"]
+        and not result["ok"]
+        and result["serving_cached_dataset"]
+    )
+    assert result["failed"] == result["attempted"] >= 1
+    assert result["stop_reason"] == "card_index_unavailable"
+    assert result["fetched_at"] == old_data["fetched_at"]
+    assert load_dataset(mulligan.SOURCE_ID) == old_data
+    status = load_status(mulligan.SOURCE_ID)
+    latest = _rows(store.RUNS)[-1]
+    assert (
+        latest["finished_at"]
+        and latest["stop_reason"] == status["stop_reason"] == "card_index_unavailable"
+    )
+    assert status["failure_reason_code"] == "unavailable"
+    assert "test detail" not in repr((result, latest, status, _rows(store.TARGETS)))
+    assert old_ids == {
+        row["id"]: row["latest_snapshot_id"] for row in _rows(store.TARGETS)
+    }
+
+
+def test_mulligan_uses_one_card_index_across_concurrent_targets(isolated, monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.delenv("HS_PHOENIX_SOCKET", raising=False)
+    index = Mock(return_value={FIRST_DBF: {"id": "TLC_100", "name": "Some Card"}})
+    monkeypatch.setattr(mulligan.cards_index, "cards_by_dbfid", index)
+    result = _refresh(FakeHsReplay())
+    assert result["state"] == "ok" and result["changed"] == 36
+    index.assert_called_once_with()

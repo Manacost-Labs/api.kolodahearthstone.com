@@ -963,7 +963,9 @@ async def _refresh_unlocked(
         planned = plan_targets(decks)
         if planned:
             store.sync_targets(conn, planned, planned_at=started_at)
-        cards_by_dbf = cards_index.cards_by_dbfid()
+        # Fetch the shared card index only once a slice needs parsing. Paused,
+        # skipped, deferred and empty results must not trigger a catalog request.
+        index_task: asyncio.Task[dict[int, dict[str, Any]]] | None = None
         due = due_targets(store.active_targets(conn), started)
         counts = {
             "attempted": 0,
@@ -981,6 +983,7 @@ async def _refresh_unlocked(
 
         async def handle(target: dict[str, Any]) -> None:
             nonlocal failures_in_row, premium_denials, premium_ok_in_run, stop_reason
+            nonlocal index_task
             url = mulligan_api_url(target)
             attempted_at = clock().isoformat()
             result = await counted(url)
@@ -989,6 +992,22 @@ async def _refresh_unlocked(
                     stop_reason = stop_reason or ("phoenix_request_limit" if phoenix.enabled() else "scrape_do_budget")
                 return
             counts["attempted"] += 1
+            cards_by_dbf = None
+            if result.outcome == "ok":
+                if index_task is None:
+                    index_task = asyncio.create_task(
+                        asyncio.to_thread(cards_index.cards_by_dbfid)
+                    )
+                try:
+                    cards_by_dbf = await index_task
+                except Exception:  # noqa: BLE001 - a cold index may fail offline
+                    # Keep the previous groups and settle the run as failed.
+                    # Never serialize a dependency's raw exception in statuses.
+                    result = FetchResult(
+                        "error",
+                        detail="card_index_unavailable",
+                        stop_reason="card_index_unavailable",
+                    )
             outcomes[result.outcome] = outcomes.get(result.outcome, 0) + 1
             if result.outcome in {"ok", "no_data"}:
                 try:
@@ -1226,6 +1245,8 @@ async def _refresh_unlocked(
             SourceState.HTTP_ERROR if premium_blocked() else SourceState.FETCH_ERROR
         )
     status.update(phoenix.stop_fields(stop_reason))
+    if stop_reason == "card_index_unavailable":
+        status.update(stop_reason=stop_reason, failure_reason_code="unavailable")
     save_status(SOURCE_ID, status)
     return {
         "ok": state == SourceState.OK,

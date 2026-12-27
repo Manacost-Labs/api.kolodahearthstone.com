@@ -17,6 +17,7 @@ from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from . import phoenix_transport as phoenix
 from .config import data_dir, source_operationally_enabled
 from .parser_control_registry import (
     EARLY_SOURCE_IDS,
@@ -1868,7 +1869,12 @@ async def _run_pipeline_source(source_id: str) -> dict[str, Any]:
             result.get("serving_cached_dataset")
             or result.get("servingCachedDataset")
         ),
-        "fetched_at": result.get("fetched_at") or _iso(),
+        "fetched_at": (
+            result.get("fetched_at")
+            if result.get("published") is False or result.get("ok") is False
+            else result.get("fetched_at") or _iso()
+        ),
+        **phoenix.pipeline_fields(source_id, result),
     }
     rows_total = _result_rows_total(result)
     if rows_total is None:
