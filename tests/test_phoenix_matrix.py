@@ -14,6 +14,53 @@ from app.storage import load_baseline, load_status
 CACHED_AT = "2026-11-14T04:05:01+00:00"
 
 
+def published_matrix():
+    period = matrix.DEFAULT_PATCH_PERIOD
+    slices, current, acquisitions = [], [], []
+    for spec in matrix.iter_slice_specs():
+        row = dict(
+            archetype="Mage", games=123, winrate=50, turns=5,
+            duration_minutes=3, popularity=10, climbing_speed=-1,
+        )
+        slices.append({
+            "key": spec.key, "source_url": spec.url, "format": spec.format,
+            "rank": spec.rank, "period": spec.period, "coin": spec.coin,
+            "fetched_at": CACHED_AT, "backend": "phoenix", "rows": [row],
+            "row_counts": {str(n): int(row["games"] >= n) for n in matrix.MIN_GAMES},
+            "quality": {"duplicate_rows_merged": 0, "duplicate_groups": []},
+        })
+        if spec.rank == "all" and spec.period == period and spec.coin == "any_player":
+            current.extend(matrix._normalize_current_rows(
+                [row], format_name=spec.format, period=period, source_url=spec.url,
+            ))
+            acquisitions.append({
+                "format": spec.format, "source_slice": spec.key, "fetched_at": CACHED_AT,
+            })
+    return {
+        "source_id": matrix.SOURCE_ID, "state": "ok", "fetched_at": CACHED_AT,
+        "http_status": 200,
+        "data": {"structured": {
+            "type": matrix.SOURCE_ID, "schema_version": 9, "fetched_at": CACHED_AT,
+            "dimensions": {
+                "formats": list(matrix.FORMATS), "periods": list(matrix.PERIODS),
+                "ranks": list(matrix.RANKS), "coins": list(matrix.COINS),
+                "min_games": list(matrix.MIN_GAMES),
+            },
+            "slices": slices, "base_slice_count": len(slices),
+            "fresh_base_slice_count": len(slices), "cached_base_slice_count": 0,
+            "logical_slice_count": len(slices) * len(matrix.MIN_GAMES),
+            "reused_base_slice_count": 0, "scheduled_economy": {"active": True},
+            "current_catalog": {
+                "criteria": {"period": period, "rank": "all", "minimum_games": 10,
+                             "formats": list(matrix.FORMATS)},
+                "total_archetypes": len(current), "archetypes": current,
+                "acquisition": acquisitions,
+            },
+            "quality": {"cached_slices": 0, "cached_current_formats": [], "errors": []},
+        }},
+    }
+
+
 @pytest.fixture
 def isolated_matrix(tmp_path, monkeypatch):
     monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
@@ -27,14 +74,8 @@ def isolated_matrix(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(matrix, "enrich_current_rows_with_cached_decks", Mock())
     monkeypatch.setattr(matrix, "_record_current_history", Mock())
-    monkeypatch.setattr(
-        matrix,
-        "load_dataset",
-        lambda _: {
-            "fetched_at": CACHED_AT,
-            "data": {"structured": {"slices": [{"key": "old"}]}},
-        },
-    )
+    cached = published_matrix()
+    monkeypatch.setattr(matrix, "load_dataset", lambda _: cached)
     monkeypatch.setattr(matrix, "save_dataset", Mock())
     monkeypatch.setattr(matrix, "hsguru_firecrawl_headers", lambda: {})
     monkeypatch.setattr(
@@ -137,7 +178,9 @@ def test_stop_on_first_refusal_during_matrix(
 def test_first_refusal_in_current_catalog_stops_second_format(
     isolated_matrix, monkeypatch
 ):
-    monkeypatch.setattr(matrix, "iter_slice_specs", lambda *_: ())
+    real_specs = matrix.iter_slice_specs
+    monkeypatch.setattr(matrix, "iter_slice_specs", lambda periods:
+                        real_specs(periods) if tuple(periods) == matrix.PERIODS else ())
     current = AsyncMock(side_effect=phoenix.PhoenixError("access_denied", 403))
     result = asyncio.run(
         matrix.refresh_hsguru_meta_matrix(
@@ -250,7 +293,9 @@ def test_cancellation_keeps_progress_without_starting_another_slice(isolated_mat
 
 def test_nonterminal_parse_error_is_not_a_host_stop(isolated_matrix, monkeypatch):
     specs = matrix.iter_slice_specs(("past_week",))[:3]
-    monkeypatch.setattr(matrix, "iter_slice_specs", lambda *_: specs)
+    real_specs = matrix.iter_slice_specs
+    monkeypatch.setattr(matrix, "iter_slice_specs", lambda periods:
+                        real_specs(periods) if tuple(periods) == matrix.PERIODS else specs)
     scrape = AsyncMock(
         side_effect=[RuntimeError("parse issue"), phoenix.PhoenixError("paused", 429)]
     )
@@ -266,3 +311,139 @@ def test_nonterminal_parse_error_is_not_a_host_stop(isolated_matrix, monkeypatch
     assert scrape.await_count == 2
     assert result["job_run"]["progress"]["failed_slices"] == 2
     assert_preserved(result, "phoenix_paused", "rate_limited")
+
+@pytest.mark.parametrize(
+    "damage", [
+        "wrong_source", "partial", "undated", "future", "different_clock", "wrong_type",
+        "wrong_rank", "missing_format", "missing_slice", "duplicate_slice", "missing_period",
+        "missing_catalog", "bad_catalog", "wrong_total", "bad_counter", "bad_winrate",
+        "not_a_dataset", "invalid_json", "stale_fallback", "missing_rows", "empty",
+    ],
+)
+def test_refusal_does_not_promote_a_bad_cache(isolated_matrix, monkeypatch, damage):
+    data = matrix.load_dataset(matrix.SOURCE_ID)
+    structured = data["data"]["structured"]
+    slices = structured["slices"]
+    if damage == "wrong_source":
+        data["source_id"] = "hsguru_brawl"
+    elif damage == "partial":
+        data["state"] = "partial"
+    elif damage == "undated":
+        data["fetched_at"] = structured["fetched_at"] = "2026-01-01"
+    elif damage == "future":
+        data["fetched_at"] = structured["fetched_at"] = "2099-01-01T00:00:00Z"
+    elif damage == "different_clock":
+        structured["fetched_at"] = "2026-01-01T00:00:00Z"
+    elif damage == "wrong_type":
+        structured["type"] = "hsguru_matchups"
+    elif damage == "wrong_rank":
+        slices[0]["rank"] = "wrong"
+    elif damage == "missing_format":
+        structured["dimensions"]["formats"] = ["standard"]
+    elif damage == "missing_slice":
+        slices.pop()
+    elif damage == "duplicate_slice":
+        slices[0] = slices[1]
+    elif damage == "missing_period":
+        structured["dimensions"]["periods"].pop()
+    elif damage == "missing_catalog":
+        structured.pop("current_catalog")
+    elif damage == "bad_catalog":
+        structured["current_catalog"]["archetypes"][1]["games"] = -1
+    elif damage == "wrong_total":
+        structured["logical_slice_count"] = 1
+    elif damage == "bad_counter":
+        slices[0]["rows"][0]["games"] = True
+    elif damage == "bad_winrate":
+        slices[0]["rows"][0]["winrate"] = 999
+    elif damage == "stale_fallback":
+        slices[0]["quality"]["serving_cached_slice"] = True
+    elif damage == "missing_rows":
+        slices[0].pop("rows")
+    elif damage == "empty":
+        data = {"data": {}}
+    elif damage == "not_a_dataset":
+        data = ["invalid"]
+    read = Mock(return_value=data)
+    if damage == "invalid_json":
+        read.side_effect = ValueError("unreadable matrix")
+    monkeypatch.setattr(matrix, "load_dataset", read)
+    discover_patch = AsyncMock(side_effect=phoenix.PhoenixError("access_denied", 403))
+    result = asyncio.run(matrix.refresh_hsguru_meta_matrix(
+        scheduled=True, discover_patch=discover_patch,
+    ))
+    discover_patch.assert_awaited_once_with(None)
+    assert not result["serving_cached_dataset"] and result["fetched_at"] is None
+    status = load_status(matrix.SOURCE_ID)
+    assert status["state"] == "fetch_error" and status["fetched_at"] is None
+    assert status["base_slices"] == status["rows_total"] == 0
+    assert not status["serving_cached_dataset"] and not status["fresh_candidate_published"]
+    assert status["failure_reason_code"] == "access_blocked"
+
+
+def test_matrix_timeout_rejects_an_invalid_cache(isolated_matrix, monkeypatch):
+    monkeypatch.setattr(matrix, "load_dataset", Mock(side_effect=ValueError("truncated")))
+    run = matrix.JobRunContext.start(timeout_seconds=1, total_slices=1)
+    result = matrix._hard_timeout_outcome(run)
+    assert result["timed_out"] and not result["serving_cached_dataset"]
+    assert result["fetched_at"] is None
+    assert not load_status(matrix.SOURCE_ID)["serving_cached_dataset"]
+
+
+def test_scheduled_cli_with_invalid_cache_fails(isolated_matrix, monkeypatch, capsys):
+    import json
+    from app import cli, parser_control, reliability_telemetry
+
+    monkeypatch.setattr(parser_control, "is_source_scheduled_enabled", lambda _: True)
+    monkeypatch.setattr(reliability_telemetry, "record_terminal_results", Mock())
+    monkeypatch.setattr(matrix, "load_dataset", lambda _: {"data": {}})
+    matrix.scrape_source_with_options.side_effect = phoenix.PhoenixError("access_denied", 403)
+    code = cli.main(["refresh-hsguru-meta-matrix", "--scheduled"])
+    result = json.loads(capsys.readouterr().out)
+    assert code == 1
+    assert not result["serving_cached_dataset"] and not result["published"]
+
+
+def test_published_matrix_checks_every_observation_inside_the_release_window():
+    from datetime import UTC, datetime, timedelta
+
+    cached = published_matrix()
+    data = cached["data"]["structured"]
+    item = next(i for i in data["slices"] if i["period"] == "past_week")
+    at = datetime.fromisoformat(CACHED_AT)
+    earlier = at - timedelta(hours=12)
+    item["quality"]["reused_by_cadence"] = True
+    item["fetched_at"] = earlier.isoformat()
+    data["fresh_base_slice_count"] -= 1
+    data["reused_base_slice_count"] += 1
+    check = matrix.valid_published_matrix
+    assert check(cached, now=at, captured_since=earlier)
+    assert not check(cached, now=at, captured_since=earlier + timedelta(seconds=1))
+    assert check(cached, now=at+timedelta(days=2))
+    assert not check(cached, now=at+timedelta(days=2), captured_since=earlier)
+    item["fetched_at"] = (at + timedelta(seconds=1)).isoformat()
+    assert not check(cached, now=at)
+    item["fetched_at"] = "2026-01-01T04:05:01"
+    assert not check(cached, now=at)
+    item["fetched_at"] = earlier.astimezone(UTC).isoformat()
+    data["reused_base_slice_count"] += 1
+    assert not check(cached, now=at)
+
+
+@pytest.mark.parametrize("damage", ["wrong_clock", "wrong_join", "no_period", "bool_count", "nonfinite"])
+def test_invalid_publication_details_are_not_reusable(damage):
+    from datetime import datetime
+
+    cached = published_matrix()
+    data = cached["data"]["structured"]
+    if damage == "wrong_clock":
+        data["current_catalog"]["acquisition"][1]["fetched_at"] = "2025-01-01T00:00:00Z"
+    elif damage == "wrong_join":
+        data["current_catalog"]["acquisition"][1]["source_slice"] = data["slices"][0]["key"]
+    elif damage == "no_period":
+        data["current_catalog"]["criteria"].pop("period")
+    elif damage == "bool_count":
+        data["reused_base_slice_count"] = False
+    elif damage == "nonfinite":
+        data["slices"][0]["rows"][0]["climbing_speed"] = float("inf")
+    assert not matrix.valid_published_matrix(cached, now=datetime.fromisoformat(CACHED_AT))

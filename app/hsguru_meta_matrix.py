@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import math
 import os
 import re
 from collections.abc import Awaitable, Callable
@@ -40,6 +41,8 @@ from .storage import (
 logger = logging.getLogger(__name__)
 
 SOURCE_ID = "hsguru_meta_matrix"
+# Account for the Warsaw DST shift, collection timeout and timer accuracy.
+MATRIX_STALE_GRACE_HOURS = 4
 HSGURU_META_URL = "https://www.hsguru.com/meta"
 FORMATS = ("standard", "wild")
 RANKS = (
@@ -454,6 +457,123 @@ def validated_published_slice(item: dict[str, Any] | None, spec: SliceSpec) -> b
     )
 
 
+def valid_published_matrix(
+    dataset: Any, *, now: datetime, captured_since: datetime | None = None,
+) -> bool:
+    """Check the schema-9 publication. Old, valid data may still serve as a fallback.
+
+    Only readiness supplies captured_since. It also checks each observation against
+    its own schedule, including slices reused from earlier successful runs.
+    """
+    def observed(value: str) -> datetime:
+        stamp = datetime.fromisoformat(value)
+        if stamp.tzinfo is None or stamp > now or (
+            captured_since is not None and stamp < captured_since
+        ):
+            raise ValueError("matrix observation outside the accepted window")
+        return stamp
+
+    try:
+        if (
+            dataset["source_id"] != SOURCE_ID or dataset["state"] != SourceState.OK
+            or dataset["http_status"] != 200
+        ):
+            return False
+        observed(dataset["fetched_at"])
+        data = dataset["data"]["structured"]
+        if (
+            data["type"] != SOURCE_ID or data["schema_version"] != 9
+            or data["fetched_at"] != dataset["fetched_at"]
+            or any(type(data[k]) is not int for k in (
+                "cached_base_slice_count", "reused_base_slice_count",
+                "fresh_base_slice_count", "logical_slice_count", "base_slice_count",
+            ))
+            or data["cached_base_slice_count"] != 0
+            or data["quality"]["cached_slices"] != 0
+            or data["quality"]["cached_current_formats"] != []
+            or data["quality"]["errors"] != []
+        ):
+            return False
+        catalog = data["current_catalog"]
+        period = catalog["criteria"]["period"]
+        dimensions = data["dimensions"]
+        periods = dimensions["periods"]
+        patch = periods[len(ROLLING_PERIODS)]
+        expected = matrix_periods(patch)
+        if _BALANCE.fullmatch(period):
+            expected = tuple(period if p == "black_empire" else p for p in expected)
+        if (
+            periods != list(expected) or period not in expected
+            or (period != patch and period not in CURRENT_NAMED_PERIODS and not _BALANCE.fullmatch(period))
+            or dimensions["formats"] != list(FORMATS) or dimensions["ranks"] != list(RANKS)
+            or dimensions["coins"] != list(COINS) or dimensions["min_games"] != list(MIN_GAMES)
+        ):
+            return False
+        specs = iter_slice_specs(expected)
+        count = len(specs)
+        if (
+            not count or not isinstance(data["slices"], list) or len(data["slices"]) != count
+            or data["base_slice_count"] != count
+            or data["logical_slice_count"] != count * len(MIN_GAMES)
+        ):
+            return False
+        by_key = _published_slices_by_key(data)
+        reused = 0
+        for spec in specs:
+            item = by_key[spec.key]
+            if not validated_published_slice(item, spec):
+                return False
+            stamp = observed(item["fetched_at"])
+            if captured_since is not None:
+                hours = matrix_slice_cadence_hours(
+                    spec.period, current_period=period, patch_period=patch,
+                    rank=spec.rank, coin=spec.coin,
+                ) if data.get("scheduled_economy") else None
+                if now - stamp > timedelta(hours=hours + MATRIX_STALE_GRACE_HOURS if hours else 36):
+                    return False
+            reused += int(item["quality"].get("reused_by_cadence") is True)
+        if (
+            data["reused_base_slice_count"] != reused
+            or data["fresh_base_slice_count"] != count - reused
+            or (reused and not data.get("scheduled_economy"))
+        ):
+            return False
+        rows = catalog["archetypes"]
+        if not isinstance(rows, list) or catalog["total_archetypes"] != len(rows):
+            return False
+        formats = set()
+        for row in rows:
+            name = row["format"]
+            if name not in FORMATS or not _checkpoint_current_row_is_valid(
+                row, format_name=name, current_period=period,
+            ):
+                return False
+            formats.add(name)
+        if formats != set(FORMATS):
+            return False
+        if data.get("scheduled_economy"):
+            acquisitions = catalog["acquisition"]
+            if len(acquisitions) != len(FORMATS) or {a["format"] for a in acquisitions} != formats:
+                return False
+            for record in acquisitions:
+                key = f"{record['format']}|all|{period}|any_player"
+                if record["source_slice"] != key or record["fetched_at"] != by_key[key]["fetched_at"]:
+                    return False
+        return True
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
+def _load_refresh_matrix() -> dict[str, Any] | None:
+    if not phoenix.enabled():
+        return load_dataset(SOURCE_ID)
+    try:
+        cached = load_dataset(SOURCE_ID)
+    except (OSError, ValueError, RecursionError):
+        return None
+    return cached if valid_published_matrix(cached, now=datetime.now(UTC)) else None
+
+
 def _scheduled_reuse(
     specs: tuple[SliceSpec, ...],
     dataset: dict[str, Any] | None,
@@ -539,20 +659,18 @@ def _archetype_class(cell: Any) -> str:
 def _validate_row(row: dict[str, Any]) -> bool:
     try:
         return (
-            bool(str(row["archetype"]).strip())
-            and isinstance(row["games"], int)
+            isinstance(row["archetype"], str) and bool(row["archetype"].strip())
+            and type(row["games"]) is int
             and row["games"] >= 0
-            and row["winrate"] is not None
+            and all(type(row[k]) in (int, float) and math.isfinite(row[k]) for k in (
+                "winrate", "popularity", "turns", "duration_minutes", "climbing_speed",
+            ))
             and 0 <= row["winrate"] <= 100
-            and row["popularity"] is not None
             and 0 <= row["popularity"] <= 100
-            and row["turns"] is not None
             and row["turns"] >= 0
-            and row["duration_minutes"] is not None
             and row["duration_minutes"] >= 0
-            and row["climbing_speed"] is not None
         )
-    except (KeyError, TypeError):
+    except (KeyError, TypeError, OverflowError):
         return False
 
 
@@ -1549,7 +1667,7 @@ async def _refresh_hsguru_meta_matrix_unlocked(
     )
     run.heartbeat(phase="patch_discovery")
     fetched_at = datetime.now(UTC).isoformat()
-    cached_dataset = load_dataset(SOURCE_ID)
+    cached_dataset = _load_refresh_matrix()
     discovery_errors: list[dict[str, str]] = []
     patch_discovery_acquisition: dict[str, Any] | None = None
     try:
@@ -2193,7 +2311,7 @@ async def _refresh_hsguru_meta_matrix_unlocked(
             "resumed_base_slices": len(resumed_slice_keys),
             "cached_base_slices": cached_slice_count,
             "reused_base_slices": reused_count,
-                "scheduled_targets_complete": scheduled_targets_complete,
+            "scheduled_targets_complete": scheduled_targets_complete,
             "cached_slices": cached_slice_count,
             "cached_current_formats": cached_current_formats,
             "resumed_current_formats": sorted(resumed_current_formats),
@@ -2270,7 +2388,7 @@ def _hard_timeout_outcome(run: JobRunContext) -> dict[str, Any]:
     fetched_at = (
         _checkpoint_window_start_for_hard_timeout() or run.started_at.isoformat()
     )
-    return _unpublished_matrix(run, load_dataset(SOURCE_ID), fetched_at)
+    return _unpublished_matrix(run, _load_refresh_matrix(), fetched_at)
 
 
 def _unpublished_matrix(
@@ -2325,8 +2443,8 @@ def _unpublished_matrix(
     }
     serving_cached = bool(cached_dataset)
     observation = (cached_dataset or {}).get("fetched_at")
-    if stop is None and not serving_cached:
-        # Keep the existing logical window contract on a cold hard timeout.
+    if stop is None and not serving_cached and not phoenix.enabled():
+        # Legacy consumers still expect the logical window on a cold hard timeout.
         observation = fetched_at
     details = {
         "failure_reason_code": stop.failure if stop else "timeout",
