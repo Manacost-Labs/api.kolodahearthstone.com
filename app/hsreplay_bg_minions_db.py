@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import phoenix_transport as phoenix
 from .cards_index import _load_raw_cards
 from .config import data_dir
 from .db import get_db_connection, init_db
@@ -232,8 +233,20 @@ async def refresh_bg_minion_database() -> dict[str, Any]:
             "source": structured.get("source"),
         }
     except Exception as exc:
-        _finish_run(run_id, state="failed", minions_total=total, minions_ok=ok, error=str(exc)[:1000])
-        raise
+        stop = phoenix.batch_stop(exc)
+        _finish_run(
+            run_id, state="failed", minions_total=total, minions_ok=ok,
+            error=stop.reason if stop else str(exc)[:1000],
+        )
+        if not stop:
+            raise
+        return {
+            "ok": False, "published": False, "state": "fetch_error", "run_id": run_id,
+            "minions_total": total, "minions_ok": ok, "backend": "phoenix",
+            "http_status": exc.status_code or None,
+            **phoenix.stop_fields(stop.reason),
+            **_published_catalog(),
+        }
 
 
 def latest_run() -> dict[str, Any] | None:
@@ -265,6 +278,48 @@ def _current_snapshot_where() -> str:
             LIMIT 1
         )
     """
+
+
+def _published_catalog() -> dict[str, Any]:
+    """Describe only the complete run actually selected by list_minion_snapshots."""
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT r.minions_total, r.minions_ok, r.completed_at, r.mmr_percentile,
+                   r.time_range, COUNT(*) AS n, COUNT(m.dbf_id) AS names,
+                   MIN(s.fetched_at) AS first_at, MAX(s.fetched_at) AS last_at,
+                   SUM(s.source = r.source AND s.time_range = r.time_range
+                       AND s.mmr_percentile = r.mmr_percentile) AS matching,
+                   SUM(s.games_with_minion IS NOT NULL AND s.combat_winrate IS NOT NULL
+                       AND s.popularity IS NOT NULL) AS with_stats
+            FROM bg_minion_snapshots s
+            JOIN bg_minion_refresh_runs r ON r.id = s.run_id
+            LEFT JOIN bg_minions m ON m.dbf_id = s.dbf_id
+            WHERE """ + _current_snapshot_where() + " GROUP BY r.id",
+            (SOURCE,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return {}
+    count = row["n"]
+    if (
+        count < MIN_CURRENT_BG_MINIONS
+        or not (row["minions_total"] == row["minions_ok"] == row["matching"] == row["names"] == count)
+        or row["with_stats"] < count * MIN_STATS_FILL_RATE
+        or row["mmr_percentile"] != BG_MMR or row["time_range"] != BG_TIME_RANGE
+        or row["first_at"] != row["last_at"]
+    ):
+        return {}
+    try:
+        fetched = datetime.fromisoformat(row["first_at"])
+        completed = datetime.fromisoformat(row["completed_at"])
+        if not fetched <= completed <= datetime.now(timezone.utc):
+            return {}
+    except (TypeError, ValueError):
+        return {}
+    return {"serving_cached_dataset": True, "fetched_at": row["first_at"], "rows_total": count}
 
 
 def list_minion_snapshots(
@@ -406,5 +461,6 @@ def export_latest_bg_minions_json(path: Path | None = None) -> Path:
 
 def refresh_bg_minion_database_sync() -> dict[str, Any]:
     result = asyncio.run(refresh_bg_minion_database())
-    result["export_path"] = str(export_latest_bg_minions_json())
+    if result.get("published"):
+        result["export_path"] = str(export_latest_bg_minions_json())
     return result

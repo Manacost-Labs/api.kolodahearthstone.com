@@ -1581,6 +1581,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             result = refresh_bg_minion_database_sync()
         print(json.dumps(result, ensure_ascii=False, indent=2))
+        if args.scheduled:
+            return _hsreplay_refresh_exit(source_id, result, scheduled=True)
         return 0 if result.get("ok") else 1
     if args.command == "refresh-bg-minion-stats":
         source_id = "hsreplay_battlegrounds_minion_stats"
