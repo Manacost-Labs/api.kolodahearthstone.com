@@ -93,3 +93,48 @@ def test_unbounded_details_are_not_accepted_as_telemetry(local):
         {"stop_reason": "premium_session", "premium_session": {"state": "unknown", "failure_reason_code": "private text"}},
     )
     assert got == {"stop_reason": "premium_session"}
+
+
+def test_account_processing_uses_retry_after_and_drops_the_pending_header(local, monkeypatch):
+    reply = httpx.Response(
+        202, text="processing", headers={"Retry-After": "47"},
+        request=httpx.Request("GET", m.ACCOUNT_API),
+    )
+    get = AsyncMock(return_value=reply)
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+
+    async def batch():
+        client.reset_hsreplay_refresh_state()
+        with pytest.raises(client._HsReplayQueryStillProcessing) as caught:
+            await client._fetch_phoenix_json_body(m.ACCOUNT_API, "fixture")
+        assert caught.value.retry_after == "47"
+        assert not client._take_pending_target_headers("fixture", m.ACCOUNT_API)
+
+    asyncio.run(batch())
+    get.assert_awaited_once()
+
+
+@pytest.mark.parametrize("http", [502, 503, 504, None])
+def test_unavailable_first_party_does_not_repeat_the_failure_across_keys(
+    local, monkeypatch, http
+):
+    options = dict(
+        return_value=httpx.Response(http, request=httpx.Request("GET", m.ACCOUNT_API))
+    ) if http else dict(side_effect=httpx.ConnectError("unavailable"))
+    get = AsyncMock(**options)
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    monkeypatch.setattr(client, "api_json_attempts_per_channel", lambda: 3 if http else 1)
+    monkeypatch.setattr(client, "api_json_retry_delay_seconds", lambda: 0)
+
+    async def batch():
+        client.reset_hsreplay_refresh_state()
+        for i in range(10):
+            with pytest.raises(phoenix.PhoenixError) as caught:
+                await client._fetch_phoenix_json_body(m.ACCOUNT_API, f"source_{i}")
+            stop = phoenix.batch_stop(caught.value)
+            assert stop is not None and stop.retryable
+            assert stop.failure == ("upstream_5xx" if http else "transport")
+            assert caught.value.status_code == (http or 0)
+    asyncio.run(batch())
+    get.assert_awaited_once()
+    phoenix.provider_usage.record_call.assert_called_once()

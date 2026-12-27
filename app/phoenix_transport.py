@@ -85,6 +85,7 @@ ERROR_CODES = CHALLENGES | frozenset(
 STOP_REASONS = CHALLENGES | frozenset(
     {
         "access_denied",
+        "account_transport",
         "paused",
         "daily_limit",
         "browser_error",
@@ -110,7 +111,9 @@ class PhoenixError(RuntimeError):
             self.stop_reason = "phoenix_rate_limited"
         elif reason == "overloaded":
             self.stop_reason = "phoenix_overloaded"
-        elif status == 503 and reason == "upstream":
+        elif (status == 503 and reason == "upstream") or (
+            reason == "account_http" and status in {502, 503, 504}
+        ):
             self.stop_reason = "phoenix_upstream_unavailable"
         super().__init__(f"Phoenix {reason} (HTTP {status})")
 
@@ -426,9 +429,9 @@ async def replay(
             raise
         except httpx.TransportError:
             provider_usage.record_call(
-                "phoenix", **usage, outcome="failed", reason="transport_error",
+                "phoenix", **usage, outcome="failed", reason="account_transport",
             )
-            raise
+            raise PhoenixError("account_transport") from None
         # The account and browser channels have separate profiles. Never pass
         # an account body or response headers to the usage collector.
         provider_usage.record_call("phoenix", **usage, status=response.status_code)

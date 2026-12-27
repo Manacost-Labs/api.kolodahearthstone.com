@@ -2469,7 +2469,7 @@ def _record_phoenix_failure(
             reason, failure = "phoenix_content_validation", "contract"
         elif exc.reason == "timeout":
             reason, failure = "phoenix_timeout", "timeout"
-        elif exc.reason == "upstream" and 400 <= exc.status_code < 600:
+        elif exc.reason in {"upstream", "account_http"} and 400 <= exc.status_code < 600:
             reason = "phoenix_upstream"
             failure = "upstream_4xx" if exc.status_code < 500 else "upstream_5xx"
         else:

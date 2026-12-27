@@ -603,12 +603,12 @@ async def _download_response_direct_unproxied(
         except phoenix_transport.PhoenixError:
             raise
         except Exception as exc:
-            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {
-                401,
-                403,
-                429,
-            }:
-                raise
+            if isinstance(exc, httpx.HTTPStatusError):
+                status = exc.response.status_code
+                if status in {401, 403, 429} or (
+                    phoenix_transport.enabled() and status in {502, 503, 504}
+                ):
+                    raise
             last_error = exc
             if attempt >= attempts:
                 raise
@@ -1002,7 +1002,8 @@ async def _fetch_phoenix_json_body(url: str, source_id: str) -> str:
                     state.phoenix_stops[account] = (exc.reason, exc.status_code)
             raise
         if page.status_code == 202:
-            raise _HsReplayQueryStillProcessing(None)
+            pending = _take_pending_target_headers(source_id, url)
+            raise _HsReplayQueryStillProcessing(pending.get("retry-after"))
         if page.status_code == 204:
             raise phoenix_transport.PhoenixError("empty_response", 204)
         return page.html
