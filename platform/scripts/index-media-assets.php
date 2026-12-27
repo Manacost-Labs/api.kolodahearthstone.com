@@ -24,6 +24,15 @@ function copyEscape(string $value): string
     );
 }
 
+function copyUnescape(string $value): string
+{
+    // Match each escape once. Sequential replacement corrupts literal "\n".
+    return strtr($value, [
+        '\\\\' => '\\', '\t' => "\t", '\n' => "\n", '\r' => "\r",
+        '\b' => "\x08", '\f' => "\f", '\v' => "\v",
+    ]);
+}
+
 function mediaType(string $path): string
 {
     return match (strtolower(pathinfo($path, PATHINFO_EXTENSION))) {
@@ -124,7 +133,7 @@ function indexedPaths(): array
     while (($line = fgets($pipes[1])) !== false) {
         $path = rtrim($line, "\n");
         if (str_contains($path, '\\')) {
-            $path = str_replace(['\\t', '\\n', '\\r', '\\\\'], ["\t", "\n", "\r", '\\'], $path);
+            $path = copyUnescape($path);
         }
         $known[$path] = true;
     }
@@ -176,7 +185,7 @@ function mediaUsageSummary(string $groupLines, string $measuredAt): array
 {
     $groups = [];
     $total = 0;
-    foreach (explode("\n", trim($groupLines)) as $line) {
+    foreach (explode("\n", rtrim($groupLines, "\n")) as $line) {
         if ($line === '') {
             continue;
         }
@@ -184,7 +193,7 @@ function mediaUsageSummary(string $groupLines, string $measuredAt): array
         if (count($parts) !== 3) {
             continue;
         }
-        $group = str_replace(['\\t', '\\n', '\\r', '\\\\'], ["\t", "\n", "\r", '\\'], $parts[0]);
+        $group = copyUnescape($parts[0]);
         $groups[] = ['asset_group' => $group, 'files' => (int)$parts[1], 'bytes' => (int)$parts[2]];
         $total += (int)$parts[2];
     }
@@ -239,11 +248,12 @@ function main(): int
     fwrite($input, <<<'SQL'
 BEGIN;
 CREATE TEMP TABLE media_assets_import (
-    relative_path text,
-    asset_group text,
-    media_type text,
+    relative_path text PRIMARY KEY,
+    asset_group text NOT NULL,
+    media_type text NOT NULL,
     size_bytes bigint,
-    modified_at timestamptz
+    modified_at timestamptz,
+    CHECK ((size_bytes IS NULL) = (modified_at IS NULL))
 ) ON COMMIT DROP;
 COPY media_assets_import (relative_path, asset_group, media_type, size_bytes, modified_at)
 FROM STDIN;
@@ -275,19 +285,34 @@ SQL
 
     fwrite($input, <<<'SQL'
 \.
-CREATE TEMP TABLE media_assets_next ON COMMIT DROP AS
-SELECT import.relative_path, import.asset_group, import.media_type,
-       COALESCE(import.size_bytes, indexed.size_bytes) AS size_bytes,
-       COALESCE(import.modified_at, indexed.modified_at) AS modified_at
-  FROM media_assets_import AS import
-  LEFT JOIN platform.media_assets AS indexed USING (relative_path);
-TRUNCATE platform.media_assets;
-INSERT INTO platform.media_assets (
-    relative_path, asset_group, media_type, size_bytes, modified_at, indexed_at
-)
-SELECT relative_path, asset_group, media_type, size_bytes, modified_at, now()
-  FROM media_assets_next
- WHERE size_bytes IS NOT NULL AND modified_at IS NOT NULL;
+-- The scheduled sync already serializes writers. An ordinary merge lets the
+-- daily pg_dump keep reading the preceding version throughout this transaction.
+SET LOCAL lock_timeout = '5s';
+DO $guard$
+BEGIN
+    IF EXISTS (SELECT FROM platform.media_assets) AND NOT EXISTS (
+        SELECT FROM media_assets_import AS src
+         WHERE src.size_bytes IS NOT NULL
+            OR EXISTS (SELECT FROM platform.media_assets AS dst WHERE dst.relative_path = src.relative_path)
+    ) THEN
+        RAISE EXCEPTION 'Refusing to replace a populated media index with an empty scan';
+    END IF;
+END $guard$;
+MERGE INTO platform.media_assets AS dst
+USING media_assets_import AS src ON dst.relative_path = src.relative_path
+WHEN MATCHED AND (
+    dst.asset_group, dst.media_type, dst.size_bytes, dst.modified_at
+) IS DISTINCT FROM (
+    src.asset_group, src.media_type,
+    COALESCE(src.size_bytes, dst.size_bytes), COALESCE(src.modified_at, dst.modified_at)
+) THEN UPDATE SET
+    asset_group = src.asset_group, media_type = src.media_type,
+    size_bytes = COALESCE(src.size_bytes, dst.size_bytes),
+    modified_at = COALESCE(src.modified_at, dst.modified_at), indexed_at = now()
+WHEN NOT MATCHED BY TARGET AND src.size_bytes IS NOT NULL THEN
+    INSERT (relative_path, asset_group, media_type, size_bytes, modified_at)
+    VALUES (src.relative_path, src.asset_group, src.media_type, src.size_bytes, src.modified_at)
+WHEN NOT MATCHED BY SOURCE THEN DELETE;
 COMMIT;
 SQL
     );

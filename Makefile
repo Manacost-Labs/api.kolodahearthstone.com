@@ -58,11 +58,12 @@ platform-check:
 	@find platform/scripts -type f -name '*.sh' -print0 | xargs -0 -n1 bash -n
 
 # Needs docker: applies every migration to a throwaway PostgreSQL twice, then
-# checks statistics retention and the catalogue merge on two more.
+# checks statistics retention, catalogue synchronization and the media index.
 platform-migrations-check:
 	platform/tests/migrations-idempotency.sh
 	python3 platform/tests/statistics-retention.test.py
 	python3 platform/tests/catalog-merge.test.py
+	python3 platform/tests/media-merge.test.py
 
 provider-check:
 	@test -x $(PYTHON) || { printf 'Run make setup first.\n' >&2; exit 1; }

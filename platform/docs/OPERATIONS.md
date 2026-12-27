@@ -255,6 +255,18 @@ and the exchange step of `api-uploads-offload`. Keep every holder short:
 - `index-media-assets.php` never enters `uploads/.s3-storage` and reuses the
   indexed size/mtime of offloaded links; only unseen links are stat()ed
   (at most 2000 per run).
+- The PostgreSQL 17 media indexer merges the completed scan by `relative_path`
+  inside one transaction. It retains metadata for known offloaded links and
+  leaves unchanged rows untouched. `indexed_at` records when this version of
+  a row entered the index. Use `measured_at` in the summary below to check
+  when the whole directory was last counted.
+- An empty or entirely unresolved scan cannot replace a non-empty index.
+  A duplicate path or an incomplete size and mtime pair also aborts the
+  transaction. Check the uploads mount and the import log before retrying.
+  The scheduler serializes writers, and the merge can run while `pg_dump`
+  reads the old snapshot. A conflicting lock gets a 5 s timeout.
+  Run `python3 platform/tests/media-merge.test.py` from the repository root
+  to reproduce the backup overlap with disposable data and no network.
 - After indexing, `index-media-assets.php` runs one `GROUP BY asset_group` over
   `platform.media_assets` (5 s statement timeout) and atomically writes
   `/srv/api-kolodahearthstone/panel-data/var/media-usage.json`

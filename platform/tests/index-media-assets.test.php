@@ -65,6 +65,15 @@ iterator_to_array(collectMediaRows($root, ['golden/gone.png' => true], $remoteSt
 check(count($remoteCalls) === 1, 'remote stats must respect the per-run limit');
 check($limited === ['remote_stats' => 1, 'unresolved' => 1], 'links beyond the limit wait for a later run: ' . json_encode($limited));
 
+// An escaped backslash protects the following letter from a second decoding.
+foreach (["a\\new", "a\\tab", "a\\red", "x\\\\", "tab\tline\nfeed\r", "literal\\N", " leading space", "form\fback\x08"] as $path) {
+    $escaped = copyEscape($path);
+    $reported = mediaUsageSummary($escaped . "\t1\t3\n", "now");
+    check($reported['groups'][0]['asset_group'] === $path, 'COPY text must round trip literal slashes');
+    check(copyUnescape($escaped) === $path, 'known paths and summary groups must use the same decoder');
+}
+check(copyUnescape('a\fword\bb\vc') === "a\fword\x08b\vc", 'COPY control escapes');
+
 // Usage summary: group sums equal the sum of the group rows, offloaded links
 // never reach the mount for this step (it reads the index lines only).
 $remoteCalls = [];
