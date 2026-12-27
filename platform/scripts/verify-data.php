@@ -121,7 +121,61 @@ function sourceMysql(): PDO
     );
 }
 
-function compareSchemaCounts(PDO $mysql): array
+/** Only the shadow scheduler supplies the high water mark taken before staging. */
+function versionWatermark(array $args): ?int
+{
+    $result = null;
+    foreach ($args as $arg) {
+        if (!str_starts_with($arg, '--catalog-through=')) {
+            continue;
+        }
+        $value = substr($arg, strlen('--catalog-through='));
+        if ($result !== null || !in_array('--sync-contract', $args, true)
+            || !preg_match('/^(?:0|[1-9][0-9]*)$/D', $value) || (string)(int)$value !== $value) {
+            throw new InvalidArgumentException('Invalid catalogue version watermark');
+        }
+        $result = (int)$value;
+    }
+
+    return $result;
+}
+
+/**
+ * Return the exact length of the new tail, or null for a mismatch.
+ * IDs can have gaps. Require an identical ordered prefix, including all
+ * snapshot hashes, and the original high water mark on both sides.
+ *
+ * @param list<string> $live
+ * @param list<string> $shadow
+ */
+function catalogVersionLag(array $live, array $shadow, ?int $start): ?int
+{
+    $lag = count($live) - count($shadow);
+    if ($lag < 0 || ($lag > 0 && ($start === null || $shadow === []))) {
+        return null;
+    }
+    $included = $start === null || $start === 0;
+    $last = 0;
+    foreach ($live as $position => $row) {
+        if (!preg_match('/^([1-9][0-9]*):[a-f0-9]{64}$/D', $row, $parts)
+            || (string)(int)$parts[1] !== $parts[1] || (int)$parts[1] <= $last) {
+            return null;
+        }
+        $last = (int)$parts[1];
+        if ($position < count($shadow)) {
+            if ($shadow[$position] !== $row) {
+                return null;
+            }
+            $included = $included || $start === $last;
+        } elseif ($last <= $start) {
+            return null;
+        }
+    }
+
+    return $included ? $lag : null;
+}
+
+function compareSchemaCounts(PDO $mysql, ?int $versionStart = null): array
 {
     $mismatches = [];
     $warnings = [];
@@ -138,7 +192,34 @@ function compareSchemaCounts(PDO $mysql): array
         "WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' ORDER BY table_name"
     )->fetchAll(PDO::FETCH_COLUMN);
 
+    if ($versionStart !== null && !in_array('catalog_card_versions', $tables, true)) {
+        $mismatches[] = 'catalog.catalog_card_versions: source table disappeared during sync';
+    }
     foreach ($tables as $table) {
+        if ($table === 'catalog_card_versions') {
+            // Compare keys and the immutable snapshots in one read on each side.
+            // Avoid pulling card documents into PHP or writing them into logs.
+            $live = $mysql->query(
+                "SELECT CONCAT(id, ':', snapshot_hash) FROM catalog_card_versions ORDER BY id"
+            )->fetchAll(PDO::FETCH_COLUMN);
+            $text = targetScalar(
+                "SELECT id::text || ':' || snapshot_hash::text FROM catalog.catalog_card_versions ORDER BY id;"
+            );
+            $shadow = $text === '' ? [] : explode("\n", $text);
+            $sourceTotal += count($live);
+            $targetTotal += count($shadow);
+            $lag = catalogVersionLag($live, $shadow, $versionStart);
+            if ($lag === null) {
+                $mismatches[] = sprintf(
+                    'catalog.catalog_card_versions: source=%d, target=%d, version prefix mismatch',
+                    count($live), count($shadow),
+                );
+            } elseif ($lag > 0) {
+                $warnings[] = "catalog.catalog_card_versions: {$lag} versions appended during sync";
+            }
+            unset($live, $text, $shadow);
+            continue;
+        }
         $quotedMysql = '`' . str_replace('`', '``', (string)$table) . '`';
         $sourceCount = (int)$mysql->query("SELECT COUNT(*) FROM {$quotedMysql}")->fetchColumn();
         $targetCount = (int)targetScalar(
@@ -282,9 +363,23 @@ function verifyPrimaryKeys(PDO $mysql): array
     return $mismatches;
 }
 
+if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') !== __FILE__) {
+    return;
+}
+
 try {
     $mysql = sourceMysql();
-    [$catalogMismatches, $warnings, $catalogSource, $catalogTarget, $catalogTables] = compareSchemaCounts($mysql);
+    if (array_slice($argv, 1) === ['--catalog-version-boundary']) {
+        $high = $mysql->query('SELECT COALESCE(MAX(id), 0) FROM catalog_card_versions')->fetchColumn();
+        if ($high === false || (string)(int)$high !== (string)$high || (int)$high < 0) {
+            throw new RuntimeException('Invalid catalogue version boundary');
+        }
+        echo $high, PHP_EOL;
+        exit(0);
+    }
+    [$catalogMismatches, $warnings, $catalogSource, $catalogTarget, $catalogTables] = compareSchemaCounts(
+        $mysql, versionWatermark($argv),
+    );
     [$analyticsMismatches, $analyticsWarnings, $analyticsSource, $analyticsTarget, $analyticsTables] = compareSqliteCounts();
     $warnings = array_merge($warnings, $analyticsWarnings);
     $keyMismatches = verifyPrimaryKeys($mysql);

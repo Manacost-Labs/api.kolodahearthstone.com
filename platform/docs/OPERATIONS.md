@@ -51,6 +51,15 @@ directly bypasses the shared scheduling lock. PostgreSQL is backed up daily;
 validated backups are kept for 14 days. Direct MariaDB/SQLite bootstrap into
 the target schemas remains manual; the scheduled shadow job instead loads
 staging schemas and merges them transactionally, followed by `verify-data.php`.
+Before staging, the scheduler records the highest committed catalogue version ID.
+For `catalog_card_versions`, verification compares every ID and snapshot hash in
+order. It accepts a gap in row counts only if all rows through the initial ID
+are present, every mirrored row matches the source, and the only missing rows
+are at the new end of the source. It reports the number of such rows as a
+warning. Missing earlier observations, unexpected keys, changed hashes and
+truncation still fail verification. Standalone verification requires parity
+across the entire table.
+
 The catalogue merge first removes rows whose primary key left the source, then
 upserts, so a card that got its permanent id can take over the unique `dbf` of
 its provisional `blizzard:<dbf>` row. Append-only history tables skip the

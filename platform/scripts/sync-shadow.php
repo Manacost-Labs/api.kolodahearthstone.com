@@ -53,6 +53,11 @@ try {
         "DROP SCHEMA IF EXISTS analytics_sync_stage CASCADE;\n",
     );
 
+    // Record the last committed version before the loader opens its read views.
+    $boundary = runProcess([__DIR__ . '/verify-data.php', '--catalog-version-boundary']);
+    if (!preg_match('/^(?:0|[1-9][0-9]*)$/D', $boundary) || (string)(int)$boundary !== $boundary) {
+        throw new RuntimeException('Missing catalogue version boundary');
+    }
     $stageOutput = runProcess([PHP_BINARY, __DIR__ . '/bootstrap-shadow.php', 'catalog-stage']);
     if ($stageOutput !== '') {
         fwrite(STDOUT, $stageOutput . PHP_EOL);
@@ -354,7 +359,9 @@ SQL;
     if ($mergeOutput !== '') {
         fwrite(STDOUT, $mergeOutput . PHP_EOL);
     }
-    $verifyOutput = runProcess([__DIR__ . '/verify-data.php', '--sync-contract']);
+    $verifyOutput = runProcess([
+        __DIR__ . '/verify-data.php', '--sync-contract', '--catalog-through=' . $boundary,
+    ]);
     fwrite(STDOUT, $verifyOutput . PHP_EOL);
     fwrite(STDOUT, 'Atomic shadow synchronization completed.' . PHP_EOL);
 } catch (Throwable $exception) {
