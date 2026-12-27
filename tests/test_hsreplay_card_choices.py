@@ -999,3 +999,28 @@ def test_unidentified_choice_count_is_a_published_number(
     assert [row["unidentified_rows"] for row in snapshots] == expected[:2]
     assert snapshots[0]["content_hash"] == snapshots[1]["content_hash"]
     assert _rows(store.TARGETS)[0]["latest_snapshot_id"] == snapshots[1]["id"]
+
+
+def test_choices_conditional_read_follows_the_age_of_this_slice(client, monkeypatch):
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    clock = [NOW]
+    monkeypatch.setattr(choices, "_now", lambda: clock[0])
+    path = "/v1/hsreplay/card-choices"
+    params = {"card": ILLIDARI}
+    first = client.get(path, params=params)
+    assert first.status_code == 200 and not first.json()["meta"]["stale"]
+    old = first.headers["etag"]
+    conditional = {"If-None-Match": "W/" + old}
+    same = client.get(path, params=params, headers=conditional)
+    assert same.status_code == 304 and not same.content
+    clock[0] += timedelta(days=99)
+    later = client.get(path, params=params, headers=conditional)
+    assert later.status_code == 200 and later.headers["etag"] != old
+    assert later.json()["meta"]["stale"] and later.json()["data"]["stats"]["stale"]
+    assert first.json()["meta"]["fetched_at"] == later.json()["meta"]["fetched_at"]
+    assert first.headers["cache-control"] == later.headers["cache-control"] == "no-cache"
+    recent = client.head(path, params=params, headers=conditional)
+    assert recent.status_code == 200 and recent.headers["etag"] == later.headers["etag"]
+    latest = client.head(path, params=params, headers={"If-None-Match": later.headers["etag"]})
+    assert latest.status_code == 304 and not recent.content and not latest.content
+    assert latest.headers["cache-control"] == "no-cache"

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from ..hsreplay_card_choices import (
     SOURCE_ID,
@@ -12,6 +12,7 @@ from ..hsreplay_card_choices import (
     get_card_choices,
     list_choice_cards,
 )
+from ..public_cache import slice_response
 from .models import ApiMeta
 
 router = APIRouter(prefix="/v1/hsreplay", tags=["v1-hsreplay"])
@@ -49,16 +50,19 @@ def _meta(*, fetched_at: str | None, stale: bool, count: int) -> dict[str, Any]:
     ).model_dump(exclude_none=True)
 
 
+@router.head("/card-choices", include_in_schema=False)
 @router.get(
     "/card-choices",
+    response_model=dict[str, Any],
     summary="What players pick from one Discover, Adapt or Choose One card",
     responses={404: {"description": "Unknown card, or the card offers no choice."}},
 )
 async def hsreplay_card_choices(
+    request: Request,
     card: str = CARD_QUERY,
     format_name: Format | None = FORMAT_QUERY,
     rank: Rank = RANK_QUERY,
-) -> dict[str, Any]:
+) -> Response:
     """HSReplay pick statistics of one choice card plus its full option pool.
 
     ``data.options`` are HSReplay's rows: ``popularity`` is how often the option is
@@ -83,14 +87,14 @@ async def hsreplay_card_choices(
         )
     except CardNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from None
-    return {
+    return slice_response(request, {
         "data": data,
         "meta": _meta(
             fetched_at=data["stats"]["checked_at"],
             stale=bool(data["stats"]["stale"]),
             count=len(data["options"]),
         ),
-    }
+    })
 
 
 @router.get("/card-choices/cards", summary="Cards that offer a choice")

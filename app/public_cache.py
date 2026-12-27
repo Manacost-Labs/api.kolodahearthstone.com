@@ -7,6 +7,7 @@ from urllib.parse import parse_qs
 
 from starlette.datastructures import MutableHeaders
 from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
 
 from . import bg_slice_cache
 from .config import data_dir
@@ -67,6 +68,9 @@ def _no_store_path(path: str) -> bool:
 
 
 def _cacheable_path(path: str) -> bool:
+    if path.rstrip("/") in {"/v1/hsreplay/card-choices", "/v1/hsreplay/mulligan"}:
+        # Age crosses a TTL without a write. These handlers use slice_response.
+        return False
     if path.startswith("/datasets/") and (
         path.rstrip("/") in {
             "/datasets/hsguru_meta_matrix",
@@ -376,6 +380,20 @@ def _etag_matches(header: str | None, etag: str) -> bool:
         candidate.strip().removeprefix("W/") in {"*", normalized}
         for candidate in header.split(",")
     )
+
+
+def slice_response(request: Request, payload: dict[str, Any]) -> Response:
+    """Bind the ETag to the chosen slice, including stale and catalog-derived fields."""
+    response = JSONResponse(payload)
+    etag = build_etag(
+        request.url.path, request.scope.get("query_string") or b"",
+        hashlib.sha256(response.body).hexdigest(),
+    )
+    headers = {"Cache-Control": "no-cache", "ETag": etag}
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    response.headers.update(headers)
+    return response
 
 
 class PublicCacheMiddleware:

@@ -828,18 +828,19 @@ def _load_stored(
 ) -> dict[str, Any]:
     """Same keys as ``PostgresGraphQLRepository.hsreplay_card_choices``."""
 
+    targets = store.card_targets(conn, card_id)
     found: dict[str, Any] = {
         "premium_session": premium_session_from_run(store.latest_finished_run(conn)),
         "available": [
             {"format": row["format"], "rank": row["rank"]}
-            for row in store.card_targets(conn, card_id)
+            for row in targets
             if row["latest_snapshot_id"] is not None
         ],
     }
     target = next(
         (
             row
-            for row in store.card_targets(conn, card_id)
+            for row in targets
             if row["format"] == format_name and row["rank"] == rank
         ),
         None,

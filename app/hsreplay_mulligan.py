@@ -463,7 +463,7 @@ def due_score(target: Mapping[str, Any], now: datetime) -> float | None:
     if retry_after is not None and retry_after > now:
         return None
     success = _parse_time(target.get("last_success_at"))
-    if success is None:
+    if success is None or success > now:
         return float("inf")
     score = (now - success).total_seconds() / 3600 / ttl_hours(target)
     return score if score >= 1 else None
@@ -1569,7 +1569,7 @@ def target_is_stale(target: Mapping[str, Any], now: datetime | None = None) -> b
     if checked is None or not target.get("active"):
         return True
     age_hours = ((now or _now()) - checked).total_seconds() / 3600
-    return age_hours > 2 * ttl_hours(target)
+    return age_hours < 0 or age_hours > 2 * ttl_hours(target)
 
 
 def _impact(value: Any, base: Any) -> float | None:

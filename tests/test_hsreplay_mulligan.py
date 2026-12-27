@@ -1999,3 +1999,46 @@ def test_deferred_public_mulligan_skips_without_attempt_or_backoff(
     assert _full_state() == previous and load_dataset(mulligan.SOURCE_ID) == dataset
     assert json.loads(_rows(store.RUNS)[-1]["detail_json"])["public_observations"] == before
     assert isolated == []
+
+
+def test_mulligan_conditional_read_follows_the_age_of_this_slice(client, monkeypatch):
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    clock = [NOW]
+    monkeypatch.setattr(mulligan, "_now", lambda: clock[0])
+    path = "/v1/hsreplay/mulligan"
+    params = {
+        "deck": DECK, "format": "standard", "rank": "legend", "initiative": "coin",
+        "period": "last_30_days",
+    }
+    first = client.get(path, params=params)
+    assert first.status_code == 200 and not first.json()["meta"]["stale"]
+    old = first.headers["etag"]
+    conditional = {"If-None-Match": "W/" + old}
+    same = client.get(path, params=params, headers=conditional)
+    assert same.status_code == 304 and not same.content
+    clock[0] += timedelta(days=99)
+    later = client.get(path, params=params, headers=conditional)
+    assert later.status_code == 200 and later.headers["etag"] != old
+    assert later.json()["meta"]["stale"] and later.json()["data"]["stale"]
+    assert first.json()["meta"]["fetched_at"] == later.json()["meta"]["fetched_at"]
+    assert first.headers["cache-control"] == later.headers["cache-control"] == "no-cache"
+    recent = client.head(path, params=params, headers=conditional)
+    assert recent.status_code == 200 and recent.headers["etag"] == later.headers["etag"]
+    latest = client.head(path, params=params, headers={"If-None-Match": later.headers["etag"]})
+    assert latest.status_code == 304 and not recent.content and not latest.content
+    assert latest.headers["cache-control"] == "no-cache"
+
+
+def test_future_mulligan_checks_are_stale_and_respect_an_existing_backoff():
+    target = {
+        "period": "last_30_days", "active": True, "tier": 1,
+        "last_success_at": (NOW + timedelta(seconds=1)).isoformat(),
+    }
+    assert mulligan.target_is_stale(target, NOW)
+    assert mulligan.due_score(target, NOW) is not None
+    target["next_attempt_after"] = (NOW + timedelta(days=1)).isoformat()
+    assert mulligan.due_score(target, NOW) is None
+    hours = mulligan.ttl_hours(target) * 2
+    target["last_success_at"] = (NOW - timedelta(hours=hours)).isoformat()
+    assert not mulligan.target_is_stale(target, NOW)
+    assert mulligan.target_is_stale(target, NOW + timedelta(seconds=1))

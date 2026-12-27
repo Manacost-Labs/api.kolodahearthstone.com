@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from ..hsreplay_mulligan import (
     SOURCE_ID,
@@ -15,6 +15,7 @@ from ..hsreplay_mulligan import (
     list_decks,
     list_slices,
 )
+from ..public_cache import slice_response
 from .models import ApiMeta
 
 router = APIRouter(prefix="/v1/hsreplay", tags=["v1-hsreplay"])
@@ -93,8 +94,10 @@ def _unavailable(exc: SliceUnavailable) -> HTTPException:
     return HTTPException(status_code=exc.status, detail=detail)
 
 
+@router.head("/mulligan", include_in_schema=False)
 @router.get(
     "/mulligan",
+    response_model=dict[str, Any],
     summary="HSReplay mulligan guide of one deck slice",
     responses={
         404: {
@@ -109,13 +112,14 @@ def _unavailable(exc: SliceUnavailable) -> HTTPException:
     },
 )
 async def hsreplay_mulligan(
+    request: Request,
     deck: str = DECK_QUERY,
     format_name: Format | None = FORMAT_QUERY,
     rank: Rank = RANK_QUERY,
     initiative: Initiative = INITIATIVE_QUERY,
     period: Period = PERIOD_QUERY,
     opponent_class: OpponentClass = OPPONENT_QUERY,
-) -> dict[str, Any]:
+) -> Response:
     """HSReplay mulligan v2 of a deck: per card keep %, opening-hand, drawn and played
     winrate, turns held and turn played, plus ``*_impact`` (winrate minus the base
     winrate in percentage points, the unit of ``/v1/hsguru/mulligan``).
@@ -137,12 +141,12 @@ async def hsreplay_mulligan(
         data = await asyncio.to_thread(get_mulligan, selector)
     except SliceUnavailable as exc:
         raise _unavailable(exc) from None
-    return {
+    return slice_response(request, {
         "data": data,
         "meta": _meta(
             fetched_at=data["checked_at"], stale=data["stale"], count=len(data["rows"])
         ),
-    }
+    })
 
 
 @router.get("/mulligan/decks", summary="Decks of the HSReplay mulligan collection")
