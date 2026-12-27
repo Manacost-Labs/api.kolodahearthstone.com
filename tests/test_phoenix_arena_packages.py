@@ -164,3 +164,137 @@ def test_bad_public_transport_cannot_fall_back_to_rendered_html(
     assert "private" not in repr(caught.value)
     assert caught.value.status_code == 0
     api.assert_awaited_once_with(legend.LEGENDARIES_API_URL_FREE, source_id=SOURCE)
+
+
+def _fresh_reply(monkeypatch, data):
+    from datetime import UTC, datetime, timedelta
+    from email.utils import format_datetime
+    from app.completeness import HSREPLAY_ARENA_EXPECTED_PARAMS
+
+    checked = datetime.now(UTC) - timedelta(minutes=5)
+    monkeypatch.setattr(legend, "get_hsreplay_json_target_headers",
+                        lambda *_: {"last-modified": format_datetime(checked, usegmt=True)})
+    return {"data": data, "metadata": {"meta_period_id": 87},
+            "selected_params": list(HSREPLAY_ARENA_EXPECTED_PARAMS)}
+
+
+@pytest.mark.parametrize("slices", [1, 2, 11])
+def test_valid_reduced_scope_reports_coverage_without_second_request(public, monkeypatch, slices):
+    from app import hsreplay_package_access as access
+
+    packet = _fresh_reply(monkeypatch, dict(list(_packages().items())[:slices]))
+    api = AsyncMock(return_value=packet)
+    monkeypatch.setattr(legend, "fetch_hsreplay_json", api)
+    monkeypatch.setattr(access, "confirmed", lambda *_: False)
+    with pytest.raises(legend.ArenaPackageRejected) as caught:
+        _run()
+    assert caught.value.reason == "arena_public_partial"
+    assert caught.value.status_code == 0  # an in-memory object cannot assert HTTP 200
+    assert caught.value.stop_reason is None
+    api.assert_awaited_once_with(legend.LEGENDARIES_API_URL_FREE, source_id=SOURCE)
+
+
+@pytest.mark.parametrize("bad", [
+    "invalid_key", "duplicate_key", "empty", "no_time", "missing_overall", "missing_card",
+    "wrong_scope", "bad_filters", "missing_win_rate", "bad_count", "incomplete_list", "invalid_row",
+])
+def test_invalid_or_unverifiable_results_cannot_enable_account(public, monkeypatch, bad):
+    from app import hsreplay_package_access as access
+
+    data = {"ALL": _packages()["ALL"]}
+    packet = _fresh_reply(monkeypatch, data)
+    if bad == "invalid_key":
+        data["OTHER"] = data["ALL"]
+    if bad == "duplicate_key":
+        data["ALL"].append(data["ALL"][0])
+    if bad == "empty":
+        data["MAGE"] = []
+    if bad == "no_time":
+        monkeypatch.setattr(legend, "get_hsreplay_json_target_headers", lambda *_: {})
+    if bad == "missing_overall":
+        data["MAGE"] = data.pop("ALL")
+    if bad == "missing_card":
+        del data["ALL"][0]["package_card_ids"]
+    if bad == "wrong_scope":
+        packet["metadata"]["meta_period_id"] = False
+    if bad == "bad_filters":
+        packet["selected_params"] = ["other", "private"]
+    if bad == "missing_win_rate":
+        data["ALL"][0]["win_rate"] = None
+    if bad == "bad_count":
+        data["ALL"][0]["win_rate"] = "invalid"
+    if bad == "incomplete_list":
+        del data["ALL"][5:]
+    if bad == "invalid_row":
+        data["ALL"].append([])
+    api = AsyncMock(return_value=packet)
+    monkeypatch.setattr(legend, "fetch_hsreplay_json", api)
+    monkeypatch.setattr(access, "confirmed", lambda *_: False)
+    with pytest.raises(legend.ArenaPackageRejected) as caught:
+        _run()
+    assert caught.value.reason == "content_validation"
+    assert caught.value.status_code == 0
+    api.assert_awaited_once_with(legend.LEGENDARIES_API_URL_FREE, source_id=SOURCE)
+
+
+def test_confirmed_account_reads_one_whole_report_without_enrichment(public, monkeypatch):
+    from app import hsreplay_package_access as access
+
+    packet = _fresh_reply(monkeypatch, _packages())
+    api = AsyncMock(return_value=packet)
+    confirm = Mock(return_value=True)
+    monkeypatch.setattr(access, "confirmed", confirm)
+    monkeypatch.setattr(legend, "fetch_hsreplay_json", api)
+    report = _run()
+    confirm.assert_called_once_with(SOURCE)
+    api.assert_awaited_once_with(legend.LEGENDARIES_API_URL, source_id=SOURCE)
+    assert report["source"]["selection"] == "confirmed_account"
+    assert report["source"]["api_url"] == access.FULL_URL
+    assert report["source"]["enrich"]["stats_backend"] == "none"
+    assert report["source"]["class_buckets"] == 12
+    assert report["upstream_freshness"]["status"] == "fresh"
+
+
+@pytest.mark.parametrize("failure", [401, 403, 429, 503, "scope", "quality", "date"])
+def test_account_failure_never_changes_client_or_marks_an_open_scope(public, monkeypatch, failure):
+    from app import hsreplay_package_access as access
+
+    monkeypatch.setattr(access, "confirmed", lambda *_: True)
+    data = _packages()
+    packet = _fresh_reply(monkeypatch, data)
+    if failure == "scope":
+        packet["data"] = {"ALL": data["ALL"]}
+    if failure == "quality":
+        data["ALL"][1]["win_rate"] = -11.0
+    if failure == "date":
+        monkeypatch.setattr(legend, "get_hsreplay_json_target_headers", lambda *_: {})
+    exc = phoenix.PhoenixError("account_http", failure) if isinstance(failure, int) else None
+    api = AsyncMock(return_value=packet, side_effect=exc)
+    monkeypatch.setattr(legend, "fetch_hsreplay_json", api)
+    with pytest.raises(phoenix.PhoenixError) as caught:
+        _run()
+    assert caught.value.reason == ("account_http" if exc else "content_validation")
+    if exc:
+        assert caught.value is exc
+    api.assert_awaited_once_with(legend.LEGENDARIES_API_URL, source_id=SOURCE)
+
+
+def test_transport_gates_the_exact_report_in_the_existing_account_slot(public, monkeypatch):
+    from app import hsreplay_package_access as access
+
+    assert not phoenix.requires_account(legend.LEGENDARIES_API_URL_FREE)
+    assert phoenix.requires_account(legend.LEGENDARIES_API_URL)
+    remote = AsyncMock(return_value=phoenix.Page("{}", 200, access.FULL_URL))
+    monkeypatch.setattr(phoenix, "_replay_account", remote)
+    monkeypatch.setattr(access, "confirmed", lambda *_: False)
+    with pytest.raises(phoenix.PhoenixError) as caught:
+        asyncio.run(phoenix.replay(access.FULL_URL, SOURCE))
+    assert caught.value.status_code == 0
+    remote.assert_not_awaited()
+    monkeypatch.setattr(access, "confirmed", lambda name: name == SOURCE)
+    for url, sid in ((access.FULL_URL, "other"), (access.FULL_URL + "?filter=test", SOURCE)):
+        with pytest.raises(phoenix.PhoenixError):
+            asyncio.run(phoenix.replay(url, sid))
+    remote.assert_not_awaited()
+    assert asyncio.run(phoenix.replay(access.FULL_URL, SOURCE)).status_code == 200
+    remote.assert_awaited_once_with(access.FULL_URL, SOURCE)

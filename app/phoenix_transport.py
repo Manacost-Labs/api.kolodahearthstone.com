@@ -576,6 +576,7 @@ def requires_account(url: str) -> bool:
             "/api/v1/battlegrounds/timewarped",
             "/api/v1/battlegrounds/trinkets",
             "/api/v1/arena/card_stats",
+            "/api/v1/arena/card_packages",
         }
         or any(
             rank not in ("BRONZE_THROUGH_GOLD", "BRONZE", "SILVER", "GOLD")
@@ -602,9 +603,20 @@ async def replay(
             if refusal:
                 # A deferred job spent no budget and observed no HTTP status.
                 raise PhoenixError(refusal)
+            if urlsplit(url).path.rstrip("/") == "/api/v1/arena/card_packages":
+                from . import hsreplay_package_access as packages
+
+                # The grant can change while waiting for the account slot.
+                if url != packages.FULL_URL or not await asyncio.to_thread(packages.confirmed, source_id):
+                    raise PhoenixError("arena_access_unconfirmed")
             return await _replay_account(url, source_id)
     with provider_usage.usage_source(source_id):
-        return await asyncio.to_thread(read, url, kind="json", timeout_ms=60000)
+        page = await asyncio.to_thread(read, url, kind="json", timeout_ms=60000)
+    if source_id == "hsreplay_arena_legendaries":
+        from . import hsreplay_package_access as packages
+
+        packages.observe_public(source_id, page.final_url, page.status_code, page.usage_call_id)
+    return page
 
 
 async def _replay_account(url: str, source_id: str) -> Page:

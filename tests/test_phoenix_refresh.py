@@ -740,3 +740,48 @@ def test_socket_hold_is_scoped_to_its_path_and_only_known_public_hosts(
     monkeypatch.setenv("HS_PHOENIX_SOCKET", "/tmp/other-socket")
     assert phoenix.known_public_hold(MATCHUPS[0].fetch_url) is None
     local.exchange.assert_not_called()
+
+
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("observed", [False, True])
+def test_arena_public_scope_is_recorded_only_for_real_200(
+    local, monkeypatch, cached, observed
+):
+    from app import hsreplay_legendaries_api as legend, hsreplay_package_access as access
+
+    source = SOURCE_BY_ID[access.SOURCE]
+    if cached:
+        publication = {
+            "source_id": source.id,
+            "fetched_at": PRIOR,
+            "backend": "hsreplay_api",
+            "data": {"structured": {"type": "arena_legendary_groups", "groups": [{}] * 127}},
+        }
+        monkeypatch.setattr(parser_control, "load_resolved_public_dataset", lambda _: publication)
+        monkeypatch.setattr(
+            fetcher, "validate_existing_publication_for_serving",
+            lambda *a, **kw: publish_gate.PublishGateResult(True, "", {}),
+        )
+        monkeypatch.setattr(fetcher, "quality_metrics", lambda *a: {})
+    failure = legend.ArenaPackageRejected(public_partial=True, call_id=175)
+    job = AsyncMock(side_effect=failure)
+    verify = Mock(return_value=observed)
+    monkeypatch.setattr(legend, "fetch_legendary_groups", job)
+    monkeypatch.setattr(access, "open_observed", verify)
+    result = _fetch(source)
+    _exclusive_failure(local)
+    job.assert_awaited_once()
+    prefix = "last_refresh_" if cached else ""
+    verify.assert_called_once_with(result["last_refresh_at" if cached else "fetched_at"], 175)
+    assert result[prefix + "state"] == "quality_error"
+    assert result[prefix + "stop_reason"] == (access.PUBLIC_GAP if observed else "phoenix_content_validation")
+    assert result[prefix + "failure_reason_code"] == "contract"
+    assert result.get(prefix + "http_status") == (200 if observed else None)
+    if cached:
+        assert result["fetched_at"] == PRIOR and result["serving_cached_dataset"]
+    else:
+        assert not result.get("serving_cached_dataset")
+    assert "usage_call_id" not in repr(result)
+    monkeypatch.setattr(access, "load_status", lambda name: result)
+    from datetime import UTC, datetime
+    assert access._needs_classes(datetime.now(UTC)) is observed

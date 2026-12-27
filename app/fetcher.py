@@ -2482,9 +2482,16 @@ def _record_phoenix_failure(
         stop = phoenix_transport.batch_stop(exc)
         if stop:
             reason, failure = stop.reason, stop.failure
-        elif exc.reason == "content_validation":
+        elif exc.reason in {"content_validation", "arena_public_partial"}:
             state = SourceState.QUALITY_ERROR
             reason, failure = "phoenix_content_validation", "contract"
+            if exc.reason == "arena_public_partial" and source.id == "hsreplay_arena_legendaries":
+                from . import hsreplay_package_access as packages
+
+                if packages.open_observed(fetched_at, getattr(exc, "usage_call_id", None)):
+                    http_status, reason = 200, packages.PUBLIC_GAP
+        elif exc.reason == "arena_access_unconfirmed":
+            reason, failure = "phoenix_arena_access_unconfirmed", "unavailable"
         elif exc.reason == "timeout":
             reason, failure = "phoenix_timeout", "timeout"
         elif exc.reason in {"upstream", "account_http"} and 400 <= exc.status_code < 600:

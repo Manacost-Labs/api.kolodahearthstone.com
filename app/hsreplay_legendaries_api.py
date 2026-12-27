@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import re
 from typing import Any
 
+from . import hsreplay_package_access as package_access
 from . import phoenix_transport as phoenix
 from .cards_index import card_from_id, resolve_card_name
 from .completeness import (
@@ -29,8 +31,8 @@ logger = logging.getLogger(__name__)
 
 LEGENDARIES_URL = "https://hsreplay.net/arena/legendaries/"
 # Full packages endpoint includes pick_rate/offer_rate/score and per-class buckets.
-LEGENDARIES_API_URL = "https://hsreplay.net/api/v1/arena/card_packages/"
-LEGENDARIES_API_URL_FREE = "https://hsreplay.net/api/v1/arena/card_packages/free/"
+LEGENDARIES_API_URL = package_access.FULL_URL
+LEGENDARIES_API_URL_FREE = package_access.PUBLIC_URL
 
 HS_CLASS_MAP = {
     "DEATHKNIGHT": "Death Knight",
@@ -704,23 +706,25 @@ async def fetch_legendary_groups_via_firecrawl(
 
 
 class ArenaPackageRejected(phoenix.PhoenixError):
-    """The public reply cannot replace the existing class-level report."""
+    """The received report cannot replace the existing class-level report."""
 
     failure_reason_code = "contract"
     skip_browser_fallback = True
 
-    def __init__(self) -> None:
-        super().__init__("content_validation")
+    def __init__(self, *, public_partial: bool = False, call_id: int | None = None) -> None:
+        super().__init__("arena_public_partial" if public_partial else "content_validation")
+        self.usage_call_id = call_id if public_partial else None
 
 
-def _complete_public_packages(
-    payload: dict[str, Any], locale: str,
+def _complete_packages(
+    payload: dict[str, Any], locale: str, *, public: bool, fresh: bool, call_id: int | None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Check all classes before using a public answer as the full report."""
+    """A smaller valid public scope is evidence for a later job, never a full result."""
     data = _payload_data(payload) if isinstance(payload, dict) else {}
+    buckets = {str(name).upper() for name in data}
     if (
-        len(data) != len(HS_BUCKET_TO_CLASS_KEY)
-        or {str(name).upper() for name in data} != set(HS_BUCKET_TO_CLASS_KEY)
+        "ALL" not in buckets or len(buckets) != len(data)
+        or not buckets.issubset(HS_BUCKET_TO_CLASS_KEY)
         or any(not isinstance(rows, list) or not rows for rows in data.values())
     ):
         raise ArenaPackageRejected()
@@ -737,11 +741,16 @@ def _complete_public_packages(
             "all" not in group["by_class"]
             or any(
                 metrics.get("pick_rate") is None or metrics.get("offer_rate") is None
+                or (metrics.get("winrate") is None and _percent_number(metrics["pick_rate"]) != 0)
                 for metrics in group["by_class"].values()
             )
             for group in groups
         )
     ):
+        raise ArenaPackageRejected()
+    if evidence["bucket_coverage"]["missing_buckets"]:
+        raise ArenaPackageRejected(public_partial=public and fresh, call_id=call_id)
+    if not public and not fresh:
         raise ArenaPackageRejected()
     return groups, evidence
 
@@ -757,20 +766,22 @@ async def fetch_legendary_groups(
     backend = "hsreplay_api"
     api_payload: dict[str, Any] = {}
 
-    public_only = phoenix.enabled()
-    if public_only:
-        # Select one data contract before any request. A rejection terminates
-        # this job. Never switch endpoints or request subscriber enrichment.
-        api_url = LEGENDARIES_API_URL_FREE
+    managed = phoenix.enabled()
+    account = False
+    if managed:
+        # One report per job. A rejection or partial reply never triggers a
+        # retry with different permissions, enrichment or HTML in this run.
+        account = await asyncio.to_thread(package_access.confirmed, source_id)
+        api_url = LEGENDARIES_API_URL if account else LEGENDARIES_API_URL_FREE
         try:
-            api_payload = await fetch_hsreplay_json(api_url, source_id=source_id)
+            with package_access.collect_public_receipt() as receipt:
+                api_payload = await fetch_hsreplay_json(api_url, source_id=source_id)
         except (phoenix.PhoenixError, HsReplayQueryProcessingError, ScrapeDoBudgetExceeded):
             raise
         except TimeoutError:
             raise phoenix.PhoenixError("timeout") from None
         except (RuntimeError, ValueError, OSError):
             raise phoenix.PhoenixError("invalid_response") from None
-        groups, row_retrieval = _complete_public_packages(api_payload, locale)
     else:
         try:
             last_error: Exception | None = None
@@ -818,7 +829,11 @@ async def fetch_legendary_groups(
     )
     # Only enrich missing ALL metrics from a separately verified live card
     # snapshot in the exact same Arena meta period.
-    if public_only:
+    if managed:
+        groups, row_retrieval = _complete_packages(
+            api_payload, locale, public=not account, fresh=upstream_freshness.get("status") == "fresh",
+            call_id=receipt.get("id"),
+        )
         stats_index, stats_backend = {}, "none"
     else:
         stats_index, stats_backend = await _load_arena_card_stats_index(
@@ -850,6 +865,7 @@ async def fetch_legendary_groups(
             "key": "hsreplay",
             "url": LEGENDARIES_URL,
             "api_url": api_url,
+            **({"selection": "confirmed_account"} if account else {}),
             "backend": backend,
             "class_buckets": class_bucket_count,
             "enrich": {
