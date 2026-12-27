@@ -879,6 +879,7 @@ def test_phoenix_deck_pool_pause_stops_without_reading_old_targets(
     # The account check reached its endpoint. The deferred pool read did not.
     assert len(calls) == 2 and result["requests"] == 1 and result["attempted"] == 0
     assert calls[1].startswith(mulligan.DECK_LIST_API)
+    assert not result["deck_pools"]["failed"] and result["deck_pools"]["skipped"]
     assert not result["published"] and not result["ok"]
     assert (
         result["stop_reason"]
@@ -1962,3 +1963,39 @@ def test_known_non_payload_states_do_not_enter_group_validation(
     assert run[classification] == run["attempted"] == 3
     assert run["outcomes"] == {classification: 3}
     assert run["failed"] == 0
+
+
+@pytest.mark.parametrize("with_classes", [False, True])
+@pytest.mark.parametrize("reason", ["paused", "overloaded", "daily_limit", "batch_paused"])
+def test_deferred_public_mulligan_skips_without_attempt_or_backoff(
+    isolated, monkeypatch, reason, with_classes,
+):
+    from app.storage import load_dataset
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    assert _refresh(_rich_bronze_gold() if with_classes else FakeHsReplay())["published"]
+    # Include existing public-only entries so that an extra retry clock would be observable.
+    first = _only_public(_public_result())
+    result = _refresh(first, now=NOW + timedelta(days=14), public_only=True, max_requests=3)
+    assert result["requests"] == 3
+    previous = _full_state()
+    dataset = load_dataset(mulligan.SOURCE_ID)
+    before = json.loads(_rows(store.RUNS)[-1]["detail_json"])["public_observations"]
+    assert len(before) == 3 * with_classes
+    attempts = []
+
+    async def hold(url, *args, **kwargs):
+        attempts.append(url)
+        assert url.startswith(mulligan.MULLIGAN_API)
+        raise mulligan.phoenix.PhoenixError(reason, 429)
+
+    monkeypatch.setattr(mulligan.phoenix, "replay", hold)
+    result = _refresh(None, now=NOW + timedelta(days=28), public_only=True, max_requests=3)
+    assert len(attempts) == 1
+    assert result["requests"] == result["attempted"] == result["failed"] == 0
+    assert not result["published"] and not result["ok"] and result["stop_reason"]
+    assert result["public_aggregates"]["attempted"] == result["public_aggregates"]["failed"] == 0
+    assert result["targets_due_after_run"] == result["targets_due"]
+    assert _full_state() == previous and load_dataset(mulligan.SOURCE_ID) == dataset
+    assert json.loads(_rows(store.RUNS)[-1]["detail_json"])["public_observations"] == before
+    assert isolated == []

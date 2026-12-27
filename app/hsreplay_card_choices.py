@@ -539,6 +539,12 @@ async def _refresh_unlocked(
             )
             attempted_at = clock().isoformat()
             result = await counted(url)
+            if result.local_hold:
+                # The transport stopped locally. Keep this target due, including
+                # any prior failure clock, without recording an upstream attempt.
+                async with lock:
+                    stop_reason = stop_reason or result.stop_reason or "phoenix_paused"
+                return
             if result.outcome == "budget":
                 async with lock:
                     stop_reason = stop_reason or ("phoenix_request_limit" if phoenix.enabled() else "scrape_do_budget")

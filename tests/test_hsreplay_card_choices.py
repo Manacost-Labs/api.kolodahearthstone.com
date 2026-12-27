@@ -938,3 +938,36 @@ def test_choice_clock_cannot_look_fresh_in_the_future_or_stall_a_weekly_job():
     target["last_success_at"] = (NOW - timedelta(hours=2 * choices.TTL_HOURS)).isoformat()
     assert not choices._target_stale(target, NOW)
     assert choices._target_stale(target, NOW + timedelta(seconds=1))
+
+
+@pytest.mark.parametrize("reason", ["paused", "overloaded", "daily_limit", "batch_paused"])
+def test_deferred_public_choice_is_not_a_failed_upstream_request(
+    isolated, base, monkeypatch, reason,
+):
+    from app.storage import load_dataset
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    settings = choices.Settings(standard_cards=2, wild_cards=0, ranks=("bronze_gold",))
+    assert _refresh(base, FakeHsReplay(), settings=settings)["published"]
+    original = _rows(store.TARGETS)
+    dataset = load_dataset(choices.SOURCE_ID)
+    called = []
+
+    async def hold(url, *args, **kwargs):
+        called.append(url)
+        assert url.startswith(choices.CHOICES_API)
+        raise choices.phoenix.PhoenixError(reason, 429)
+
+    monkeypatch.setattr(choices.phoenix, "replay", hold)
+    result = _refresh(base, None, settings=settings, now=NOW + timedelta(days=8))
+    assert len(called) == 1
+    assert result["requests"] == result["attempted"] == result["failed"] == 0
+    assert result["targets_due_after_run"] == result["targets_due"] == 2
+    assert not result["published"] and not result["ok"] and result["stop_reason"]
+    assert result["outcomes"] == {} and result["account_probe_skipped"]
+    for row, prior in zip(_rows(store.TARGETS), original, strict=True):
+        for key in ("state", "last_attempt_at", "last_success_at", "latest_snapshot_id",
+                    "last_error", "consecutive_failures", "next_attempt_after"):
+            assert row[key] == prior[key]
+    assert load_dataset(choices.SOURCE_ID) == dataset
+    assert isolated == []

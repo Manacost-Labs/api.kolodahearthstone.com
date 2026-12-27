@@ -901,6 +901,10 @@ async def _refresh_deck_pools(
     async def one(format_name: str, rank: str) -> None:
         key = f"{format_name}:{rank}"
         result = await fetch(deck_list_url(format_name, rank))
+        if result.local_hold:
+            report["stop_reason"] = result.stop_reason or "phoenix_paused"
+            report["skipped"].append(key)
+            return
         if result.stop_reason:
             report["stop_reason"] = result.stop_reason
         if result.outcome != "ok":
@@ -1097,6 +1101,12 @@ async def _refresh_unlocked(
                 # A freshly computed source timestamp can be after dispatch.
                 attempt_time = clock()
                 attempted_at = attempt_time.isoformat()
+            if result.local_hold:
+                # The transport stopped locally. Keep this target due, including
+                # any prior failure clock, without recording an upstream attempt.
+                async with lock:
+                    stop_reason = stop_reason or result.stop_reason or "phoenix_paused"
+                return
             if result.outcome == "budget":
                 async with lock:
                     stop_reason = stop_reason or ("phoenix_request_limit" if phoenix.enabled() else "scrape_do_budget")
