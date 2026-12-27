@@ -128,7 +128,12 @@ async def fetch_hero_index(
         rows = validated_rows(payload, duos=duos, mmr=mmr, period=time_range)
     else:
         rows = payload.get("data") if isinstance(payload.get("data"), list) else []
-    return hero_index_rows(rows, duos=duos, mmr=mmr, time_range=time_range)
+    result = hero_index_rows(rows, duos=duos, mmr=mmr, time_range=time_range)
+    if phoenix.enabled() and mmr == BG_MMR and time_range == BG_TIME_RANGE:
+        from .bg_hero_slices import validate_hero_index
+
+        validate_hero_index(result, mode=result["mode"], mmr=mmr)
+    return result
 
 
 def hero_index_rows(
@@ -496,6 +501,16 @@ async def _refresh_bg_hero_details_unlocked(
     except phoenix.PhoenixError as exc:
         # A stopped batch is not eligible for partial publication.
         return _preserve_bg_hero_details_after_failure(exc, refreshed_at=fetched_at)
+    if phoenix.enabled() and any(
+        item is not None and (
+            not _is_valid_cached_hero_detail(item) or type(item["hero"]["dbfId"]) is not int
+            or item["hero"]["dbfId"] != row["dbfId"]
+        )
+        for row, item in zip(index_rows, fetched, strict=True)
+    ):
+        return _preserve_bg_hero_details_after_failure(
+            ValueError("Hero detail disagrees with the requested index"), refreshed_at=fetched_at,
+        )
     details = [item for item in fetched if item]
     heroes_by_dbf = {int(item["hero"]["dbfId"]): item for item in details}
     heroes = []
@@ -558,7 +573,6 @@ async def _refresh_bg_hero_details_unlocked(
                 f"{section} coverage too low "
                 f"({count}/{requested_details}; minimum {minimum_core_sections})"
             )
-    quality_ok = not quality_errors
     dataset = {
         "state": SourceState.OK,
         "fetched_at": fetched_at,
@@ -568,7 +582,10 @@ async def _refresh_bg_hero_details_unlocked(
         "backend": "hsreplay_json_api",
         "data": {"structured": payload},
     }
-    cached_snapshot = _load_valid_bg_hero_details_snapshot()
+    if not quality_errors and phoenix.enabled() and _validated_snapshot(dataset) is None:
+        quality_errors.append("Incomplete or inconsistent hero detail publication")
+    quality_ok = not quality_errors
+    cached_snapshot = None if quality_ok else _load_valid_bg_hero_details_snapshot()
     if quality_ok:
         save_dataset(SOURCE_ID, dataset)
         heroes_dataset = {
@@ -617,16 +634,13 @@ async def _refresh_bg_hero_details_unlocked(
         )
     serving_cached = cached_snapshot is not None and not quality_ok
     cached_dataset, cached_structured = cached_snapshot or ({}, {})
-    status_fetched_at = (
-        str(cached_dataset["fetched_at"])
-        if serving_cached
-        else fetched_at
-    )
-    status_rows = (
-        len(cached_structured.get("details") or {})
-        if serving_cached
-        else len(details)
-    )
+    if serving_cached:
+        status_fetched_at = str(cached_dataset["fetched_at"])
+        status_rows = len(cached_structured.get("details") or {})
+    elif quality_ok or not phoenix.enabled():
+        status_fetched_at, status_rows = fetched_at, len(details)
+    else:
+        status_fetched_at, status_rows = None, 0
     status: dict[str, Any] = {
         "source_id": SOURCE_ID,
         "site": "hsreplay",
@@ -671,7 +685,8 @@ async def _refresh_bg_hero_details_unlocked(
         "published": quality_ok,
         "serving_cached_dataset": serving_cached,
         "source_id": SOURCE_ID,
-        "fetched_at": fetched_at,
+        "fetched_at": status_fetched_at if phoenix.enabled() else fetched_at,
+        "last_refresh_at": fetched_at,
         "heroes": len(heroes),
         "details": len(details),
         "duos_heroes": len(duos_index.get("heroes") or []),
@@ -692,6 +707,15 @@ async def refresh_bg_hero_details(
     """Refresh hero details unless another process owns this source."""
     if limit is not None and (type(limit) is not int or not 1 <= limit <= 500):
         raise ValueError("Hero detail limit must be an integer from 1 to 500")
+    if phoenix.enabled() and limit is None and (mmr != BG_MMR or time_range != BG_TIME_RANGE):
+        # The scheduled artifact has a single well-defined population.
+        return {
+            "ok": False, "state": SourceState.PARTIAL, "published": False,
+            "source_id": SOURCE_ID, "serving_cached_dataset": False,
+            "fetched_at": None, "last_refresh_at": datetime.now(UTC).isoformat(),
+            "quality_errors": ["Non-default hero filters require a diagnostic limit"],
+            "failure_reason_code": "contract",
+        }
     locks = ResourceLockSet(
         [SOURCE_ID, HEROES_SOURCE_ID],
         metadata={"operation": "refresh_bg_hero_details"},
@@ -724,8 +748,68 @@ def _load_valid_bg_hero_details_snapshot(
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
     try:
         cached_dataset = load_dataset(SOURCE_ID) or {}
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, UnicodeError, ValueError, RecursionError, OverflowError):
         return None
+    return _validated_snapshot(cached_dataset)
+
+
+def _matching_bundle(dataset: dict, data: dict, published_at: datetime) -> bool:
+    """Verify one snapshot as a whole before publication, fallback, or a detail lookup."""
+    from .bg_hero_slices import validate_hero_index, validate_hero_rows
+
+    expected = {"mmr_percentile": BG_MMR, "time_range": BG_TIME_RANGE}
+    if (
+        dataset.get("source_id", SOURCE_ID) != SOURCE_ID
+        or dataset.get("backend") != "hsreplay_json_api"
+        or dataset.get("fetched_at") != data.get("fetched_at")
+        or published_at > datetime.now(UTC)
+        or data.get("filters") != expected
+        or data.get("mode") != "solo"
+        or data.get("blocked", False) is not False
+    ):
+        return False
+
+    heroes = data["heroes"]
+    details = data["details"]
+    index = data["duos"]
+    source = data.get("source")
+    counts = {
+        "hero_count": len(heroes), "detail_count": len(details), "duos_hero_count": len(index["heroes"]),
+    }
+    if (
+        not isinstance(source, dict) or source.get("backend") != "hsreplay_json_api"
+        or any(type(source.get(key)) is not int or source[key] != count for key, count in counts.items())
+    ):
+        return False
+
+    try:
+        validate_hero_rows(heroes, mode="solo")
+        validate_hero_index(index, mode="duos", mmr=BG_MMR)
+    except (TypeError, ValueError, RecursionError, OverflowError):
+        return False
+    found = 0
+    for hero in heroes:
+        key = str(hero["dbfId"])
+        if hero.get("detail_available") is not (key in details):
+            return False
+        if key not in details:
+            continue
+        detail = details[key]
+        if (
+            type(detail["hero"]["dbfId"]) is not int
+            or detail["hero"]["dbfId"] != hero["dbfId"]
+            or detail.get("mode") != "solo"
+            or detail.get("filters") != expected
+            or any(not isinstance(item, dict) for name in CORE_DETAIL_SECTIONS for item in detail[name])
+        ):
+            return False
+        found += 1
+    return found == len(details)
+
+
+def _validated_snapshot(
+    cached_dataset: Any,
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
     if not isinstance(cached_dataset, dict):
         return None
     if cached_dataset.get("state") != SourceState.OK:
@@ -780,6 +864,8 @@ def _load_valid_bg_hero_details_snapshot(
         < minimum_core_sections
         for section in CORE_DETAIL_SECTIONS
     ):
+        return None
+    if phoenix.enabled() and not _matching_bundle(cached_dataset, cached_structured, parsed_published_at):
         return None
     return cached_dataset, cached_structured
 
@@ -883,10 +969,16 @@ def _fallback_heroes_dataset() -> dict[str, Any] | None:
 
 
 def load_bg_hero_details() -> dict[str, Any]:
-    dataset = load_dataset(SOURCE_ID) or {}
-    structured = (dataset.get("data") or {}).get("structured") or {}
-    if structured.get("type") == "bg_hero_details":
-        return structured
+    if phoenix.enabled():
+        snapshot = _load_valid_bg_hero_details_snapshot()
+        if snapshot is not None:
+            return snapshot[1]
+        dataset = {}
+    else:
+        dataset = load_dataset(SOURCE_ID) or {}
+        structured = (dataset.get("data") or {}).get("structured") or {}
+        if structured.get("type") == "bg_hero_details":
+            return structured
     fallback = _fallback_heroes_dataset()
     heroes = fallback.get("heroes") if fallback else []
     return {

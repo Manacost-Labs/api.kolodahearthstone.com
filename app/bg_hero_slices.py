@@ -167,6 +167,13 @@ def validate_hero_index(payload: Any, *, mode: str, mmr: str) -> None:
         or "published_source_id" in source
     ):
         raise ValueError("Hero list does not match the requested slice")
+    validate_hero_rows(heroes, mode=mode)
+    # Also validate secondary metrics before a cold request can return them.
+    json.dumps(payload, allow_nan=False)
+
+
+def validate_hero_rows(heroes: list[dict], *, mode: str) -> None:
+    """Same metric and uniqueness rules for the on-demand and scheduled lists."""
     seen = set()
     placements = 0
     strict = phoenix.enabled()
@@ -188,8 +195,6 @@ def validate_hero_index(payload: Any, *, mode: str, mmr: str) -> None:
         placements += row.get("avg_placement") is not None
     if not placements:
         raise ValueError("Empty placement statistics")
-    # Also validate secondary metrics before a cold request can return them.
-    json.dumps(payload, allow_nan=False)
 
 
 @lru_cache(maxsize=2)
