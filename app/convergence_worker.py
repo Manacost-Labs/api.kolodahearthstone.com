@@ -15,6 +15,7 @@ from typing import Literal, cast
 from . import phoenix_transport
 from .convergence_policy import decide_recovery, pauses_access_denials
 from .convergence_store import ConvergenceClaim, ConvergenceStore
+from .source_state import SourceState
 
 WorkerMode = Literal["off", "active"]
 RecoveryExecutor = Callable[[ConvergenceClaim], Awaitable["RecoveryExecution"]]
@@ -224,7 +225,7 @@ async def run_once(
             chain_id=claim.chain.chain_id,
             attempt_id=claim.attempt_id,
             parser_run_id=execution.parser_run_id,
-            outcome="timed_out",
+            outcome=SourceState.TIMED_OUT,
             reason_code="timeout",
             final_state="lease_expired",
         )
