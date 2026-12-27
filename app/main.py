@@ -1769,14 +1769,9 @@ async def hsreplay_archetypes_dictionary(
 
 @app.post("/admin/refresh/bg-minions-db", dependencies=[Depends(require_admin)])
 async def refresh_bg_minions_db() -> dict:
-    from .hsreplay_bg_minions_db import (
-        export_latest_bg_minions_json,
-        refresh_bg_minion_database,
-    )
+    from .hsreplay_bg_minions_db import refresh_bg_minion_database
 
-    result = await refresh_bg_minion_database()
-    result["export_path"] = str(export_latest_bg_minions_json())
-    return result
+    return await refresh_bg_minion_database(export=True)
 
 
 @app.post("/admin/refresh/bg-hero-details", dependencies=[Depends(require_admin)])

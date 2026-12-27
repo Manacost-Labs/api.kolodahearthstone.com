@@ -1,7 +1,10 @@
 """An unavailable service must not replace the published minion catalog."""
 from __future__ import annotations
 
+import asyncio
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -123,3 +126,92 @@ def test_service_accepts_degraded_only():
     unit = Path(__file__).resolve().parents[1] / "systemd/hs-data-api-docker-refresh-bg-minions-db.service"
     lines = [line for line in unit.read_text().splitlines() if line.startswith("SuccessExitStatus=")]
     assert lines == ["SuccessExitStatus=10"]
+
+
+@pytest.mark.parametrize("defect", ["short", "missing", "duplicate", "filters", "unparseable", "placeholder"])
+def test_rejected_candidate_does_not_change_live_names_export_or_history(catalog, defect):
+    assert refresh()[0] == 0
+    original = catalog.read_bytes()
+    candidate = rows()
+    candidate[0]["name"] = "Unpublished"
+    filters = {}
+    if defect == "short":
+        candidate = candidate[:12]
+    if defect == "missing":
+        del candidate[-1]["minion_dbf_id"]
+    if defect == "duplicate":
+        candidate[-1]["minion_dbf_id"] = candidate[1]["minion_dbf_id"]
+    if defect == "filters":
+        filters = {"time_range": "WRONG_TARGET"}
+    if defect in {"unparseable", "placeholder"}:
+        for unit in candidate:
+            unit["popularity_value"] = None
+            unit["popularity"] = "N/A" if defect == "unparseable" else "no data (0 games)"
+    rc, status = refresh(candidate, filters=filters)
+    assert rc == 1 and not status.get("published") and status["quality_errors"]
+    assert db.latest_run()["state"] != "ok" and db.latest_run()["minions_ok"] == 0
+    assert catalog.read_bytes() == original
+    assert db.get_minion_detail(110000)["name"] == "Unit 0"
+    assert len(db.get_minion_history(110000)["history"]) == 1
+
+
+def test_history_limits_the_latest_successes_and_hides_non_public_runs(catalog):
+    for i, impact in enumerate((5, 6, 7, 8, 9)):
+        candidate = rows()
+        candidate[0]["impact"] = impact
+        assert refresh(candidate)[0] == 0
+        if i >= 3:
+            change(f"UPDATE bg_minion_refresh_runs SET state='partial' WHERE id={i+1}")
+    data = db.get_minion_history(110000, limit=2)
+    assert [r["impact"] for r in data["history"]] == [6, 7]
+    assert [r["y"] for r in data["chart_series"]["impact"]] == [6, 7]
+
+
+def test_catalog_export_contains_all_cards_and_preserves_zero_values(catalog):
+    candidate = rows(501)
+    candidate[0].update(
+        combat_winrate_value=0, combat_winrate="9.8%", popularity_value=0.0,
+        combat_rounds=[{"combat_round": 1, "combat_winrate_value": 0.0}],
+    )
+    rc, result = refresh(candidate)
+    assert rc == 0
+    exported = json.loads(catalog.read_text())
+    assert len(exported["minions"]) == exported["total"] == 501
+    detail = db.get_minion_detail(110000)
+    assert detail["combat_winrate"] == detail["popularity"] == 0.0
+    assert detail["rounds"][0]["combat_winrate"] == 0.0
+    assert result["rows_total"] == 501 and result["fetched_at"] == detail["fetched_at"]
+
+
+def test_failure_marking_the_run_ok_rolls_back_changed_metadata_and_rows(catalog):
+    assert refresh()[0] == 0
+    change("""CREATE TRIGGER reject_completion BEFORE UPDATE OF state ON bg_minion_refresh_runs
+               WHEN NEW.state='ok' BEGIN SELECT RAISE(ABORT,'no commit'); END""")
+    candidate = rows(175)
+    candidate[0]["name"] = "Never committed"
+    with pytest.raises(sqlite3.IntegrityError, match="no commit"):
+        refresh(candidate)
+    assert db.get_minion_detail(110000)["name"] == "Unit 0"
+    with closing(db.get_db_connection()) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM bg_minion_snapshots").fetchone()[0] == 160
+    assert db.latest_run()["state"] == "failed" and db.latest_run()["minions_ok"] == 0
+
+
+def test_concurrent_refresh_skips_without_fetch_or_export(catalog):
+    from app.resource_locks import ResourceLockSet
+    with ResourceLockSet([db.SOURCE]), patch.object(db, "fetch_battlegrounds_minions") as feed:
+        rc = cli.main(["refresh-bg-minions-db", "--scheduled"])
+        feed.assert_not_called()
+    assert rc == 10 and not catalog.exists() and db.latest_run() is None
+    assert refresh()[0] == 0
+
+
+def test_admin_refusal_cannot_reexport_previous_results_with_a_new_date(catalog):
+    from app.main import refresh_bg_minions_db
+
+    assert refresh()[0] == 0
+    original = catalog.read_bytes()
+    with patch.object(db, "fetch_battlegrounds_minions", side_effect=PhoenixError("account_challenge_pause")):
+        result = asyncio.run(refresh_bg_minions_db())
+    assert result.get("serving_cached_dataset") and not result.get("export_path")
+    assert catalog.read_bytes() == original

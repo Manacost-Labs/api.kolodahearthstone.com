@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -11,6 +13,8 @@ from . import phoenix_transport as phoenix
 from .cards_index import _load_raw_cards
 from .config import data_dir
 from .db import get_db_connection, init_db
+from .resource_locks import ResourceLockSet, ResourceLocked
+from .storage import write_json
 from .hsreplay_bg_stats import BG_MMR, BG_TIME_RANGE, fetch_battlegrounds_minions
 
 SOURCE = "hsreplay_battlegrounds_minions"
@@ -26,11 +30,17 @@ def _row_dict(row: Any) -> dict[str, Any]:
     return dict(row) if row is not None else {}
 
 
-def _parse_percent(value: Any) -> float | None:
+def _percent(row: dict[str, Any], key: str) -> float | None:
+    value = row.get(f"{key}_value")
     if value is None:
+        value = row.get(key)
+    if value is None or isinstance(value, bool):
         return None
-    match = re.search(r"[-+]?\d+(?:\.\d+)?", str(value))
-    return float(match.group(0)) if match else None
+    match = re.fullmatch(r"([+-]?\d+(?:[.,]\d+)?)\s*%?", str(value).strip())
+    if not match:
+        return None
+    number = float(match[1].replace(",", "."))
+    return number if 0 <= number <= 100 else None
 
 
 def _ru_names_by_dbf() -> dict[int, str]:
@@ -64,139 +74,151 @@ def _start_run(*, mmr_percentile: str, time_range: str) -> int:
         conn.close()
 
 
-def _finish_run(run_id: int, *, state: str, minions_total: int, minions_ok: int, error: str | None = None) -> None:
-    conn = get_db_connection()
-    try:
-        with conn:
-            conn.execute(
-                """
-                UPDATE bg_minion_refresh_runs
-                SET completed_at = ?, state = ?, minions_total = ?, minions_ok = ?, error = ?
-                WHERE id = ?
-                """,
-                (_now(), state, minions_total, minions_ok, error, run_id),
+def _finish_run(
+    run_id: int, *, state: str, minions_total: int, minions_ok: int,
+    error: str | None = None, conn: sqlite3.Connection | None = None,
+) -> None:
+    if conn is None:
+        with closing(get_db_connection()) as owned, owned:
+            _finish_run(
+                run_id, state=state, minions_total=minions_total,
+                minions_ok=minions_ok, error=error, conn=owned,
             )
-    finally:
-        conn.close()
+        return
+    updated = conn.execute(
+        """
+        UPDATE bg_minion_refresh_runs
+        SET completed_at = ?, state = ?, minions_total = ?, minions_ok = ?, error = ?
+        WHERE id = ? AND state = 'running'
+        """,
+        (_now(), state, minions_total, minions_ok, error, run_id),
+    )
+    if updated.rowcount != 1:
+        raise RuntimeError("BG minion refresh run is no longer active")
 
 
-def _store_minions(run_id: int, structured: dict[str, Any]) -> int:
-    fetched_at = _now()
+def _store_minions(
+    conn: sqlite3.Connection, run_id: int, structured: dict[str, Any], fetched_at: str
+) -> int:
     minions = structured.get("minions") or []
     filters = structured.get("filters") or {}
     mmr = str(filters.get("mmr_percentile") or BG_MMR)
     time_range = str(filters.get("time_range") or BG_TIME_RANGE)
     ru_names = _ru_names_by_dbf()
     ok = 0
-    conn = get_db_connection()
-    try:
-        with conn:
-            for minion in minions:
-                dbf_id = minion.get("minion_dbf_id") or minion.get("dbfId")
-                if dbf_id is None:
-                    continue
-                dbf_id = int(dbf_id)
-                name = str(minion.get("minion") or minion.get("name") or f"Minion {dbf_id}")
-                tier = minion.get("tavern_tier")
-                tier_int = int(tier) if tier is not None and str(tier).isdigit() else None
-                conn.execute(
-                    """
-                    INSERT INTO bg_minions
-                      (dbf_id, card_id, name, name_ru, tavern_tier, card_type, rarity,
-                       first_seen_at, updated_at, raw_card_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(dbf_id) DO UPDATE SET
-                      card_id = excluded.card_id,
-                      name = excluded.name,
-                      name_ru = excluded.name_ru,
-                      tavern_tier = excluded.tavern_tier,
-                      card_type = excluded.card_type,
-                      rarity = excluded.rarity,
-                      updated_at = excluded.updated_at,
-                      raw_card_json = excluded.raw_card_json
-                    """,
-                    (
-                        dbf_id,
-                        minion.get("id") or minion.get("card_id"),
-                        name,
-                        ru_names.get(dbf_id),
-                        tier_int,
-                        minion.get("type"),
-                        minion.get("rarity"),
-                        fetched_at,
-                        fetched_at,
-                        json.dumps(minion, ensure_ascii=False),
-                    ),
-                )
-                cur = conn.execute(
-                    """
-                    INSERT INTO bg_minion_snapshots
-                      (run_id, dbf_id, source, mmr_percentile, time_range, fetched_at,
-                       tavern_tier, impact, combat_winrate, popularity, games_with_minion,
-                       games_without_minion, avg_placement_with, avg_placement_without, raw_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        run_id,
-                        dbf_id,
-                        SOURCE,
-                        mmr,
-                        time_range,
-                        fetched_at,
-                        tier_int,
-                        minion.get("impact"),
-                        minion.get("combat_winrate_value") or _parse_percent(minion.get("combat_winrate")),
-                        minion.get("popularity_value") or _parse_percent(minion.get("popularity")),
-                        minion.get("games_with_minion"),
-                        minion.get("games_without_minion"),
-                        minion.get("avg_placement_with"),
-                        minion.get("avg_placement_without"),
-                        json.dumps(minion, ensure_ascii=False),
-                    ),
-                )
-                snapshot_id = int(cur.lastrowid)
-                for round_row in minion.get("combat_rounds") or []:
-                    combat_round = round_row.get("combat_round")
-                    if combat_round is None:
-                        continue
-                    conn.execute(
-                        """
-                        INSERT OR REPLACE INTO bg_minion_round_stats
-                          (snapshot_id, combat_round, games_with_minion, games_without_minion,
-                           avg_placement_with, avg_placement_without, impact, combat_winrate, wins, losses)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            snapshot_id,
-                            int(combat_round),
-                            round_row.get("games_with_minion"),
-                            round_row.get("games_without_minion"),
-                            round_row.get("avg_placement_with"),
-                            round_row.get("avg_placement_without"),
-                            round_row.get("impact"),
-                            round_row.get("combat_winrate_value") or _parse_percent(round_row.get("combat_winrate")),
-                            round_row.get("wins"),
-                            round_row.get("losses"),
-                        ),
-                    )
-                ok += 1
-        return ok
-    finally:
-        conn.close()
+    for minion in minions:
+        dbf_id = minion.get("minion_dbf_id") or minion.get("dbfId")
+        if dbf_id is None:
+            continue
+        dbf_id = int(dbf_id)
+        name = str(minion.get("minion") or minion.get("name") or f"Minion {dbf_id}")
+        tier = minion.get("tavern_tier")
+        tier_int = int(tier) if tier is not None and str(tier).isdigit() else None
+        conn.execute(
+            """
+            INSERT INTO bg_minions
+              (dbf_id, card_id, name, name_ru, tavern_tier, card_type, rarity,
+               first_seen_at, updated_at, raw_card_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(dbf_id) DO UPDATE SET
+              card_id = excluded.card_id,
+              name = excluded.name,
+              name_ru = excluded.name_ru,
+              tavern_tier = excluded.tavern_tier,
+              card_type = excluded.card_type,
+              rarity = excluded.rarity,
+              updated_at = excluded.updated_at,
+              raw_card_json = excluded.raw_card_json
+            """,
+            (
+                dbf_id,
+                minion.get("id") or minion.get("card_id"),
+                name,
+                ru_names.get(dbf_id),
+                tier_int,
+                minion.get("type"),
+                minion.get("rarity"),
+                fetched_at,
+                fetched_at,
+                json.dumps(minion, ensure_ascii=False),
+            ),
+        )
+        cur = conn.execute(
+            """
+            INSERT INTO bg_minion_snapshots
+              (run_id, dbf_id, source, mmr_percentile, time_range, fetched_at,
+               tavern_tier, impact, combat_winrate, popularity, games_with_minion,
+               games_without_minion, avg_placement_with, avg_placement_without, raw_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id,
+                dbf_id,
+                SOURCE,
+                mmr,
+                time_range,
+                fetched_at,
+                tier_int,
+                minion.get("impact"),
+                _percent(minion, "combat_winrate"),
+                _percent(minion, "popularity"),
+                minion.get("games_with_minion"),
+                minion.get("games_without_minion"),
+                minion.get("avg_placement_with"),
+                minion.get("avg_placement_without"),
+                json.dumps(minion, ensure_ascii=False),
+            ),
+        )
+        snapshot_id = int(cur.lastrowid)
+        for round_row in minion.get("combat_rounds") or []:
+            combat_round = round_row.get("combat_round")
+            if combat_round is None:
+                continue
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO bg_minion_round_stats
+                  (snapshot_id, combat_round, games_with_minion, games_without_minion,
+                   avg_placement_with, avg_placement_without, impact, combat_winrate, wins, losses)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    snapshot_id,
+                    int(combat_round),
+                    round_row.get("games_with_minion"),
+                    round_row.get("games_without_minion"),
+                    round_row.get("avg_placement_with"),
+                    round_row.get("avg_placement_without"),
+                    round_row.get("impact"),
+                    _percent(round_row, "combat_winrate"),
+                    round_row.get("wins"),
+                    round_row.get("losses"),
+                ),
+            )
+        ok += 1
+    return ok
 
 
 def _snapshot_quality_errors(structured: dict[str, Any], *, stored_count: int) -> list[str]:
     minions = [row for row in (structured.get("minions") or []) if isinstance(row, dict)]
     total = len(minions)
+    filters = structured.get("filters") or {}
+    ids = [row.get("minion_dbf_id", row.get("dbfId")) for row in minions]
     stats_filled = sum(
         1
         for row in minions
-        if row.get("games_with_minion") is not None
-        and (row.get("combat_winrate_value") is not None or row.get("combat_winrate") is not None)
-        and (row.get("popularity_value") is not None or row.get("popularity") is not None)
+        if type(row.get("games_with_minion")) is int and row["games_with_minion"] >= 0
+        and _percent(row, "combat_winrate") is not None
+        and _percent(row, "popularity") is not None
     )
     stats_fill_rate = stats_filled / max(total, 1)
     errors: list[str] = []
+    if (
+        filters.get("mmr_percentile", BG_MMR) != BG_MMR
+        or filters.get("time_range", BG_TIME_RANGE) != BG_TIME_RANGE
+    ):
+        errors.append("Unexpected BG minion filters")
+    if any(type(dbf) is not int or dbf <= 0 for dbf in ids) or len(set(ids)) != total:
+        errors.append("Missing or repeated BG minion ID")
     if total < MIN_CURRENT_BG_MINIONS:
         errors.append(f"BG minion snapshot too small ({total} < {MIN_CURRENT_BG_MINIONS})")
     if stored_count != total:
@@ -208,42 +230,62 @@ def _snapshot_quality_errors(structured: dict[str, Any], *, stored_count: int) -
     return errors
 
 
-async def refresh_bg_minion_database() -> dict[str, Any]:
+async def refresh_bg_minion_database(*, export: bool = False) -> dict[str, Any]:
+    locks = ResourceLockSet([SOURCE], metadata={"operation": "refresh_bg_minion_database"})
+    try:
+        locks.acquire()
+    except ResourceLocked as exc:
+        return {"ok": False, "published": False, "source_id": SOURCE, **exc.as_outcome()}
+    try:
+        result = await _refresh_catalog()
+        if export and result.get("published"):
+            result["export_path"] = str(export_latest_bg_minions_json())
+        return result
+    finally:
+        locks.release()
+
+
+async def _refresh_catalog() -> dict[str, Any]:
     run_id = _start_run(mmr_percentile=BG_MMR, time_range=BG_TIME_RANGE)
     total = 0
-    ok = 0
     try:
         structured = await fetch_battlegrounds_minions(SOURCE)
         minions = structured.get("minions") or []
         total = len(minions)
-        ok = _store_minions(run_id, structured)
-        quality_errors = _snapshot_quality_errors(structured, stored_count=ok)
-        # NOTE: SQLite run-state domain ("ok"/"partial"/"failed"/"running"), not app.source_state.SourceState.
-        state = "ok" if not quality_errors else "partial" if ok else "failed"
-        error = "; ".join(quality_errors) or None
-        _finish_run(run_id, state=state, minions_total=total, minions_ok=ok, error=error)
+        errors = _snapshot_quality_errors(structured, stored_count=total)
+        if errors:
+            state = "partial" if total else "failed"
+            _finish_run(run_id, state=state, minions_total=total, minions_ok=0, error="; ".join(errors))
+            return {
+                "ok": False, "published": False, "state": state, "run_id": run_id,
+                "minions_total": total, "minions_ok": 0, "quality_errors": errors,
+                "failure_reason_code": "contract", "source": structured.get("source"),
+            }
+        # The rows share names and card metadata with the last published run.
+        # Commit all mutations and the publication marker in one transaction.
+        fetched_at = _now()
+        with closing(get_db_connection()) as conn, conn:
+            stored = _store_minions(conn, run_id, structured, fetched_at)
+            if stored != total:
+                raise RuntimeError(f"BG minion rows stored incompletely ({stored}/{total})")
+            _finish_run(run_id, state="ok", minions_total=total, minions_ok=stored, conn=conn)
         return {
-            "ok": state == "ok",
-            "published": state == "ok",
-            "state": state,
-            "run_id": run_id,
-            "minions_total": total,
-            "minions_ok": ok,
-            "quality_errors": quality_errors,
-            "source": structured.get("source"),
+            "ok": True, "published": True, "state": "ok", "run_id": run_id,
+            "minions_total": total, "minions_ok": stored, "quality_errors": [],
+            "source": structured.get("source"), "rows_total": stored, "fetched_at": fetched_at,
         }
     except Exception as exc:
         stop = phoenix.batch_stop(exc)
         _finish_run(
-            run_id, state="failed", minions_total=total, minions_ok=ok,
+            run_id, state="failed", minions_total=total, minions_ok=0,
             error=stop.reason if stop else str(exc)[:1000],
         )
         if not stop:
             raise
         return {
             "ok": False, "published": False, "state": "fetch_error", "run_id": run_id,
-            "minions_total": total, "minions_ok": ok, "backend": "phoenix",
-            "http_status": exc.status_code or None,
+            "minions_total": total, "minions_ok": 0, "backend": "phoenix",
+            "http_status": getattr(exc, "status_code", None) or None,
             **phoenix.stop_fields(stop.reason),
             **_published_catalog(),
         }
@@ -257,7 +299,7 @@ def latest_run() -> dict[str, Any] | None:
             """
             SELECT * FROM bg_minion_refresh_runs
             WHERE source = ?
-            ORDER BY COALESCE(completed_at, started_at) DESC
+            ORDER BY COALESCE(completed_at, started_at) DESC, id DESC
             LIMIT 1
             """,
             (SOURCE,),
@@ -291,8 +333,9 @@ def _published_catalog() -> dict[str, Any]:
                    MIN(s.fetched_at) AS first_at, MAX(s.fetched_at) AS last_at,
                    SUM(s.source = r.source AND s.time_range = r.time_range
                        AND s.mmr_percentile = r.mmr_percentile) AS matching,
-                   SUM(s.games_with_minion IS NOT NULL AND s.combat_winrate IS NOT NULL
-                       AND s.popularity IS NOT NULL) AS with_stats
+                   SUM(CASE WHEN typeof(s.games_with_minion) = 'integer'
+                       AND s.games_with_minion >= 0 AND s.combat_winrate BETWEEN 0 AND 100
+                       AND s.popularity BETWEEN 0 AND 100 THEN 1 ELSE 0 END) AS with_stats
             FROM bg_minion_snapshots s
             JOIN bg_minion_refresh_runs r ON r.id = s.run_id
             LEFT JOIN bg_minions m ON m.dbf_id = s.dbf_id
@@ -427,14 +470,16 @@ def get_minion_history(dbf_id: int, *, limit: int = 120) -> dict[str, Any] | Non
                 """
                 SELECT fetched_at, impact, combat_winrate, popularity, games_with_minion,
                        avg_placement_with, avg_placement_without, tavern_tier
-                FROM bg_minion_snapshots
-                WHERE dbf_id = ?
-                ORDER BY fetched_at ASC
+                FROM bg_minion_snapshots AS s
+                JOIN bg_minion_refresh_runs AS r ON r.id = s.run_id
+                WHERE s.dbf_id = ? AND r.source = ? AND r.state = 'ok'
+                ORDER BY s.fetched_at DESC, s.id DESC
                 LIMIT ?
                 """,
-                (dbf_id, limit),
+                (dbf_id, SOURCE, limit),
             ).fetchall()
         ]
+        rows.reverse()
         chart_series = {
             "impact": [{"x": row["fetched_at"], "y": row["impact"]} for row in rows],
             "combat_winrate": [{"x": row["fetched_at"], "y": row["combat_winrate"]} for row in rows],
@@ -449,18 +494,24 @@ def get_minion_history(dbf_id: int, *, limit: int = 120) -> dict[str, Any] | Non
 def export_latest_bg_minions_json(path: Path | None = None) -> Path:
     path = path or (Path(data_dir()) / "datasets" / "hsreplay_bg_minions_db_latest.json")
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+    run = latest_run()
+    if not run or run["state"] != "ok":
+        raise RuntimeError("Latest BG minion run was not published")
+    snapshot = list_minion_snapshots(limit=max(500, run["minions_total"]))
+    if (
+        snapshot["total"] != run["minions_total"]
+        or len(snapshot["minions"]) != snapshot["total"]
+        or any(row["run_id"] != run["id"] for row in snapshot["minions"])
+    ):
+        raise RuntimeError("Inconsistent BG minion export")
+    write_json(path, {
         "type": "bg_minions_db_latest",
         "exported_at": _now(),
-        "latest_run": latest_run(),
-        **list_minion_snapshots(limit=500),
-    }
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        "latest_run": run,
+        **snapshot,
+    })
     return path
 
 
 def refresh_bg_minion_database_sync() -> dict[str, Any]:
-    result = asyncio.run(refresh_bg_minion_database())
-    if result.get("published"):
-        result["export_path"] = str(export_latest_bg_minions_json())
-    return result
+    return asyncio.run(refresh_bg_minion_database(export=True))
