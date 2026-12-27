@@ -1022,3 +1022,386 @@ def test_mulligan_uses_one_card_index_across_concurrent_targets(isolated, monkey
     result = _refresh(FakeHsReplay())
     assert result["state"] == "ok" and result["changed"] == 36
     index.assert_called_once_with()
+
+def _public_guide(*, enemy="any", period="current_patch"):
+    return mulligan.Selector(
+        deck_id=DECK,
+        format_name="standard",
+        rank="bronze_gold",
+        initiative="all",
+        period=period,
+        opponent_class=enemy,
+    )
+
+
+def _rich_bronze_gold():
+    return FakeHsReplay(
+        overrides={
+            ("BRONZE_THROUGH_GOLD", "ALL", period): [
+                FetchResult("ok", payload=COIN_LEGEND)
+            ]
+            for period in mulligan.PERIODS.values()
+        }
+    )
+
+
+def _public_result(*, when="2026-11-06T01:00:00Z", games=421):
+    group = dict(FREE_ALL["ALL"], as_of=when, num_games=games)
+    return FetchResult("ok", payload={"ALL": group})
+
+
+def _only_public(result):
+    return FakeHsReplay(
+        account=FetchResult("denied", status=403, stop_reason="phoenix_access_denied"),
+        overrides={
+            ("BRONZE_THROUGH_GOLD", "ALL", period): [result]
+            for period in mulligan.PERIODS.values()
+        },
+    )
+
+
+def _full_state():
+    return {
+        r["id"]: (
+            r["latest_snapshot_id"],
+            r["last_success_at"],
+            r["last_changed_at"],
+            r["last_attempt_at"],
+            r["state"],
+            r["last_error"],
+            r["next_attempt_after"],
+        )
+        for r in _rows(store.TARGETS)
+    }
+
+
+@pytest.fixture
+def public_baseline(isolated, monkeypatch):
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    assert _refresh(_rich_bronze_gold())["published"]
+    assert mulligan.get_mulligan(_public_guide(enemy="MAGE"))["rows"]
+    return _full_state()
+
+
+def test_public_guide_can_update_all_without_replacing_matchups(public_baseline):
+    from app.storage import load_dataset
+
+    original = load_dataset(mulligan.SOURCE_ID)
+    earlier = mulligan.get_mulligan(_public_guide(enemy="MAGE"))
+    clock = NOW + timedelta(days=14)
+    public = _only_public(_public_result())
+    later = _refresh(public, now=clock)
+    assert later["skipped_premium"] == 36 and later["state"] == "partial"
+    assert later["attempted"] == 0 and not later["published"]
+    assert len(public.mulligan_calls()) == 3
+    assert all(
+        parse_qs(urlsplit(url).query)["league_rank_range"] == ["BRONZE_THROUGH_GOLD"]
+        and parse_qs(urlsplit(url).query)["player_initiative"] == ["ALL"]
+        for url in public.mulligan_calls()
+    )
+    assert later["public_aggregates"]["changed"] == 3
+    assert later["public_aggregates"]["attempted"] == 3
+    assert later["targets_due_after_run"] == 36
+    assert later["fetched_at"] == original["fetched_at"]
+    assert load_dataset(mulligan.SOURCE_ID) == original
+    assert _full_state() == public_baseline
+    current = mulligan.get_mulligan(_public_guide())
+    detail = mulligan.get_mulligan(_public_guide(enemy="MAGE"))
+    assert current["checked_at"] == clock.isoformat()
+    assert current["opponent_classes"] == ["any"]
+    assert current["breakdown_checked_at"] == earlier["checked_at"]
+    assert current["scope_of_refresh"] == "public_aggregate"
+    assert current["as_of"] == "2026-11-06T01:00:00Z" and current["rows"]
+    assert detail["snapshot_id"] == earlier["snapshot_id"] != current["snapshot_id"]
+    assert detail["checked_at"] == earlier["checked_at"]
+    assert detail["rows"] == earlier["rows"]
+    assert detail["premium_session"]["state"] != "ok"
+    assert "scope_of_refresh" not in detail
+    assert current["premium_session"]["state"] != "ok"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        FetchResult("error", detail="not_json"),
+        FetchResult("ok", payload=FREE_ALL),
+        FetchResult("ok", payload={"ALL": {}}),
+        FetchResult("ok", payload={"ALL": dict(FREE_ALL["ALL"], as_of=None)}),
+        FetchResult(
+            "ok",
+            payload={
+                "ALL": dict(FREE_ALL["ALL"], as_of="2026-11-06T02:00:00Z"),
+                "MAGE": COIN_LEGEND["MAGE"],
+            },
+        ),
+        FetchResult("processing", status=202),
+        FetchResult("no_data", status=204),
+    ],
+)
+def test_unusable_public_answer_preserves_every_previous_observation(
+    public_baseline, bad
+):
+    _refresh(_only_public(_public_result()), now=NOW + timedelta(days=14))
+    prior = mulligan.get_mulligan(_public_guide())
+    fake = _only_public(bad)
+    result = _refresh(fake, now=NOW + timedelta(days=29))
+    assert len(fake.mulligan_calls()) == 3
+    assert result["public_aggregates"]["changed"] == 0
+    assert result["public_aggregates"]["unchanged"] == 0
+    assert result["public_aggregates"]["attempted"] == 3
+    current = mulligan.get_mulligan(_public_guide())
+    assert current["snapshot_id"] == prior["snapshot_id"]
+    assert current["checked_at"] == prior["checked_at"]
+    assert current["rows"] == prior["rows"]
+    assert _full_state() == public_baseline
+
+
+def test_public_guide_has_an_independent_ttl_and_deduplicates_content(public_baseline):
+    later = NOW + timedelta(days=14)
+    _refresh(_only_public(_public_result()), now=later)
+    original = mulligan.get_mulligan(_public_guide())
+    idle = _only_public(_public_result())
+    _refresh(idle, now=later + timedelta(hours=4))
+    assert not idle.mulligan_calls()
+    check = _refresh(_only_public(_public_result()), now=later + timedelta(days=15))
+    assert check["public_aggregates"]["unchanged"] == 3
+    latest = mulligan.get_mulligan(_public_guide())
+    assert original["snapshot_id"] == latest["snapshot_id"]
+    assert original["changed_at"] == latest["changed_at"]
+    assert latest["checked_at"] == (later + timedelta(days=15)).isoformat()
+    assert _full_state() == public_baseline
+
+
+def test_public_error_stops_every_remaining_public_call(public_baseline):
+    public = _only_public(
+        FetchResult("denied", status=403, stop_reason="phoenix_challenge_confirmed")
+    )
+    result = _refresh(public, now=NOW + timedelta(days=14))
+    assert len(public.mulligan_calls()) == 1
+    assert result["stop_reason"] == "phoenix_challenge_confirmed"
+    assert result["public_aggregates"]["attempted"] == 1
+    assert result["public_aggregates"]["failed"] == 1
+    assert _full_state() == public_baseline
+    assert len(_rows(store.SNAPSHOTS)) == 36
+
+
+def test_public_budget_and_deadline_do_not_promote_a_supplement(public_baseline):
+    # One permission check, one public deck list, one summary.
+    public = _only_public(_public_result())
+    result = _refresh(public, now=NOW + timedelta(days=14), max_requests=3)
+    assert len(public.mulligan_calls()) == 1
+    assert result["requests"] == 3
+    assert result["public_aggregates"]["changed"] == 1
+    assert result["targets_due_after_run"] == 36 and not result["published"]
+    assert _full_state() == public_baseline
+
+
+def test_recovery_replaces_the_public_read_with_a_full_observation(public_baseline):
+    _refresh(_only_public(_public_result()), now=NOW + timedelta(days=14))
+    public_id = mulligan.get_mulligan(_public_guide())["snapshot_id"]
+    recovered = _rich_bronze_gold()
+    for results in recovered.overrides.values():
+        results[0] = FetchResult(
+            "ok",
+            payload={
+                k: dict(v, as_of="2026-11-23T12:00:00Z") for k, v in COIN_LEGEND.items()
+            },
+        )
+    result = _refresh(recovered, now=NOW + timedelta(days=31))
+    assert result["premium_session"]["state"] == "ok"
+    current = mulligan.get_mulligan(_public_guide())
+    assert current["snapshot_id"] != public_id
+    history = mulligan.get_history(_public_guide(), card=None, limit=1)
+    assert history["points"][0]["snapshot_id"] == current["snapshot_id"]
+    assert current["checked_at"] == (NOW + timedelta(days=31)).isoformat()
+    assert "MAGE" in current["opponent_classes"]
+    assert "scope_of_refresh" not in current
+
+
+def test_history_does_not_count_public_samples_for_one_class(public_baseline):
+    _refresh(_only_public(_public_result()), now=NOW + timedelta(days=14))
+    general = mulligan.get_history(_public_guide(), card=str(FIRST_DBF), limit=1)
+    target = _public_guide(enemy="MAGE")
+    special = mulligan.get_history(target, card=str(FIRST_DBF), limit=1)
+    assert general["checked_at"] == (NOW + timedelta(days=14)).isoformat()
+    assert general["points"][0]["backend"] == "phoenix_public"
+    assert special["checked_at"] == NOW.isoformat()
+    assert special["points"][0]["backend"] != "phoenix_public"
+    assert (
+        special["points"][0]["snapshot_id"]
+        == mulligan.get_mulligan(target)["snapshot_id"]
+    )
+
+
+def _postgres_read_like_sqlite(selector):
+    """Run the actual PG reader against bound fixture queries, without a network."""
+    from app.db import get_db_connection
+    from app.graphql_api.repository import PostgresGraphQLRepository
+
+    db = get_db_connection()
+
+    class FixtureRepo(PostgresGraphQLRepository):
+        def __init__(self):
+            pass
+
+        async def _fetch_one(self, sql, bindings):
+            rows = await self._fetch_all(sql, bindings)
+            return rows[0] if rows else None
+
+        async def _fetch_all(self, sql, bindings):
+            sql = re.sub(r"%\((\w+)\)s", r":\1", sql.replace("::text", ""))
+            return [
+                dict(row) for row in db.execute(sql.replace("analytics.", ""), bindings)
+            ]
+
+    try:
+        found = asyncio.run(FixtureRepo().hsreplay_mulligan(**vars(selector)))
+        return mulligan.resolve_slice(found, selector)
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("opponent", ["any", "MAGE", "PRIEST"])
+def test_public_access_selects_same_snapshot_on_sqlite_and_pg(
+    public_baseline, opponent
+):
+    _refresh(_only_public(_public_result()), now=NOW + timedelta(days=14))
+    request = _public_guide(enemy=opponent)
+    assert _postgres_read_like_sqlite(request) == mulligan.get_mulligan(request)
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        "other_target",
+        "foreign_basis",
+        "missing_snapshot",
+        "missing_rows",
+        "uncommitted",
+        "missing_group",
+    ],
+)
+def test_public_reference_never_resurrects_bad_or_incomplete_rows(
+    public_baseline, corrupt
+):
+    from app.db import get_db_connection
+
+    selector = _public_guide()
+    full = mulligan.get_mulligan(selector)
+    _refresh(_only_public(_public_result()), now=NOW + timedelta(days=14))
+    key = mulligan.get_mulligan(selector)["snapshot_id"]
+    assert full["snapshot_id"] != key
+    conn = get_db_connection()
+    try:
+        with conn:
+            run = store.latest_finished_run(conn)
+            maps = run["detail"]["public_observations"]
+            item = next(k for k in maps.values() if k["snapshot_id"] == key)
+            if corrupt == "other_target":
+                item["snapshot_id"] = next(
+                    k["snapshot_id"] for k in maps.values() if k != item
+                )
+            elif corrupt == "foreign_basis":
+                item["basis_id"] = 100000
+            elif corrupt == "missing_snapshot":
+                item["snapshot_id"] = 100000
+            elif corrupt == "uncommitted":
+                item["checked_at"] = (NOW + timedelta(days=50)).isoformat()
+            elif corrupt == "missing_rows":
+                conn.execute(
+                    f"DELETE FROM {store.CARDS} WHERE snapshot_id=? AND position=0",
+                    (key,),
+                )
+            elif corrupt == "missing_group":
+                conn.execute(f"DELETE FROM {store.GROUPS} WHERE snapshot_id=?", (key,))
+            conn.execute(
+                f"UPDATE {store.RUNS} SET detail_json=? WHERE id=?",
+                (json.dumps(run["detail"]), run["id"]),
+            )
+    finally:
+        conn.close()
+    for lookup in (mulligan.get_mulligan, _postgres_read_like_sqlite):
+        result = lookup(selector)
+        assert result["rows"] == full["rows"]
+        assert result["snapshot_id"] == full["snapshot_id"]
+        assert result["checked_at"] == full["checked_at"]
+
+
+def test_new_source_time_does_not_change_metrics_or_fake_a_new_snapshot(
+    public_baseline,
+):
+    selector = _public_guide()
+    _refresh(_only_public(_public_result()), now=NOW + timedelta(days=14))
+    initial = mulligan.get_mulligan(selector)
+    new_time = "2026-11-18T01:00:00Z"
+    result = _refresh(
+        _only_public(_public_result(when=new_time)), now=NOW + timedelta(days=29)
+    )
+    assert result["public_aggregates"]["unchanged"] == 3
+    for lookup in (mulligan.get_mulligan, _postgres_read_like_sqlite):
+        current = lookup(selector)
+        assert current["checked_at"] != initial["checked_at"]
+        assert current["snapshot_id"] == initial["snapshot_id"]
+        assert current["changed_at"] == initial["changed_at"]
+        assert current["as_of"] == new_time
+    older = _only_public(_public_result(when="2026-11-17T00:00:00Z"))
+    _refresh(older, now=NOW + timedelta(days=42))
+    assert mulligan.get_mulligan(selector)["as_of"] == new_time
+
+
+def test_no_public_reads_after_a_refused_main_slice(public_baseline):
+    refused = FakeHsReplay(
+        premium=FetchResult(
+            "denied", status=403, stop_reason="phoenix_challenge_confirmed"
+        )
+    )
+    result = _refresh(refused, now=NOW + timedelta(days=14))
+    assert result["stop_reason"] == "phoenix_challenge_confirmed"
+    assert result["public_aggregates"]["attempted"] == 0
+    assert len(refused.mulligan_calls()) == 1
+
+
+def test_public_supplement_never_uses_an_account_on_an_explicit_deadline(
+    public_baseline,
+):
+    public = _only_public(_public_result())
+    settings = Settings(**{**vars(ONE_DECK), "deadline_seconds": 0})
+    result = _refresh(public, now=NOW + timedelta(days=14), settings=settings)
+    assert result["stop_reason"] == "deadline"
+    assert not public.mulligan_calls() and _full_state() == public_baseline
+
+
+def test_retention_keeps_the_latest_public_sample_and_drops_superseded_ones(
+    public_baseline,
+):
+    settings = Settings(**{**vars(ONE_DECK), "snapshot_days": 1})
+    _refresh(
+        _only_public(_public_result()), now=NOW + timedelta(days=14), settings=settings
+    )
+    old = mulligan.get_mulligan(_public_guide())
+    _refresh(
+        _only_public(_public_result()), now=NOW + timedelta(days=16), settings=settings
+    )
+    current = mulligan.get_mulligan(_public_guide())
+    assert old["snapshot_id"] == current["snapshot_id"]
+    assert current["scope_of_refresh"] == "public_aggregate"
+    later = _only_public(_public_result(when="2026-11-16T00:00:00Z", games=1234))
+    _refresh(later, now=NOW + timedelta(days=29), settings=settings)
+    snapshots = {r["id"] for r in _rows(store.SNAPSHOTS)}
+    assert old["snapshot_id"] not in snapshots
+    assert mulligan.get_mulligan(_public_guide())["snapshot_id"] in snapshots
+    assert all(v[0] in snapshots for v in public_baseline.values())
+
+
+def test_public_guide_retry_honours_processing_time_without_touching_primary(
+    public_baseline,
+):
+    first = _only_public(FetchResult("processing", status=202))
+    _refresh(first, now=NOW + timedelta(days=14))
+    second = _only_public(_public_result())
+    _refresh(second, now=NOW + timedelta(days=14, minutes=5))
+    assert not second.mulligan_calls()
+    third = _only_public(_public_result())
+    _refresh(third, now=NOW + timedelta(days=14, hours=3))
+    assert len(third.mulligan_calls()) == 3
+    assert _full_state() == public_baseline

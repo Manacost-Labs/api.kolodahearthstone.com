@@ -915,7 +915,9 @@ class PostgresGraphQLRepository:
         (``resolve_slice``) answers REST and GraphQL alike.
         """
 
+        from .. import hsreplay_mulligan_public as public
         from ..hsreplay_mulligan import premium_session_from_run
+        from ..hsreplay_mulligan_store import PUBLIC_AGGREGATE_BACKEND
 
         run = await self._fetch_one(
             """
@@ -959,7 +961,23 @@ class PostgresGraphQLRepository:
             {"deck_id": deck_id, "format": target["format"]},
         )
         snapshot = None
-        if target.get("latest_snapshot_id") is not None:
+        item = public.read_reference(run, target, opponent_class)
+        if item:
+            sample = await self._fetch_one(
+                """
+                SELECT s.* FROM analytics.hsreplay_mulligan_snapshots s
+                WHERE s.id = %(id)s AND s.backend = %(backend)s
+                  AND EXISTS (SELECT 1 FROM analytics.hsreplay_mulligan_groups g
+                              WHERE g.snapshot_id=s.id AND g.opponent_class='ALL')
+                  AND s.rows_total=(SELECT COUNT(*) FROM analytics.hsreplay_mulligan_cards c
+                                    WHERE c.snapshot_id=s.id AND c.opponent_class='ALL')
+                """,
+                {"id": item["snapshot_id"], "backend": PUBLIC_AGGREGATE_BACKEND},
+            )
+            view = public.public_view(target, item, sample)
+            if view:
+                found["target"], snapshot = view, sample
+        if snapshot is None and target.get("latest_snapshot_id") is not None:
             snapshot = await self._fetch_one(
                 "SELECT * FROM analytics.hsreplay_mulligan_snapshots WHERE id = %(id)s",
                 {"id": target["latest_snapshot_id"]},

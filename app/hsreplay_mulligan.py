@@ -37,9 +37,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
 
-from . import phoenix_transport as phoenix
 from . import cards_index, provider_usage
+from . import hsreplay_mulligan_public as public
 from . import hsreplay_mulligan_store as store
+from . import phoenix_transport as phoenix
 from .db import get_db_connection, init_db
 from .resource_locks import ResourceLocked, ResourceLockSet
 from .source_state import SourceState
@@ -583,7 +584,7 @@ class ScrapeDoClient:
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def exhausted(self) -> bool:
-        if phoenix.enabled() and self.call is None:
+        if phoenix.enabled():
             return self.requests >= self.credit_cap
         return self.credits + self._in_flight + 1 > self.credit_cap
 
@@ -961,7 +962,8 @@ async def _refresh_unlocked(
             return result
 
         premium = await probe_premium(counted)
-        previous = premium_session_from_run(store.latest_finished_run(conn))
+        prior_run = store.latest_finished_run(conn)
+        previous = premium_session_from_run(prior_run)
         premium = keep_known_denial(premium, previous)
 
         # A public answer contains only ALL. Use the existing first-party client
@@ -996,7 +998,10 @@ async def _refresh_unlocked(
         # Fetch the shared card index only once a slice needs parsing. Paused,
         # skipped, deferred and empty results must not trigger a catalog request.
         index_task: asyncio.Task[dict[int, dict[str, Any]]] | None = None
-        due = due_targets(store.active_targets(conn), started)
+        active = store.active_targets(conn)
+        due = due_targets(active, started)
+        aggregates = public.Aggregates(prior_run, active)
+        supplements: list[dict[str, Any]] = []
         counts = {
             "attempted": 0,
             "changed": 0,
@@ -1011,17 +1016,24 @@ async def _refresh_unlocked(
         failures_in_row = 0
         lock = asyncio.Lock()
 
-        async def handle(target: dict[str, Any]) -> None:
+        async def handle(target: dict[str, Any], *, aggregate: bool = False) -> None:
             nonlocal failures_in_row, premium_denials, premium_ok_in_run, stop_reason
             nonlocal index_task
             url = mulligan_api_url(target)
-            attempted_at = clock().isoformat()
+            if aggregate and (
+                not public.eligible(target) or phoenix.requires_account(url)
+                or client.include_opponent_groups
+            ):
+                raise ValueError("invalid scope for an independent public aggregate")
+            attempt_time = clock()
+            attempted_at = attempt_time.isoformat()
             result = await counted(url)
             if result.outcome == "budget":
                 async with lock:
                     stop_reason = stop_reason or ("phoenix_request_limit" if phoenix.enabled() else "scrape_do_budget")
                 return
-            counts["attempted"] += 1
+            if not aggregate:
+                counts["attempted"] += 1
             cards_by_dbf = None
             if result.outcome == "ok":
                 if index_task is None:
@@ -1038,6 +1050,21 @@ async def _refresh_unlocked(
                         detail="card_index_unavailable",
                         stop_reason="card_index_unavailable",
                     )
+            if aggregate:
+                ok = aggregates.record(
+                    conn, target, now=attempt_time, result=result, cards=cards_by_dbf, url=url,
+                )
+                if result.stop_reason:
+                    stop_reason = result.stop_reason
+                elif result.outcome == "denied":
+                    stop_reason = "phoenix_access_denied"
+                elif ok:
+                    failures_in_row = 0
+                elif result.outcome not in {"processing", "no_data"}:
+                    failures_in_row += 1
+                    if failures_in_row >= RUN_CIRCUIT_THRESHOLD:
+                        stop_reason = "provider_circuit_open"
+                return
             outcomes[result.outcome] = outcomes.get(result.outcome, 0) + 1
             if result.outcome in {"ok", "no_data"}:
                 try:
@@ -1059,6 +1086,8 @@ async def _refresh_unlocked(
                         )
                         if source_date_regressed(
                             (previous_snapshot or {}).get("as_of"), overall.get("as_of")
+                        ) or source_date_regressed(
+                            aggregates.prior_date(target), overall.get("as_of")
                         ):
                             raise PayloadRejected(
                                 "as_of predates or omits the published date"
@@ -1094,7 +1123,9 @@ async def _refresh_unlocked(
                         backend=phoenix.backend(),
                         request_credits=result.credits,
                         state="ok" if groups else "no_data",
+                        resume_full=aggregates.prior_date(target) is not None,
                     )
+                    aggregates.forget(target)
                     if not groups:
                         counts["no_data"] += 1
                     counts["changed" if changed else "unchanged"] += 1
@@ -1167,16 +1198,31 @@ async def _refresh_unlocked(
                         )
                     ):
                         counts["skipped_premium"] += 1
+                        # A public total is a separate observation. Never retry
+                        # a private request, or spend the main queue's budget on it.
+                        if (phoenix.enabled() and not client.include_opponent_groups
+                                and aggregates.due(target, started)):
+                            supplements.append(target)
                         continue
                 await handle(target)
 
         workers = phoenix.job_concurrency(settings.concurrency)
         await asyncio.gather(*(worker() for _ in range(workers)))
+        for target in supplements:
+            if stop_reason is not None:
+                break
+            if loop.time() >= deadline:
+                stop_reason = "deadline"
+                break
+            await handle(target, aggregate=True)
         if phoenix.enabled() and premium_blocked() and stop_reason is None:
             stop_reason = "premium_session"
         if premium["state"] in PREMIUM_BAD_STATES and not alerted:
             await _alert_premium(str(premium["detail"]))
-        pruned = store.prune(conn, now=started, snapshot_days=settings.snapshot_days)
+        pruned = store.prune(
+            conn, now=started, snapshot_days=settings.snapshot_days,
+            public_snapshot_ids=aggregates.retained_ids(),
+        )
         coverage = store.coverage(conn)
         succeeded = counts["changed"] + counts["unchanged"]
         if not planned or (counts["failed"] and not succeeded):
@@ -1204,6 +1250,8 @@ async def _refresh_unlocked(
                 "premium": premium,
                 "deck_pools": pools,
                 "outcomes": outcomes,
+                "public_aggregates": aggregates.counts,
+                "public_observations": aggregates.entries,
                 "processing": counts["processing"],
                 "scrape_do_credit_cap": credit_cap,
                 "scrape_do_spent_today_before_run": spent_today,
@@ -1256,6 +1304,7 @@ async def _refresh_unlocked(
         "state": str(state if premium_blocked() or not published else SourceState.OK),
         "fetched_at": finished_at if published else previous.get("fetched_at"),
         "http_status": 200 if succeeded else None,
+        "public_aggregates": aggregates.counts,
         "backend": phoenix.backend(),
         "rows_total": with_data,
         "detail": (
@@ -1292,6 +1341,7 @@ async def _refresh_unlocked(
         "targets_with_data": with_data,
         "targets_due": len(due),
         "targets_due_after_run": remaining_due,
+        "public_aggregates": aggregates.counts,
         **counts,
         "outcomes": outcomes,
         "requests": counters["requests"],
@@ -1448,7 +1498,7 @@ def assemble_mulligan(
         "games": group.get("games") if group else (0 if no_data else None),
         "base_winrate": base,
         "scope": group.get("scope") if group else None,
-        "as_of": group.get("as_of") if group else None,
+        "as_of": (target.get("aggregate_as_of") or group.get("as_of")) if group else None,
         "sample": {
             name: group.get(name)
             for name in (
@@ -1474,6 +1524,11 @@ def assemble_mulligan(
         "active": bool(target.get("active")),
         "stale": target_is_stale(target),
         "premium_session": dict(premium_session),
+        **(
+            {"scope_of_refresh": "public_aggregate",
+             "breakdown_checked_at": target["breakdown_checked_at"]}
+            if target.get("scope_of_refresh") == "public_aggregate" else {}
+        ),
         "source_url": deck_page_url(target),
         "rows": rows,
     }
@@ -1547,8 +1602,19 @@ def resolve_slice(
     )
 
 
+def _select_public(
+    conn: Any, run: Mapping[str, Any] | None, target: dict[str, Any], opponent: str
+) -> dict[str, Any]:
+    item = public.read_reference(run, target, opponent)
+    if not item:
+        return target
+    sample = store.public_snapshot(conn, item["snapshot_id"])
+    return public.public_view(target, item, sample) or target
+
+
 def _load_slice(conn: Any, selector: Selector) -> dict[str, Any]:
-    premium_session = premium_session_from_run(store.latest_finished_run(conn))
+    run = store.latest_finished_run(conn)
+    premium_session = premium_session_from_run(run)
     target = store.find_target(
         conn,
         deck_id=selector.deck_id,
@@ -1559,6 +1625,7 @@ def _load_slice(conn: Any, selector: Selector) -> dict[str, Any]:
     )
     if target is None:
         return {"premium_session": premium_session}
+    target = _select_public(conn, run, target, selector.opponent_class)
     snapshot_row = (
         store.snapshot(conn, int(target["latest_snapshot_id"]))
         if target.get("latest_snapshot_id")
@@ -1609,10 +1676,18 @@ def get_history(selector: Selector, *, card: str | None, limit: int) -> dict[str
         )
         if target is None:
             return None
-        points = store.target_snapshots(conn, int(target["id"]), limit=limit)
+        if key == store.ALL_OPPONENTS:
+            target = _select_public(
+                conn, store.latest_finished_run(conn), target, selector.opponent_class
+            )
+        through = int(target.get("latest_snapshot_id") or 0) if key == store.ALL_OPPONENTS else 0
+        points = store.target_snapshots(
+            conn, int(target["id"]), limit=limit, public_through=through
+        )
         cards = (
             store.card_history(
-                conn, int(target["id"]), card=card, opponent_class=key, limit=limit
+                conn, int(target["id"]), card=card, opponent_class=key, limit=limit,
+                public_through=through,
             )
             if card
             else {}

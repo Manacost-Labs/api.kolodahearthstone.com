@@ -376,6 +376,150 @@ def has_opponent_groups(conn: sqlite3.Connection, snapshot_id: int | None) -> bo
     )
 
 
+def _insert_snapshot(
+    conn: sqlite3.Connection,
+    target: Mapping[str, Any],
+    *,
+    fetched_at: str,
+    groups: list[dict[str, Any]],
+    content_hash: str,
+    source_url: str,
+    backend: str,
+    request_credits: int,
+) -> int:
+    """Insert a complete immutable sample and its rows inside the caller's transaction."""
+    target_id = int(target["id"])
+    overall = next(
+        (group for group in groups if group["opponent_class"] == ALL_OPPONENTS),
+        groups[0],
+    )
+    games = overall.get("games")
+    cursor = conn.execute(
+        f"""
+        INSERT INTO {SNAPSHOTS} (
+            target_id, deck_id, format, rank, initiative, period, fetched_at, games,
+            base_winrate, scope, as_of, groups_total, rows_total, content_hash,
+            source_url, backend, request_credits
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            target_id,
+            target["deck_id"],
+            target["format"],
+            target["rank"],
+            target["initiative"],
+            target["period"],
+            fetched_at,
+            games,
+            overall.get("base_winrate"),
+            overall.get("scope"),
+            overall.get("as_of"),
+            len(groups),
+            sum(len(group["cards"]) for group in groups),
+            content_hash,
+            source_url,
+            backend,
+            int(request_credits or 0),
+        ),
+    )
+    snapshot_id = int(cursor.lastrowid)
+    conn.executemany(
+        f"""
+        INSERT INTO {GROUPS} (snapshot_id, opponent_class, {", ".join(GROUP_FIELDS)})
+        VALUES (?, ?, {", ".join("?" for _ in GROUP_FIELDS)})
+        """,
+        [
+            (
+                snapshot_id,
+                group["opponent_class"],
+                *(group.get(field) for field in GROUP_FIELDS),
+            )
+            for group in groups
+        ],
+    )
+    conn.executemany(
+        f"""
+        INSERT INTO {CARDS} (
+            snapshot_id, opponent_class, position, dbf_id, card_id, card_name,
+            {", ".join(CARD_FIELDS)}
+        ) VALUES (?, ?, ?, ?, ?, ?, {", ".join("?" for _ in CARD_FIELDS)})
+        """,
+        [
+            (
+                snapshot_id,
+                group["opponent_class"],
+                position,
+                card["dbf_id"],
+                card.get("card_id"),
+                card.get("card_name"),
+                *(card.get(field) for field in CARD_FIELDS),
+            )
+            for group in groups
+            for position, card in enumerate(group["cards"])
+        ],
+    )
+    return snapshot_id
+
+
+PUBLIC_AGGREGATE_BACKEND = "phoenix_public"
+
+
+def record_public_aggregate(
+    conn: sqlite3.Connection,
+    target: Mapping[str, Any],
+    *,
+    fetched_at: str,
+    groups: list[dict[str, Any]],
+    content_hash: str,
+    source_url: str,
+    previous_id: int | None,
+) -> tuple[int, bool]:
+    """Append the public ALL group without modifying the complete target or its clock."""
+    if (
+        target.get("premium") != 0
+        or target.get("rank") != "bronze_gold"
+        or target.get("initiative") != "all"
+        or len(groups) != 1
+        or groups[0].get("opponent_class") != ALL_OPPONENTS
+        or not groups[0].get("cards")
+    ):
+        raise ValueError("invalid public mulligan dimensions")
+    with conn:
+        basis = conn.execute(
+            f"""SELECT latest_snapshot_id, last_success_at FROM {TARGETS}
+                WHERE id=? AND active=1 AND premium=0 AND rank='bronze_gold'
+                  AND initiative='all' AND deck_id=? AND format=? AND period=?""",
+            (target["id"], target["deck_id"], target["format"], target["period"]),
+        ).fetchone()
+        if (
+            not basis
+            or basis[0] != target.get("latest_snapshot_id")
+            or basis[1] != target.get("last_success_at")
+            or not has_opponent_groups(conn, basis[0])
+        ):
+            raise ValueError("mulligan breakdown changed before publication")
+        if (
+            previous_id is not None
+            and conn.execute(
+                f"""SELECT 1 FROM {SNAPSHOTS}
+                WHERE id=? AND target_id=? AND backend=? AND content_hash=?
+                  AND groups_total=1 AND rows_total>0""",
+                (previous_id, target["id"], PUBLIC_AGGREGATE_BACKEND, content_hash),
+            ).fetchone()
+        ):
+            return previous_id, False
+        return _insert_snapshot(
+            conn,
+            target,
+            fetched_at=fetched_at,
+            groups=groups,
+            content_hash=content_hash,
+            source_url=source_url,
+            backend=PUBLIC_AGGREGATE_BACKEND,
+            request_credits=0,
+        ), True
+
+
 def record_success(
     conn: sqlite3.Connection,
     target: Mapping[str, Any],
@@ -387,6 +531,7 @@ def record_success(
     backend: str,
     request_credits: int,
     state: str,
+    resume_full: bool = False,
 ) -> tuple[int | None, bool]:
     """Store one valid response; an unchanged response only refreshes the target.
 
@@ -419,8 +564,11 @@ def record_success(
                 (state, fetched_at, fetched_at, fetched_at, target_id),
             )
             return None, True
+        # A restored full response supersedes the last public observation,
+        # even if it matches the full sample from before the interruption.
         if not groups or (
-            latest_id is not None
+            not resume_full
+            and latest_id is not None
             and latest_content_hash(conn, latest_id) == content_hash
         ):
             conn.execute(
@@ -433,69 +581,15 @@ def record_success(
                 (state, fetched_at, fetched_at, games, target_id),
             )
             return (int(latest_id) if latest_id is not None else None), False
-        cursor = conn.execute(
-            f"""
-            INSERT INTO {SNAPSHOTS} (
-                target_id, deck_id, format, rank, initiative, period, fetched_at, games,
-                base_winrate, scope, as_of, groups_total, rows_total, content_hash,
-                source_url, backend, request_credits
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                target_id,
-                target["deck_id"],
-                target["format"],
-                target["rank"],
-                target["initiative"],
-                target["period"],
-                fetched_at,
-                games,
-                overall.get("base_winrate"),
-                overall.get("scope"),
-                overall.get("as_of"),
-                len(groups),
-                sum(len(group["cards"]) for group in groups),
-                content_hash,
-                source_url,
-                backend,
-                int(request_credits or 0),
-            ),
-        )
-        snapshot_id = int(cursor.lastrowid)
-        conn.executemany(
-            f"""
-            INSERT INTO {GROUPS} (snapshot_id, opponent_class, {", ".join(GROUP_FIELDS)})
-            VALUES (?, ?, {", ".join("?" for _ in GROUP_FIELDS)})
-            """,
-            [
-                (
-                    snapshot_id,
-                    group["opponent_class"],
-                    *(group.get(field) for field in GROUP_FIELDS),
-                )
-                for group in groups
-            ],
-        )
-        conn.executemany(
-            f"""
-            INSERT INTO {CARDS} (
-                snapshot_id, opponent_class, position, dbf_id, card_id, card_name,
-                {", ".join(CARD_FIELDS)}
-            ) VALUES (?, ?, ?, ?, ?, ?, {", ".join("?" for _ in CARD_FIELDS)})
-            """,
-            [
-                (
-                    snapshot_id,
-                    group["opponent_class"],
-                    position,
-                    card["dbf_id"],
-                    card.get("card_id"),
-                    card.get("card_name"),
-                    *(card.get(field) for field in CARD_FIELDS),
-                )
-                for group in groups
-                for position, card in enumerate(group["cards"])
-            ],
+        snapshot_id = _insert_snapshot(
+            conn,
+            target,
+            fetched_at=fetched_at,
+            groups=groups,
+            content_hash=content_hash,
+            source_url=source_url,
+            backend=backend,
+            request_credits=request_credits,
         )
         conn.execute(
             f"""
@@ -598,6 +692,7 @@ def prune(
     now: datetime,
     snapshot_days: int,
     run_days: int = 90,
+    public_snapshot_ids: Iterable[int] = (),
 ) -> dict[str, int]:
     """Drop old non-latest snapshots and their rows; latest data never ages out."""
 
@@ -615,6 +710,10 @@ def prune(
               )
             """,
             (cutoff,),
+        )
+        conn.executemany(
+            "DELETE FROM temp.hsreplay_mulligan_expired WHERE id=?",
+            ((key,) for key in public_snapshot_ids),
         )
         expired = "(SELECT id FROM temp.hsreplay_mulligan_expired)"
         cards = conn.execute(
@@ -669,6 +768,20 @@ def snapshot(conn: sqlite3.Connection, snapshot_id: int) -> dict[str, Any] | Non
     return dict(row) if row else None
 
 
+def public_snapshot(conn: sqlite3.Connection, snapshot_id: int) -> dict[str, Any] | None:
+    """Reject an incompletely copied supplement before selecting it over the primary."""
+    row = conn.execute(
+        f"""SELECT s.* FROM {SNAPSHOTS} s
+            WHERE s.id=? AND s.backend=?
+              AND EXISTS (SELECT 1 FROM {GROUPS} g
+                          WHERE g.snapshot_id=s.id AND g.opponent_class='ALL')
+              AND s.rows_total=(SELECT COUNT(*) FROM {CARDS} c
+                                WHERE c.snapshot_id=s.id AND c.opponent_class='ALL')""",
+        (snapshot_id, PUBLIC_AGGREGATE_BACKEND),
+    ).fetchone()
+    return dict(row) if row else None
+
+
 def _strip(row: sqlite3.Row) -> dict[str, Any]:
     item = dict(row)
     item.pop("id", None)
@@ -718,7 +831,7 @@ def deck_info(
 
 
 def target_snapshots(
-    conn: sqlite3.Connection, target_id: int, *, limit: int
+    conn: sqlite3.Connection, target_id: int, *, limit: int, public_through: int = 0
 ) -> list[dict[str, Any]]:
     return [
         dict(row)
@@ -726,9 +839,9 @@ def target_snapshots(
             f"""
             SELECT id, fetched_at, games, base_winrate, scope, as_of, groups_total,
                    rows_total, backend FROM {SNAPSHOTS}
-            WHERE target_id = ? ORDER BY id DESC LIMIT ?
+            WHERE target_id = ? AND (id <= ? OR backend <> ?) ORDER BY id DESC LIMIT ?
             """,
-            (target_id, limit),
+            (target_id, public_through, PUBLIC_AGGREGATE_BACKEND, limit),
         )
     ]
 
@@ -740,6 +853,7 @@ def card_history(
     card: str,
     opponent_class: str,
     limit: int,
+    public_through: int = 0,
 ) -> dict[int, dict[str, Any]]:
     """The named card's row in each of the target's newest snapshots."""
 
@@ -748,7 +862,8 @@ def card_history(
         f"""
         SELECT c.* FROM {CARDS} AS c
         JOIN (
-            SELECT id FROM {SNAPSHOTS} WHERE target_id = ? ORDER BY id DESC LIMIT ?
+            SELECT id FROM {SNAPSHOTS} WHERE target_id = ? AND (id <= ? OR backend <> ?)
+            ORDER BY id DESC LIMIT ?
         ) AS s ON s.id = c.snapshot_id
         WHERE c.opponent_class = ? AND {
             "c.dbf_id = ?"
@@ -756,9 +871,8 @@ def card_history(
             else "(c.card_id = ? OR lower(c.card_name) = lower(?))"
         }
         """,
-        (target_id, limit, opponent_class, int(card))
-        if digits
-        else (target_id, limit, opponent_class, card, card),
+        (target_id, public_through, PUBLIC_AGGREGATE_BACKEND, limit,
+         opponent_class, *((int(card),) if digits else (card, card))),
     )
     history: dict[int, dict[str, Any]] = {}
     for row in rows:
