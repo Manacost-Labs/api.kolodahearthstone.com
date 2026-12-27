@@ -1024,3 +1024,35 @@ def test_choices_conditional_read_follows_the_age_of_this_slice(client, monkeypa
     latest = client.head(path, params=params, headers={"If-None-Match": later.headers["etag"]})
     assert latest.status_code == 304 and not recent.content and not latest.content
     assert latest.headers["cache-control"] == "no-cache"
+
+
+def test_choice_reports_describe_a_real_access_block_and_a_subsequent_hold(
+    isolated, base, monkeypatch,
+):
+    from app import phoenix_account_pause
+    from app.storage import load_status
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+
+    async def alert(source_id, state, detail, url):
+        isolated.append(state)
+
+    monkeypatch.setattr("app.fetcher.send_telegram_alert", alert)
+    fake = FakeHsReplay(account=FetchResult("denied", status=403, stop_reason="phoenix_challenge_confirmed"))
+    result = _refresh(base, fake)
+    assert isolated == ["premium_access_blocked"]
+    assert result["premium_session"]["failure_reason_code"] == "access_blocked"
+    posted = load_status(choices.SOURCE_ID)
+    assert "PREMIUM SESSION DENIED" not in posted["detail"]
+    assert "login" not in posted["detail"]
+    previous = choices.premium_session_from_run(choices._read(store.latest_finished_run))
+    assert previous["http_status"] == 403
+    phoenix_account_pause.remember("account_challenge_pause", "2600")
+    next_ = _refresh(base, fake, now=NOW + timedelta(days=9))
+    assert next_["account_probe_skipped"] is True
+    assert isolated == ["premium_access_blocked"]
+    current = choices.premium_session_from_run(choices._read(store.latest_finished_run))
+    assert current["checked_at"] == previous["checked_at"]
+    assert current["local_hold"] is True and current.get("http_status") is None
+    assert current["failure_reason_code"] == "access_blocked"
+    assert "PREMIUM SESSION DENIED" not in load_status(choices.SOURCE_ID)["detail"]

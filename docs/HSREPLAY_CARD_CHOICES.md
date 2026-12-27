@@ -166,4 +166,8 @@ SQLite (`hs_parses.db`): `hsreplay_card_choice_targets` (состояние це
   (те же поля карты + `has_stats`, `popularity`, `win_rate`; `has_stats: false`
   — «мало данных»), `tiers[]` (Добыча: `tier`, `cards[]`).
 - `available[]` — какие формат/ранг собраны для карты.
-- `premium_session` — статус сессии HSReplay последнего запуска.
+- `premium_session` — результат проверки аккаунта. Поля совпадают с
+  [полями в отчёте муллигана](HSREPLAY_MULLIGAN.md). При блокировке
+  `failure_reason_code=access_blocked`, при пропуске из-за паузы
+  `local_hold=true`, а `http_status` равен `null`. При доступных данных
+  сохраняются исходные даты статистики.

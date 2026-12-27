@@ -175,6 +175,11 @@ class BatchStop:
         return error
 
 
+ACCOUNT_FAILURES = frozenset({
+    "access_blocked", "authentication", "rate_limited", "upstream_5xx",
+    "transport", "unavailable", "contract",
+})
+
 _BATCH_FAILURES = {
     **{f"phoenix_{value}": "transport" for value in STOP_REASONS},
     **{f"phoenix_{value}": "access_blocked" for value in CHALLENGES},
@@ -289,8 +294,9 @@ def pipeline_fields(
         premium = result.get("premium_session")
         if isinstance(premium, Mapping):
             failure = premium.get("failure_reason_code")
-            if failure in ("access_blocked", "authentication", "rate_limited", "upstream_5xx",
-                           "transport", "unavailable", "contract"):
+            if premium.get("http_status") == 403 and not premium.get("local_hold"):
+                fields["failure_reason_code"] = "access_blocked"
+            elif isinstance(failure, str) and failure in ACCOUNT_FAILURES:
                 fields["failure_reason_code"] = failure
             elif premium.get("state") in ("denied", "not_premium", "missing_session"):
                 fields["failure_reason_code"] = "authentication"

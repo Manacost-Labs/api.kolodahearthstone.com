@@ -688,6 +688,23 @@ def test_graphql_reports_a_rejected_premium_session(monkeypatch, client) -> None
     assert error["extensions"]["code"] == "PREMIUM_SESSION_UNAVAILABLE"
     assert error["extensions"]["premiumSession"]["state"] == "denied"
 
+    for fields, outcome in (
+        ({"http_status": 403}, "blocked"),
+        ({"local_hold": True, "http_status": None}, "paused"),
+    ):
+        view = mulligan.premium_session_from_run({
+            "detail": {"premium": {"state": "denied", "failure_reason_code": "access_blocked", **fields}},
+        })
+        found["premium_session"] = view
+        response = client.post(
+            "/v1/",
+            json={"query": f'{{ hsreplayMulligan(deck: "{DECK}", initiative: "coin") }}'},
+            follow_redirects=True,
+        )
+        error = response.json()["errors"][0]
+        assert error["extensions"]["premiumSession"] == view
+        assert outcome in error["message"]
+
 
 # --- PostgreSQL mirror and timer contracts ---------------------------------------------
 
@@ -2042,3 +2059,46 @@ def test_future_mulligan_checks_are_stale_and_respect_an_existing_backoff():
     target["last_success_at"] = (NOW - timedelta(hours=hours)).isoformat()
     assert not mulligan.target_is_stale(target, NOW)
     assert mulligan.target_is_stale(target, NOW + timedelta(seconds=1))
+
+
+@pytest.mark.parametrize(
+    "status,kind,label", [(403, "access_blocked", "premium_access_blocked"),
+                            (401, "authentication", mulligan.PREMIUM_ALERT_STATE)],
+)
+def test_observed_denial_in_mulligan_coverage_and_alerts(isolated, monkeypatch, status, kind, label):
+    from app.storage import load_status
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    result = _refresh(FakeHsReplay(account=FetchResult(
+        "denied", status=status, stop_reason="phoenix_access_denied",
+    )))
+    assert result["account_probe_skipped"] is False
+    assert [state for state, _ in isolated] == [label]
+    view = mulligan.premium_status()
+    assert view["http_status"] == status and view["failure_reason_code"] == kind
+    assert view["checked_at"] == result["premium_session"]["checked_at"]
+    stored = load_status(mulligan.SOURCE_ID)
+    if status == 403:
+        assert "PREMIUM SESSION DENIED" not in stored["detail"]
+        assert "login" not in stored["detail"]
+    from app.main import app
+
+    client = TestClient(app)
+    premium = client.get(
+        "/v1/hsreplay/mulligan",
+        params={"deck": DECK, "rank": "bronze_gold", "initiative": "coin"},
+    )
+    assert premium.status_code == 503
+    assert premium.json()["detail"]["premium_session"] == view
+    if status == 403:
+        assert "session is not working" not in premium.text
+    for path, query in (("coverage", {}), ("", {"deck": DECK, "rank": "bronze_gold"})):
+        url = "/v1/hsreplay/mulligan" + ("/" + path if path else "")
+        response = client.get(url, params=query)
+        assert response.status_code == 200 and response.json()["data"]["premium_session"] == view
+    later = _refresh(FakeHsReplay(account=FetchResult(
+        "error", status=429, stop_reason="phoenix_rate_limited",
+    )), now=NOW + timedelta(days=1))
+    assert later["premium_session"]["retained_denial"]
+    assert [state for state, _ in isolated] == [label]
+    assert mulligan.premium_status()["http_status"] == 429

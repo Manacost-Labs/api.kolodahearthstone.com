@@ -565,3 +565,105 @@ def test_a_failed_cleanup_cannot_trigger_an_extra_account_request(local, monkeyp
     assert asyncio.run(phoenix.replay(m.ACCOUNT_API, "fixture")).status_code == 200
     assert pause.current() is None
     assert get.await_count == 1
+
+
+@pytest.mark.parametrize(
+    "http,kind",
+    [(403, "access_blocked"), (401, "authentication"), (429, "rate_limited"),
+     (200, "access_blocked"), (503, "upstream_5xx"), (None, "transport"), (None, "contract")],
+)
+def test_account_report_preserves_the_observed_outcome_without_private_fields(http, kind):
+    record = {
+        "state": "denied" if http in {401, 403} else "unknown", "checked_at": "seen",
+        "detail": "public note", "http_status": http, "failure_reason_code": kind,
+        "debug": "not for publication", "extra": ["private"],
+    }
+    read = m.premium_session_from_run({"detail": {"premium": record}})
+    assert read["failure_reason_code"] == kind and read.get("http_status") == http
+    assert read["checked_at"] == "seen"
+    assert "private" not in repr(read) and "debug" not in read and "local_hold" not in read
+    assert record["extra"] == ["private"]
+
+
+@pytest.mark.parametrize("value", [90, 600, True, 403.0, "403", ["raw"], {}, None])
+def test_account_report_drops_untrusted_http_and_failure_fields(value):
+    record = {
+        "state": "unknown", "checked_at": "seen", "detail": "pending", "local_hold": "true",
+        "http_status": value, "failure_reason_code": value,
+    }
+    read = m.premium_session_from_run({"detail": {"premium": record}})
+    assert read == {"state": "unknown", "checked_at": "seen", "detail": "pending"}
+
+
+@pytest.mark.parametrize("field", [1, [], ["broken"], "bad input", None])
+def test_account_damaged_projection_cannot_turn_into_a_positive_check(field):
+    bad = {"finished_at": "now", "premium_state": "ok", "detail": {"premium": field}}
+    answer = m.premium_session_from_run(bad)
+    assert answer["state"] == "unknown" and answer["checked_at"] is None
+    if field is not None:
+        answer = m.premium_session_from_run({**bad, "detail": field})
+        assert answer["state"] == "unknown" and answer["checked_at"] is None
+    legacy = m.premium_session_from_run({"finished_at": "then", "premium_state": "ok"})
+    assert legacy == {"state": "ok", "checked_at": "then", "detail": None}
+
+
+@pytest.mark.parametrize("reason", sorted(phoenix.account_pause.HOLD_REASONS))
+def test_deferred_account_report_distinguishes_pause_and_observation(reason):
+    fields = m._deferred_account(f"phoenix_{reason}")
+    fields.update(state="denied", checked_at="prior", http_status=403)
+    result = m.premium_session_from_run({"detail": {"premium": fields}})
+    assert result["local_hold"] is True and result["checked_at"] == "prior"
+    assert result.get("http_status") is None
+    assert result["failure_reason_code"] == fields["failure_reason_code"]
+    legacy = {"detail": {"premium": {
+        "state": "denied", "checked_at": "not-an-observation",
+        "detail": f"HSReplay account check: phoenix_{reason}",
+    }}}
+    old = m.premium_session_from_run(legacy)
+    assert old["local_hold"] and old.get("http_status") is None
+    assert old["checked_at"] is None and old["state"] == "unknown"
+    assert old["failure_reason_code"] == fields["failure_reason_code"]
+
+
+@pytest.mark.parametrize("state", ["denied", "unknown"])
+@pytest.mark.parametrize("by_class", [True, False])
+def test_access_block_is_distinct_from_an_invalid_login(state, by_class):
+    observed = {"state": state, "detail": "public note", "failure_reason_code": "access_blocked"}
+    if state == "unknown":
+        observed["local_hold"] = True
+    else:
+        observed["http_status"] = 403
+    target = {"premium": not by_class, "state": "pending"}
+    selector = m.Selector("deck", "standard", "legend", opponent_class="MAGE")
+    found = {"premium_session": observed, "target": target, "snapshot": {"id": 2} if by_class else None}
+    with pytest.raises(m.SliceUnavailable) as err:
+        m.resolve_slice(found, selector)
+    assert err.value.status == 503
+    assert err.value.premium_session == observed
+    assert "access" in err.value.detail.lower() and "premium" in err.value.detail.lower()
+    assert "session is not working" not in err.value.detail and "login" not in err.value.detail
+    assert ("paused" in err.value.detail) == (state == "unknown")
+
+
+def test_retained_denial_separates_last_account_time_from_new_inconclusive_check():
+    prior = {"state": "denied", "checked_at": "prior", "detail": "previous refusal"}
+    for stamp in ("first", "next"):
+        current = {"state": "unknown", "checked_at": stamp, "detail": "inconclusive",
+                   "failure_reason_code": "rate_limited", "http_status": 429}
+        prior = m.keep_known_denial(current, prior)
+        view = m.premium_session_from_run({"detail": {"premium": prior}})
+        assert view["checked_at"] == "prior" and view["attempted_at"] == stamp
+        assert view["failure_reason_code"] == "rate_limited" and view["http_status"] == 429
+        assert view["retained_denial"] is True
+    now = m.keep_known_denial(m._deferred_account("phoenix_account_rate_pause"), prior)
+    assert now["checked_at"] == "prior" and "attempted_at" not in now
+    assert now["http_status"] is None and now["local_hold"]
+
+
+@pytest.mark.parametrize("code,cause", [(401, "authentication"), (403, "access_blocked")])
+def test_legacy_fetch_result_without_stop_label_has_an_explicit_observed_cause(local, code, cause):
+    result = m.FetchResult("denied", status=code)
+    read = asyncio.run(m.probe_premium(AsyncMock(return_value=result)))
+    assert read["http_status"] == code and read["failure_reason_code"] == cause
+    if code == 403:
+        assert "login" not in read["detail"]

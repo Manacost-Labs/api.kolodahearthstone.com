@@ -1003,10 +1003,13 @@ curl -s "https://api.kolodahearthstone.com/v1/hsguru/streamers?days=0&limit=1&de
 необязательно), `rank` (`legend`, `diamond_4to1`, `diamond`, `bronze_gold`),
 `initiative` (`all`, `first`, `coin`), `period` (`last_30_days`,
 `current_patch`, `current_expansion`), `opponent_class` (`any` или класс
-заглавными буквами). Несобранный срез — `404`. Премиум-срез, который нельзя
-собрать или отдать из-за отказа HSReplay в сессии (401/403, аккаунт без
-премиума, нет cookie), — `503` с `detail.premium_session`; пустой ответ
-молча не отдаётся. Если у колоды в срезе нет игр (HSReplay 204), ответ `200`
+заглавными буквами). Несобранный срез — `404`. При недоступности премиум-среза
+из-за блокировки или паузы API возвращает `503` с `detail.premium_session`.
+В выдаче муллигана и выбора карт `premium_session` сохраняет отдельно код
+ответа HSReplay (`http_status`), причину (`failure_reason_code`) и признак
+локальной паузы (`local_hold`), если они известны. Код 403 означает
+`access_blocked` и не подтверждает ошибку входа. Трактовка времени повторной
+проверки приведена в [описании муллигана](HSREPLAY_MULLIGAN.md). Если у колоды в срезе нет игр (HSReplay 204), ответ `200`
 с `no_data: true` и пустым `rows`.
 
 ```bash

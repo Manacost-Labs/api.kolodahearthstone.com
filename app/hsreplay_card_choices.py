@@ -50,7 +50,9 @@ from .hsreplay_mulligan import (
     _retry_after,
     _utc_day_start,
     keep_known_denial,
+    premium_alert_state,
     premium_session_from_run,
+    premium_status_note,
     probe_premium,
 )
 from .resource_locks import ResourceLocked, ResourceLockSet
@@ -86,7 +88,6 @@ EDGE_VALUES = (0.0, 100.0)
 # "Undervalued": winrate at least this far above the options' average while
 # taken less often than the median option.
 UNDERVALUED_WINRATE_MARGIN = 1.0
-PREMIUM_ALERT_STATE = "premium_auth_failed"
 
 
 def _env_int(
@@ -430,12 +431,12 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-async def _alert_premium(detail: str) -> None:
+async def _alert_premium(state: str, detail: str) -> None:
     try:
         from .fetcher import send_telegram_alert
 
         await send_telegram_alert(
-            SOURCE_ID, PREMIUM_ALERT_STATE, detail, f"{HSREPLAY}/cards/"
+            SOURCE_ID, state, detail, f"{HSREPLAY}/cards/"
         )
     except Exception as exc:  # noqa: BLE001 - an alert must never break the run
         logger.warning("HSReplay card choices alert failed: %s", type(exc).__name__)
@@ -519,8 +520,8 @@ async def _refresh_unlocked(
             or (phoenix.enabled() and premium["state"] != "ok")
         )
         account_skipped = not check_account or bool(premium.get("local_hold"))
-        if not account_skipped and premium["state"] in PREMIUM_BAD_STATES:
-            await _alert_premium(str(premium["detail"]))
+        if not account_skipped and (alert_state := premium_alert_state(premium)):
+            await _alert_premium(alert_state, str(premium["detail"]))
         # Keep all ranks in the plan. Removing premium targets here would
         # deactivate their validated snapshots in the incremental store.
         queue = [
@@ -729,11 +730,7 @@ async def _refresh_unlocked(
             f"{counts['no_data']} without data, {remaining_due} still due, "
             f"stop={stop_reason or 'done'}, "
             f"{phoenix.usage_note(counters['requests'], counters['credits'], credit_cap)}"
-            + (
-                f"; PREMIUM SESSION {premium['state'].upper()}: {premium['detail']}"
-                if restricted
-                else ""
-            )
+            + (premium_status_note(premium) if restricted else "")
         ),
         "premium_session": premium,
         "serving_cached_dataset": not published and bool(previous_dataset),

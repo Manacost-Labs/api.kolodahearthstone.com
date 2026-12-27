@@ -799,6 +799,12 @@ async def probe_premium(fetch: JsonFetcher) -> dict[str, Any]:
                 ),
             }
     if result.outcome == "denied":
+        if result.status in (401, 403):
+            return {
+                "state": "denied", "checked_at": checked_at, "http_status": result.status,
+                "failure_reason_code": "authentication" if result.status == 401 else "access_blocked",
+                "detail": f"HSReplay account check refused (HTTP {result.status})",
+            }
         return {
             "state": "denied",
             "checked_at": checked_at,
@@ -829,16 +835,50 @@ def keep_known_denial(current: dict[str, Any], previous: dict[str, Any]) -> dict
         **current,
         "state": previous["state"],
         "checked_at": previous["checked_at"],
+        "retained_denial": True, "attempted_at": current.get("checked_at"),
         "detail": f"{original[:300]} (kept: {str(current.get('detail') or '')[:300]})",
     }
 
 
-async def _alert_premium(detail: str) -> None:
+def premium_alert_state(observation: Mapping[str, Any]) -> str | None:
+    """A retained denial, a public-only pass or a local hold is not a new account refusal."""
+    if (
+        observation.get("state") not in PREMIUM_BAD_STATES
+        or observation.get("local_hold")
+        or observation.get("retained_denial")
+    ):
+        return None
+    if observation.get("failure_reason_code") == "access_blocked":
+        return "premium_access_blocked"
+    return PREMIUM_ALERT_STATE
+
+
+def premium_status_note(observation: Mapping[str, Any]) -> str:
+    if observation.get("local_hold"):
+        return "; premium account check paused locally"
+    if observation.get("retained_denial"):
+        return "; premium account check inconclusive, previous denial retained"
+    if observation.get("failure_reason_code") == "access_blocked":
+        return "; premium access blocked, subscription not verified"
+    return f"; PREMIUM SESSION {observation['state'].upper()}: {observation['detail']}"
+
+
+def _premium_unavailable(observation: Mapping[str, Any]) -> str:
+    if observation.get("local_hold"):
+        return "HSReplay premium access check paused locally"
+    if observation.get("retained_denial"):
+        return "HSReplay premium access could not be verified; previous denial retained"
+    if observation.get("failure_reason_code") == "access_blocked":
+        return "HSReplay premium access blocked; account and subscription status unconfirmed"
+    return f"HSReplay premium access unavailable ({observation.get('state')})"
+
+
+async def _alert_premium(state: str, detail: str) -> None:
     try:
         from .fetcher import send_telegram_alert
 
         await send_telegram_alert(
-            SOURCE_ID, PREMIUM_ALERT_STATE, detail, f"{HSREPLAY}/decks/"
+            SOURCE_ID, state, detail, f"{HSREPLAY}/decks/"
         )
     except Exception as exc:  # noqa: BLE001 - an alert must never break the run
         logger.warning("HSReplay mulligan premium alert failed: %s", type(exc).__name__)
@@ -1037,9 +1077,9 @@ async def _refresh_unlocked(
         client.include_opponent_groups = phoenix.enabled() and not premium_blocked()
         premium_denials = 0
         premium_ok_in_run = False
-        alerted = premium["state"] in PREMIUM_BAD_STATES
-        if alerted and not account_skipped:
-            await _alert_premium(str(premium["detail"]))
+        alert_state = None if account_skipped else premium_alert_state(premium)
+        if alert_state:
+            await _alert_premium(alert_state, str(premium["detail"]))
 
         if public_only:
             # Operate solely on existing targets. Neither update the deck index
@@ -1330,8 +1370,8 @@ async def _refresh_unlocked(
                 await handle(target, aggregate=separate)
         if not public_only and phoenix.enabled() and premium_blocked() and stop_reason is None:
             stop_reason = "premium_session"
-        if premium["state"] in PREMIUM_BAD_STATES and not alerted:
-            await _alert_premium(str(premium["detail"]))
+        if not account_skipped and not alert_state and (new_alert := premium_alert_state(premium)):
+            await _alert_premium(new_alert, str(premium["detail"]))
         if public_only:
             pruned = {"snapshots": 0, "groups": 0, "cards": 0, "runs": 0}
         else:
@@ -1410,7 +1450,7 @@ async def _refresh_unlocked(
         )
     previous = load_dataset(SOURCE_ID) or {}
     premium_note = "; public totals only" if public_only else (
-        f"; PREMIUM SESSION {premium['state'].upper()}: {premium['detail']}"
+        premium_status_note(premium)
         if premium_blocked()
         else ""
     )
@@ -1546,22 +1586,56 @@ class SliceUnavailable(LookupError):
 
 
 def premium_session_from_run(run: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Expose the current observation, including the difference between HTTP and a local hold."""
     if not run:
         return {"state": "unknown", "checked_at": None, "detail": "no refresh run yet"}
-    premium = (run.get("detail") or {}).get("premium") or {}
-    # Pre-fix runs stamped a local hold as if the account had replied.
-    # No observation timestamp can be recovered from such a record alone.
-    if not premium.get("http_status") and premium.get("detail") in tuple(
-        f"HSReplay account check: phoenix_{reason}" for reason in phoenix.account_pause.HOLD_REASONS
+    invalid = {"state": "unknown", "checked_at": None, "detail": "invalid account observation"}
+    detail = run.get("detail", {})
+    if not isinstance(detail, Mapping):
+        return invalid
+    premium = detail.get("premium", {})
+    if not isinstance(premium, Mapping):
+        return invalid
+    state = premium.get("state", run.get("premium_state", "unknown"))
+    if not isinstance(state, str) or state not in PREMIUM_BAD_STATES | {"ok", "unknown"}:
+        return invalid
+    note = premium.get("detail")
+    if note is not None and not isinstance(note, str):
+        return invalid
+    # Explicit null means there was no check. Only pre-observation rows
+    # may use the run time as a fallback.
+    checked = premium.get("checked_at", run.get("finished_at"))
+    if checked is not None and not isinstance(checked, str):
+        return invalid
+    read: dict[str, Any] = {"state": state, "checked_at": checked, "detail": note}
+    status = premium.get("http_status")
+    if not status:
+        # Legacy holds predate the local_hold flag. The old timestamp
+        # described the skip and is not an account observation.
+        for reason in phoenix.account_pause.HOLD_REASONS:
+            if note == f"HSReplay account check: phoenix_{reason}":
+                return {**_deferred_account(f"phoenix_{reason}"), "detail": note}
+    if premium.get("local_hold") is True:
+        read.update(local_hold=True, http_status=None)
+        if state == "ok":
+            read["state"] = "unknown"
+    else:
+        if type(status) is int and 100 <= status <= 599:
+            read["http_status"] = status
+        if premium.get("retained_denial") is True and state in PREMIUM_BAD_STATES:
+            read["retained_denial"] = True
+            if isinstance(attempted := premium.get("attempted_at"), str):
+                read["attempted_at"] = attempted
+    failure = premium.get("failure_reason_code")
+    if isinstance(failure, str) and failure in phoenix.ACCOUNT_FAILURES:
+        read["failure_reason_code"] = failure
+    if read.get("http_status") == 403:
+        read["failure_reason_code"] = "access_blocked"
+    if read["state"] == "ok" and (
+        read.get("failure_reason_code") or read.get("http_status", 200) != 200
     ):
-        return {"state": "unknown", "checked_at": None, "detail": premium["detail"]}
-    return {
-        "state": premium.get("state") or run.get("premium_state") or "unknown",
-        # Explicit null means the account was not checked, e.g. a public-only
-        # refresh. Fall back only for legacy runs that omitted the field.
-        "checked_at": premium.get("checked_at", run.get("finished_at")),
-        "detail": premium.get("detail"),
-    }
+        read["state"] = "unknown"
+    return read
 
 
 def target_is_stale(target: Mapping[str, Any], now: datetime | None = None) -> bool:
@@ -1682,15 +1756,17 @@ def resolve_slice(
             "This deck slice is not collected; /v1/hsreplay/mulligan/decks lists the "
             "collected decks and /v1/hsreplay/mulligan/slices their slices",
         )
-    premium_bad = premium_session.get("state") in PREMIUM_BAD_STATES
+    premium_bad = (
+        premium_session.get("state") in PREMIUM_BAD_STATES
+        or premium_session.get("local_hold") is True
+        or premium_session.get("failure_reason_code") == "access_blocked"
+    )
     snapshot_row = found.get("snapshot")
     if snapshot_row is None and target.get("state") != "no_data":
         if target["premium"] and premium_bad:
             raise SliceUnavailable(
                 503,
-                "HSReplay premium session is not working "
-                f"({premium_session.get('state')}: {premium_session.get('detail')}); "
-                "premium slices cannot be collected until it is restored",
+                _premium_unavailable(premium_session),
                 premium_session=premium_session,
             )
         if target.get("state") == "processing":
@@ -1718,7 +1794,7 @@ def resolve_slice(
             503 if premium_bad else 404,
             f"The stored snapshot has no {selector.opponent_class} breakdown"
             + (
-                f"; HSReplay premium session is not working ({premium_session.get('state')})"
+                f"; {_premium_unavailable(premium_session)}"
                 if premium_bad
                 else "; HSReplay only splits by opponent class with premium"
             ),
