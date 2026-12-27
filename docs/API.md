@@ -448,12 +448,16 @@ ETag в `If-None-Match`. Когда снимок устаревает или API
 
 ### `GET /api/bg/trinkets`
 
-Публичный endpoint для `bg.kolodahearthstone.ru`: объединяет `hsreplay_battlegrounds_trinkets_lesser` и `hsreplay_battlegrounds_trinkets_greater` и сохраняет варианты одной карты по расе.
+Публичный маршрут для `bg.kolodahearthstone.ru` возвращает выбранный срез и сохраняет варианты одной карты по расе. Для верхнего 1% за семь дней он объединяет `hsreplay_battlegrounds_trinkets_lesser` и `hsreplay_battlegrounds_trinkets_greater`. При фильтрации по одному из двух типов нужен только соответствующий источник. Остальные девять срезов используют по одному общему файлу для обоих типов.
+
+Каждый источник читается по правилам публикации `/datasets/{source_id}`. При закрытии раннего окна ответ переключается на проверенную полную версию. Если отсутствует хотя бы одна нужная часть или данные не проходят проверку, маршрут возвращает HTTP 503 с `Cache-Control: no-store`. Поле `source_fetched_at` содержит даты участвующих публикаций. Поля `fetched_at` и `oldest_fetched_at` показывают последнюю и самую раннюю из этих дат соответственно. Для GET и HEAD значение ETag зависит от фактического ответа, включая выбор версии и фильтры. Проверка `If-None-Match` выполняется после проверки данных.
 
 Query parameters:
 
 | Parameter | Type | Описание |
 | --- | --- | --- |
+| `mmr` | `ALL`, `TOP_50_PERCENT`, `TOP_20_PERCENT`, `TOP_5_PERCENT`, `TOP_1_PERCENT` | Рейтинг. По умолчанию `TOP_1_PERCENT`. |
+| `timeRange` | `CURRENT_BATTLEGROUNDS_PATCH`, `LAST_7_DAYS` | Период. По умолчанию `LAST_7_DAYS`. |
 | `trinket_tier` | `all`, `lesser`, `greater` | Фильтр по малым/большим аксессуарам. По умолчанию `all`. |
 | `active_only` | boolean | Показывать только строки с `pick_rate` или `avg_placement`. По умолчанию `true`. |
 

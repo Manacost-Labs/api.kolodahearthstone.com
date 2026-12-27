@@ -856,12 +856,29 @@ def public_dataset_payload(
     return payload
 
 
-def _trinket_rows_for_api(source_id: str, *, active_only: bool = True) -> list[dict[str, Any]]:
+def _selected_trinkets(source_id: str, now: datetime) -> dict[str, Any]:
+    from .trinket_publication import selected
+
+    dataset = selected(source_id, now=now)
+    if dataset is None:
+        raise HTTPException(
+            status_code=503,
+            detail={"message": "Trinket publication is unavailable", "source_id": source_id},
+            headers=_PUBLICATION_UNAVAILABLE_HEADERS,
+        )
+    return dataset
+
+
+def _trinket_rows_for_api(
+    source_id: str,
+    dataset: dict[str, Any],
+    card_labels: dict[str, dict[str, dict[str, Any]]],
+    *,
+    active_only: bool = True,
+) -> list[dict[str, Any]]:
     from .structured import enrich_trinket_variant_fields
 
-    dataset = load_dataset(source_id) or {}
-    structured = (dataset.get("data") or {}).get("structured") or {}
-    rows = structured.get("trinkets") or []
+    rows = dataset["data"]["structured"]["trinkets"]
     out: list[dict[str, Any]] = []
     for row in rows:
         if not isinstance(row, dict):
@@ -871,15 +888,19 @@ def _trinket_rows_for_api(source_id: str, *, active_only: bool = True) -> list[d
         trinket_type = str(row.get("trinket_tier") or row.get("type") or "").strip()
         if not trinket_type:
             trinket_type = "Lesser" if source_id.endswith("_lesser") else "Greater"
-        item = enrich_trinket_variant_fields(dict(row), trinket_type=trinket_type)
+        item = enrich_trinket_variant_fields(
+            row, trinket_type=trinket_type, card_labels=card_labels
+        )
         item["source_id"] = source_id
         item["source_url"] = SOURCE_BY_ID[source_id].url
         out.append(item)
     return out
 
 
-@app.get("/api/bg/trinkets")
+@app.head("/api/bg/trinkets", include_in_schema=False, response_model=dict)
+@app.get("/api/bg/trinkets", response_model=dict)
 def bg_trinkets(
+    request: Request,
     trinket_tier: str = Query("all", pattern="^(all|lesser|greater)$"),
     active_only: bool = Query(True),
     mmr: str = Query(
@@ -891,15 +912,22 @@ def bg_trinkets(
         alias="timeRange",
         pattern="^(CURRENT_BATTLEGROUNDS_PATCH|LAST_7_DAYS)$",
     ),
-) -> dict[str, Any]:
-    source_ids = list(source_ids_for_trinket_slice(mmr, time_range))
+) -> Response:
+    from .public_cache import slice_response
+    from .trinket_publication import local_card_labels
+    from .trinket_slices import LEGACY_DEFAULT_TRINKET_SOURCE_IDS
+
+    source_ids = source_ids_for_trinket_slice(mmr, time_range)
+    if source_ids == LEGACY_DEFAULT_TRINKET_SOURCE_IDS and trinket_tier != "all":
+        source_ids = tuple(sid for sid in source_ids if sid.endswith("_" + trinket_tier))
+    now = datetime.now(UTC)
     rows: list[dict[str, Any]] = []
-    fetched_at: list[str] = []
+    dates: dict[str, str] = {}
+    labels = local_card_labels()
     for source_id in source_ids:
-        dataset = load_dataset(source_id)
-        if dataset and dataset.get("fetched_at"):
-            fetched_at.append(str(dataset["fetched_at"]))
-        rows.extend(_trinket_rows_for_api(source_id, active_only=active_only))
+        dataset = _selected_trinkets(source_id, now)
+        dates[source_id] = dataset["fetched_at"]
+        rows.extend(_trinket_rows_for_api(source_id, dataset, labels, active_only=active_only))
     if trinket_tier != "all":
         expected_tier = trinket_tier.lower()
         rows = [
@@ -917,7 +945,8 @@ def bg_trinkets(
             row.get("tribe") or "",
         )
     )
-    return {
+    ordered = sorted(dates.values(), key=datetime.fromisoformat)
+    payload = {
         "type": "bg_trinkets",
         "count": len(rows),
         "active_only": active_only,
@@ -928,9 +957,12 @@ def bg_trinkets(
             "games is the minimum integer sample compatible with HSReplay's "
             "rounded placement distribution"
         ),
-        "fetched_at": max(fetched_at) if fetched_at else None,
+        "fetched_at": ordered[-1],
+        "oldest_fetched_at": ordered[0],
+        "source_fetched_at": dates,
         "trinkets": rows,
     }
+    return slice_response(request, payload)
 
 
 @app.get("/system/technologies")
@@ -1412,6 +1444,11 @@ def get_dataset(source_id: str, response: Response, request: Request) -> dict | 
             dataset,
             publication_read=publication_read,
         )
+    if source_id in ACTIVE_TRINKET_SOURCE_IDS:
+        from .public_cache import slice_response
+
+        selected = _selected_trinkets(source_id, datetime.now(UTC))
+        return slice_response(request, public_dataset_payload(source_id, selected))
     if (
         source_id in bg_slice_cache.SOURCE_IDS
         or source_id in {"hsreplay_arena_legendaries", "hsreplay_streamer_decks"}

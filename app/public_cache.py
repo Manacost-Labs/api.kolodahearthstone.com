@@ -68,6 +68,13 @@ def _no_store_path(path: str) -> bool:
 
 
 def _cacheable_path(path: str) -> bool:
+    from .trinket_publication import SOURCE_IDS as trinket_ids
+
+    if path.rstrip("/") == "/api/bg/trinkets" or (
+        path.startswith("/datasets/") and path.removeprefix("/datasets/").rstrip("/") in trinket_ids
+    ):
+        # The public baseline can change while the provisional file stays put.
+        return False
     if path.rstrip("/") in {
         "/api/bg/compositions/screenshot/latest",
         "/api/bg/compositions/screenshot/latest/image",

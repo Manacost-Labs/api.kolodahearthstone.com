@@ -586,15 +586,18 @@ def _canonical_trinket_fields(
     *,
     tribe: str | None,
     tribe_ru: str | None,
+    card_labels: dict[str, dict[str, dict[str, Any]]] | None = None,
 ) -> dict[str, str]:
     if not card_id:
         return {}
     try:
-        card_en = cards_by_id("enUS").get(card_id) or {}
+        en = cards_by_id("enUS") if card_labels is None else card_labels.get("enUS", {})
+        card_en = en.get(card_id) or {}
     except Exception:
         card_en = {}
     try:
-        card_ru = cards_by_id("ruRU").get(card_id) or {}
+        ru = cards_by_id("ruRU") if card_labels is None else card_labels.get("ruRU", {})
+        card_ru = ru.get(card_id) or {}
     except Exception:
         card_ru = {}
 
@@ -624,7 +627,12 @@ def _canonical_trinket_fields(
     return fields
 
 
-def enrich_trinket_variant_fields(row: dict[str, Any], *, trinket_type: str | None = None) -> dict[str, Any]:
+def enrich_trinket_variant_fields(
+    row: dict[str, Any],
+    *,
+    trinket_type: str | None = None,
+    card_labels: dict[str, dict[str, dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
     out = dict(row)
     if trinket_type:
         out.setdefault("type", trinket_type)
@@ -646,6 +654,7 @@ def enrich_trinket_variant_fields(row: dict[str, Any], *, trinket_type: str | No
             card_id,
             tribe=tribe,
             tribe_ru=tribe_ru,
+            card_labels=card_labels,
         )
     )
     out["variant_key"] = trinket_variant_key(out, trinket_type)
