@@ -24,6 +24,20 @@ async def main() -> int:
         return int(ExitCode.DEGRADED)
     if result.get("datasets"):
         return int(ExitCode.DEGRADED)
+    # A verified hold with usable cached compositions is degraded. A new
+    # upstream denial, incompatible cache or missing format is still an error.
+    cached = result.get("cached_compositions")
+    if (
+        result["state"] == "partial"
+        and result.get("stop_reason") in {
+            "phoenix_browser_access_pause", "phoenix_browser_service_pause", "phoenix_paused",
+        }
+        and result.get("local_pause_seconds")
+        and set(result.get("errors", {})) == {"standard_legend"}
+        and isinstance(cached, dict)
+        and set(cached) == {"standard_all", "wild_all"}
+    ):
+        return int(ExitCode.DEGRADED)
     return int(ExitCode.ERROR)
 
 

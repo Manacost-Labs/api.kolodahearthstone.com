@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+import base64
 import os
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from hearthstone.deckstrings import Deck
+
 from . import phoenix_transport as phoenix
 from .hsguru_decks import (
     HSGuruCatalogPartial,
+    _catalog_snapshot,
+    _lookup_key,
+    _minimum_catalog_rows,
     current_hsguru_deck_period,
     hsguru_catalog_period_formats,
     hsguru_catalog_periods,
@@ -92,6 +98,77 @@ def _persisted_all_rank_summary(
     }
 
 
+def _usable_compositions(rows: list[dict[str, Any]], mode: str, period: str) -> bool:
+    """Check the codes used by the rank fallback, independently of any Legend statistics."""
+    if len(rows) < _minimum_catalog_rows(period):
+        return False
+    seen: set[str] = set()
+    for row in rows:
+        code = row.get("deck_code")
+        name = row.get("archetype") or row.get("title")
+        if (
+            str(row.get("format") or "").strip().lower() != mode
+            or row.get("sample_period", period) != period
+            or row.get("sample_rank", "all") != "all"
+            or not isinstance(name, str)
+            or not _lookup_key(name)
+            or not isinstance(code, str)
+            or not 27 <= len(code) <= 4096
+            or code in seen
+        ):
+            return False
+        try:
+            base64.b64decode(code, validate=True)
+            deck = Deck.from_deckstring(code)
+            cards = deck.get_dbf_id_list()
+            if (
+                int(deck.format) != (2 if mode == "standard" else 1)
+                or len(deck.heroes) != 1
+                or not cards
+                or any(i <= 0 or n <= 0 for i, n in cards)
+            ):
+                return False
+        except (ValueError, EOFError, IndexError, TypeError, OverflowError):
+            return False
+        seen.add(code)
+    return True
+
+
+def _cached_compositions(
+    period: str, load_persisted: CatalogDatasetLoader,
+) -> dict[str, dict[str, Any]]:
+    """Only credit current-period all-rank builds still available to the actual catalog reader."""
+    cached = {}
+    for mode in ("standard", "wild"):
+        try:
+            snapshot = _catalog_snapshot(mode, "all", expected_period=period)
+            raw = load_persisted(f"hsguru_deck_catalog_{mode}_all")
+        except (OSError, ValueError, TypeError, OverflowError):
+            return {}
+        if (
+            not snapshot
+            or not isinstance(raw, dict)
+            or raw.get("fetched_at") != snapshot.fetched_at
+            or raw.get("data") != snapshot.rows
+        ):
+            return {}
+        summary = _persisted_all_rank_summary(
+            mode, period, expected_decks=len(snapshot.rows), load_persisted=lambda _, value=raw: value,
+        )
+        if (
+            summary["sample_state"] not in {"complete", "capped", "sparse_post_patch"}
+            or not _usable_compositions(snapshot.rows, mode, period)
+        ):
+            return {}
+        cached[f"{mode}_all"] = {
+            "decks": len(snapshot.rows),
+            "rank": "all",
+            "period": period,
+            "fetched_at": snapshot.fetched_at,
+        }
+    return cached
+
+
 async def refresh_all_deck_catalogs(
     *,
     refresh: CatalogRefresh = refresh_hsguru_deck_catalog,
@@ -151,6 +228,7 @@ async def _refresh_all_deck_catalogs_unlocked(
     errors: dict[str, str] = {}
     continuations: dict[str, dict[str, Any]] = {}
     stop: phoenix.BatchStop | None = None
+    local_pause_seconds = 0
     economy = os.getenv("HS_SCRAPE_DO_ECONOMY", "").strip().lower() in {
         "1",
         "true",
@@ -170,7 +248,7 @@ async def _refresh_all_deck_catalogs_unlocked(
         rank: str,
         period: str,
     ) -> list[dict[str, Any]] | None:
-        nonlocal stop
+        nonlocal stop, local_pause_seconds
         if stop:
             return None
         try:
@@ -206,6 +284,11 @@ async def _refresh_all_deck_catalogs_unlocked(
             return rows
         except Exception as exc:
             stop = phoenix.batch_stop(exc)
+            if (
+                isinstance(exc, phoenix.PhoenixError) and exc.reason == "paused"
+                and exc.local_hold and exc.status_code == 0 and 0 < exc.delay <= 86400
+            ):
+                local_pause_seconds = exc.delay
             errors[key] = _error_summary(exc)
             return None
 
@@ -291,6 +374,17 @@ async def _refresh_all_deck_catalogs_unlocked(
         except Exception as exc:
             errors["archetype_join"] = f"{type(exc).__name__}: {str(exc)[:500]}"
 
+    # A provider-wide local hold stops every slice. No retry or join is safe.
+    # Only the existing all-rank code fallback can remain usable during this pause.
+    cached = {}
+    if (
+        local_pause_seconds
+        and not datasets
+        and not continuations
+        and set(errors) == {"standard_legend"}
+        and run_period == current_period
+    ):
+        cached = _cached_compositions(run_period, load_persisted)
     partial = bool(errors) or any(
         summary.get("deferred_replay_archetypes") for summary in fallbacks.values()
     )
@@ -301,6 +395,8 @@ async def _refresh_all_deck_catalogs_unlocked(
             "failure_reason_code": stop.failure,
             "retryable": stop.retryable,
         } if stop else {}),
+        **({"local_pause_seconds": local_pause_seconds} if local_pause_seconds else {}),
+        **({"cached_compositions": cached} if cached else {}),
         "datasets": datasets,
         "errors": errors,
         "continuations": continuations,
