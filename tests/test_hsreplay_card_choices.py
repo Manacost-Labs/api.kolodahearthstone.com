@@ -681,3 +681,141 @@ def test_valid_choices_keep_exact_ids_and_explicit_empty_responses(
     assert result["published"] and result["changed"] == 1
     assert _rows(store.SNAPSHOTS)[0]["rows_total"] == (9 if outcome == "answer" else 0)
     assert result["no_data"] == int(outcome == "no_data")
+
+
+def test_phoenix_does_not_probe_account_for_fresh_or_only_public_targets(
+    isolated, base, monkeypatch
+):
+    from app.storage import load_status
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    settings = choices.Settings(standard_cards=1, wild_cards=1, ranks=("bronze_gold",))
+    fake = FakeHsReplay(account=FetchResult("denied", status=403))
+    first = _refresh(base, fake, settings=settings)
+    assert first["ok"] and first["published"]
+    assert fake.calls == fake.choice_calls() and len(fake.calls) == 2
+    idle = _refresh(base, fake, settings=settings, now=NOW + timedelta(days=1))
+    assert idle["ok"] and not idle["published"] and idle["requests"] == 0
+    assert len(fake.calls) == 2 and not isolated
+    assert idle["fetched_at"] == first["fetched_at"]
+    assert not load_status(choices.SOURCE_ID).get("failure_reason_code")
+    assert idle["premium_session"]["checked_at"] is None
+
+
+@pytest.mark.parametrize(
+    ("offset", "deadline", "expected"),
+    [
+        (1.2, 1200, True),
+        (10.3, 1200, True),
+        (60, 1200, True),
+        (61, 1200, False),
+        (10, 5, False),
+        (65, 120, False),
+    ],
+)
+def test_one_clock_recheck_catches_weekly_expiry_without_reading_early(
+    isolated, base, monkeypatch, offset, deadline, expected
+):
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    settings = choices.Settings(
+        standard_cards=2, wild_cards=0, deadline_seconds=deadline
+    )
+    first = _refresh(base, FakeHsReplay(), settings=settings)
+    assert first["published"]
+    expires = NOW + timedelta(hours=choices.TTL_HOURS)
+    clock = [expires - timedelta(seconds=offset)]
+    monkeypatch.setattr(choices, "_now", lambda: clock[0])
+    sleeps = []
+
+    async def advance(wait):
+        assert 0 < wait <= 60
+        clock[0] += timedelta(seconds=wait)
+        sleeps.append(wait)
+
+    monkeypatch.setattr(choices.asyncio, "sleep", advance)
+    fake = FakeHsReplay(account=FetchResult("denied", status=403))
+
+    async def read(url):
+        assert clock[0] >= expires, "must not prefetch before TTL"
+        return await fake(url)
+
+    result = _refresh(base, read, settings=settings, now=None)
+    if expected:
+        assert sleeps == [offset]
+        assert result["skipped_premium"] == 2 and result["attempted"] == 2
+        assert result["published"] and result["targets_due_after_run"] == 2
+        assert len(fake.calls) == 3 and fake.calls[0] == ACCOUNT_API
+        for row in _rows(store.TARGETS):
+            assert (
+                row["last_success_at"]
+                == (expires if row["rank"] == "bronze_gold" else NOW).isoformat()
+            )
+    else:
+        assert not sleeps and not fake.calls
+        assert result["ok"] and result["requests"] == result["targets_due"] == 0
+
+
+def test_recheck_respects_backoff_clock_and_frozen_time(isolated, base, monkeypatch):
+    from app.db import get_db_connection
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    assert _refresh(base, FakeHsReplay())["published"]
+    early = NOW + timedelta(weeks=1, seconds=-4)
+    monkeypatch.setattr(choices, "_now", lambda: early)
+
+    async def forbidden(*a, **k):
+        pytest.fail("no wait and no transport expected")
+
+    monkeypatch.setattr(choices.asyncio, "sleep", forbidden)
+    assert _refresh(base, forbidden, now=early)["targets_due"] == 0
+    conn = get_db_connection()
+    try:
+        with conn:
+            conn.execute(
+                f"update {store.TARGETS} set next_attempt_after=?",
+                ((early + timedelta(hours=6)).isoformat(),),
+            )
+    finally:
+        conn.close()
+    assert _refresh(base, forbidden, now=None)["targets_due"] == 0
+
+
+def test_clock_recheck_uses_one_wait_and_skips_blocked_rows(
+    isolated, base, monkeypatch
+):
+    from app.db import get_db_connection
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    assert _refresh(base, FakeHsReplay())["published"]
+    start = NOW + timedelta(weeks=1)
+    clock = [start]
+    monkeypatch.setattr(choices, "_now", lambda: clock[0])
+    waits = []
+
+    async def advance(delay):
+        waits.append(delay)
+        clock[0] += timedelta(seconds=delay)
+
+    monkeypatch.setattr(choices.asyncio, "sleep", advance)
+    conn = get_db_connection()
+    try:
+        with conn:
+            conn.execute(
+                f"update {store.TARGETS} set last_success_at=? where rank='legend'",
+                ((NOW - timedelta(seconds=5)).isoformat(),),
+            )
+            conn.execute(
+                f"update {store.TARGETS} set last_success_at=? where rank='bronze_gold'",
+                ((NOW + timedelta(seconds=10)).isoformat(),),
+            )
+            conn.execute(
+                f"update {store.TARGETS} set next_attempt_after=? where rank='bronze_gold' and dbf_id=?",
+                ((start + timedelta(hours=1)).isoformat(), ILLIDARI_DBF),
+            )
+    finally:
+        conn.close()
+    fake = FakeHsReplay(account=FetchResult("denied", status=403))
+    result = _refresh(base, fake, now=None)
+    assert waits == [10] and result["targets_due"] == 3
+    assert result["attempted"] == 1 and result["skipped_premium"] == 2
+    assert len(fake.calls) == 2 and "card_id=113109" in fake.calls[-1]

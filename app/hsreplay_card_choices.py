@@ -16,10 +16,9 @@ The full pool every card chooses from comes from the card base
 Targets are the most played choice cards of each format (by HSReplay's own
 card table) at each configured rank. A target is due when it was never read,
 when its TTL (one week) expired, or when a patch landed after its last read
-(one day after the patch, so the new numbers have games behind them). Each
-run reads due targets through plain Scrape.do (one credit each, at most five in
-parallel) with the project's HSReplay session, inside per-run and per-UTC-day
-credit caps.
+(one day after the patch, so the new numbers have games behind them).
+Phoenix reads public targets independently and checks the account only for
+due subscriber filters. The legacy transport retains its own credit caps.
 """
 
 from __future__ import annotations
@@ -373,6 +372,34 @@ def due_targets(
     return [target for _, target in scored]
 
 
+def _weekly_expiry_delay(
+    targets: Iterable[Mapping[str, Any]],
+    now: datetime,
+    patch_at: datetime | None,
+    remaining_seconds: float,
+) -> float:
+    """Catch the previous weekly run's seconds of drift without reading early.
+
+    The timer runs once a day. Wait at most once, within one minute and
+    at most half the remaining budget. A backoff never triggers this wait.
+    """
+    maximum = min(60.0, remaining_seconds / 2)
+    delay = 0.0
+    for target in targets:
+        last = _parse_time(target.get("last_success_at"))
+        if last is None or last > now:
+            continue
+        remaining = (timedelta(hours=TTL_HOURS) - (now - last)).total_seconds()
+        if not delay < remaining <= maximum:
+            continue
+        retry = _parse_time(target.get("next_attempt_after"))
+        if retry and retry > now:
+            continue
+        if due_score(target, now, patch_at) is None:
+            delay = remaining
+    return delay
+
+
 def estimate_plan(planned: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     targets = list(planned)
     groups: dict[str, int] = {}
@@ -449,12 +476,24 @@ async def _refresh_unlocked(
                 counters["credits"] += max(0, int(result.credits or 0))
             return result
 
-        premium = await probe_premium(counted)
-        previous = premium_session_from_run(store.latest_finished_run(conn))
-        premium = keep_known_denial(premium, previous)
         planned = plan_targets(card_base, settings, times_played=times_played)
         store.sync_targets(conn, planned, planned_at=started_at)
-        due = due_targets(store.active_targets(conn), started, patch)
+        active = store.active_targets(conn)
+        if phoenix.enabled() and now is None and credit_cap > 0:
+            delay = _weekly_expiry_delay(active, clock(), patch, deadline - loop.time())
+            if delay:
+                await asyncio.sleep(delay)
+        due = due_targets(active, clock(), patch)
+        previous = premium_session_from_run(store.latest_finished_run(conn))
+        check_account = not phoenix.enabled() or any(
+            target["rank"] != FREE_RANK for target in due
+        )
+        if check_account:
+            premium = keep_known_denial(await probe_premium(counted), previous)
+        else:
+            # Do not probe a restricted endpoint merely to refresh a public
+            # slice or to record that there was nothing to update.
+            premium = previous
         counts = {
             "attempted": 0,
             "changed": 0,
@@ -465,10 +504,11 @@ async def _refresh_unlocked(
         }
         outcomes: dict[str, int] = {}
         stop_reason: str | None = None
-        restricted = premium["state"] in PREMIUM_BAD_STATES or (
-            phoenix.enabled() and premium["state"] != "ok"
+        restricted = check_account and (
+            premium["state"] in PREMIUM_BAD_STATES
+            or (phoenix.enabled() and premium["state"] != "ok")
         )
-        if premium["state"] in PREMIUM_BAD_STATES:
+        if check_account and premium["state"] in PREMIUM_BAD_STATES:
             await _alert_premium(str(premium["detail"]))
         # Keep all ranks in the plan. Removing premium targets here would
         # deactivate their validated snapshots in the incremental store.
@@ -611,6 +651,7 @@ async def _refresh_unlocked(
             "stop_reason": stop_reason,
             "detail": {
                 "premium": premium,
+                "account_probe_skipped": not check_account,
                 "outcomes": outcomes,
                 "processing": counts["processing"],
                 "skipped_premium": counts["skipped_premium"],
@@ -692,6 +733,7 @@ async def _refresh_unlocked(
         "source_id": SOURCE_ID,
         "fetched_at": status["fetched_at"],
         "premium_session": premium,
+        "account_probe_skipped": not check_account,
         "targets": active_total,
         "targets_with_data": with_data,
         "targets_due": len(due),

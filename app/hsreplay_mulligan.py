@@ -1432,7 +1432,9 @@ def premium_session_from_run(run: Mapping[str, Any] | None) -> dict[str, Any]:
     premium = (run.get("detail") or {}).get("premium") or {}
     return {
         "state": premium.get("state") or run.get("premium_state") or "unknown",
-        "checked_at": premium.get("checked_at") or run.get("finished_at"),
+        # Explicit null means the account was not checked, e.g. a public-only
+        # refresh. Fall back only for legacy runs that omitted the field.
+        "checked_at": premium.get("checked_at", run.get("finished_at")),
         "detail": premium.get("detail"),
     }
 
