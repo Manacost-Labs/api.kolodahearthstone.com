@@ -196,13 +196,29 @@ async def run_once(
         reason_code=reason_code,
         upstream_pending=outcome == "skipped" and reason_code == "unavailable",
     )
+    # The injected time is a frozen clock for reproducible runs. Real jobs
+    # can take minutes. Their retry interval starts when execution ends.
+    finished = moment if now is not None else max(moment, datetime.now(UTC))
+    if finished >= claim.lease_until:
+        # Another worker can already own this chain. The normal lease cleanup
+        # records the expiry. A stale completion cannot publish success here.
+        return WorkerSummary(
+            mode="active",
+            claimed=True,
+            chain_id=claim.chain.chain_id,
+            attempt_id=claim.attempt_id,
+            parser_run_id=execution.parser_run_id,
+            outcome="timed_out",
+            reason_code="timeout",
+            final_state="lease_expired",
+        )
     final_chain = store.finish_attempt(
         attempt_id=claim.attempt_id,
         owner=owner,
         outcome=outcome,
         reason_code=reason_code,
         decision=decision,
-        finished_at=moment,
+        finished_at=finished,
         execution_succeeded=execution_succeeded,
         parser_run_id=execution.parser_run_id,
         paid_requests=execution.paid_requests,
