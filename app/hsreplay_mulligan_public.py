@@ -109,6 +109,56 @@ def public_view(
     )
 
 
+def _valid_response(payload: Any, target: Mapping[str, Any]) -> bool:
+    """Accept the observed ALL envelope. Refuse a different set of filters or damaged cards."""
+    from .hsreplay_mulligan import FORMATS, INITIATIVES, PERIODS, RANKS
+
+    if not isinstance(payload, dict) or set(payload) - {"ALL", "metadata"}:
+        return False
+    if "metadata" in payload:
+        meta = payload["metadata"]
+        if not isinstance(meta, dict):
+            return False
+        if "selected_params" in meta:
+            selected = meta["selected_params"]
+            expected = {
+                "LeagueRankRange": RANKS.get(target.get("rank")),
+                "PlayerInitiative": INITIATIVES.get(target.get("initiative")),
+                "GameType": FORMATS.get(target.get("format")),
+                "TimeRange": PERIODS.get(target.get("period")),
+            }
+            if not isinstance(selected, dict) or any(
+                not value or selected.get(k) != value for k, value in expected.items()
+            ):
+                return False
+            if selected.get("Region", "ALL") != "ALL":
+                return False
+            # Requests address a shortid. HSReplay may instead echo its separate
+            # internal numeric deck_id, which the deck-list endpoint does not expose.
+            shortid = target.get("deck_id")
+            if selected.get("shortid", shortid) != shortid:
+                return False
+            echoed = selected.get("deck_id", shortid)
+            if echoed != shortid and not (
+                isinstance(echoed, (str, int))
+                and str(echoed).isascii()
+                and str(echoed).isdecimal()
+                and not str(shortid).isdecimal()
+            ):
+                return False
+    group = payload.get("ALL")
+    rows = group.get("cards_by_dbf_id") if isinstance(group, dict) else None
+    if not isinstance(rows, list) or not rows:
+        return False
+    seen = set()
+    for row in rows:
+        dbf = row.get("dbf_id") if isinstance(row, dict) else None
+        if type(dbf) is not int or not 0 < dbf <= 2**31 - 1 or dbf in seen:
+            return False
+        seen.add(dbf)
+    return True
+
+
 class Aggregates:
     """Bookkeeping for the public dimension, with its own TTL and failure clock."""
 
@@ -182,10 +232,8 @@ class Aggregates:
         )
         if result.outcome == "ok" and not result.stop_reason:
             try:
-                if not isinstance(result.payload, dict) or set(result.payload) != {
-                    "ALL"
-                }:
-                    raise PayloadRejected("unexpected public group set")
+                if not _valid_response(result.payload, target):
+                    raise PayloadRejected("unexpected public scope or invalid cards")
                 groups = parse_mulligan_payload(result.payload, cards_by_dbf=cards)
                 prior = store.snapshot(conn, target["latest_snapshot_id"])
                 as_of = groups[0].get("as_of")

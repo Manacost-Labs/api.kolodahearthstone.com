@@ -1405,3 +1405,84 @@ def test_public_guide_retry_honours_processing_time_without_touching_primary(
     _refresh(third, now=NOW + timedelta(days=14, hours=3))
     assert len(third.mulligan_calls()) == 3
     assert _full_state() == public_baseline
+
+
+def _public_metadata(**params):
+    result = _public_result()
+    return FetchResult(
+        "ok",
+        payload={
+            "ALL": result.payload["ALL"],
+            "metadata": {
+                **FREE_ALL["metadata"],
+                "selected_params": {
+                    **FREE_ALL["metadata"]["selected_params"],
+                    **params,
+                },
+            },
+        },
+    )
+
+
+def test_public_envelope_accepts_only_the_matching_period(public_baseline):
+    result = _refresh(_only_public(_public_metadata()), now=NOW + timedelta(days=14))
+    counts = result["public_aggregates"]
+    assert (counts["changed"], counts["failed"]) == (1, 2)
+    assert (
+        mulligan.get_mulligan(_public_guide())["scope_of_refresh"] == "public_aggregate"
+    )
+    for period in ("current_expansion", "last_30_days"):
+        assert not mulligan.get_mulligan(_public_guide(period=period)).get(
+            "scope_of_refresh"
+        )
+    assert _full_state() == public_baseline
+
+
+def test_public_selected_filters_and_card_integrity(public_baseline):
+    fake = _only_public(_public_metadata(shortid=DECK))
+    for period in mulligan.PERIODS.values():
+        fake.overrides[("BRONZE_THROUGH_GOLD", "ALL", period)] = [
+            _public_metadata(shortid=DECK, TimeRange=period)
+        ]
+    result = _refresh(fake, now=NOW + timedelta(days=14))
+    assert result["public_aggregates"]["changed"] == 3
+    assert _full_state() == public_baseline
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"GameType": "RANKED_WILD"},
+        {"LeagueRankRange": "LEGEND"},
+        {"PlayerInitiative": "FIRST"},
+        {"Region": "EU"},
+        {"shortid": "DifferentShortId"},
+        {"deck_id": "DifferentShortId"},
+        {"TimeRange": None},
+    ],
+)
+def test_public_selected_params_must_match_the_actual_query(public_baseline, params):
+    run = _refresh(
+        _only_public(_public_metadata(**params)), now=NOW + timedelta(days=14)
+    )
+    assert run["public_aggregates"]["failed"] == 3
+    assert _full_state() == public_baseline
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"dbf_id": 0},
+        None,
+        {"dbf_id": 1.5},
+        {"dbf_id": True},
+        FREE_ALL["ALL"]["cards_by_dbf_id"][0],
+    ],
+)
+def test_corrupt_rows_cannot_advance_public_freshness(public_baseline, extra):
+    result = _public_result()
+    group = result.payload["ALL"]
+    group["cards_by_dbf_id"] = [*group["cards_by_dbf_id"], extra]
+    run = _refresh(_only_public(result), now=NOW + timedelta(days=14))
+    assert run["public_aggregates"]["failed"] == 3
+    assert _full_state() == public_baseline
