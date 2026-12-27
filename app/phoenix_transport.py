@@ -445,13 +445,15 @@ def requires_account(url: str) -> bool:
     return (
         wild_pool
         or bg_analytics
-        # These lists carry subscriber-specific MMR and time filters.
+        # These lists carry subscriber-specific MMR, game mode or time filters.
         # An anonymous response can silently contain the default slice.
         or parts.path.rstrip("/") in {
             "/api/v1/account",
             "/api/v1/battlegrounds/heroes",
             "/api/v1/battlegrounds/duos/heroes",
             "/api/v1/battlegrounds/timewarped",
+            "/api/v1/battlegrounds/trinkets",
+            "/api/v1/arena/card_stats",
         }
         or any(
             rank not in ("BRONZE_THROUGH_GOLD", "BRONZE", "SILVER", "GOLD")

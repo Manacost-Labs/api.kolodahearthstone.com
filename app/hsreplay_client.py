@@ -1294,11 +1294,18 @@ async def _fetch_hsreplay_json_channels(
     key: str,
 ) -> dict[str, Any]:
     errors: list[str] = []
-    channels = (
-        [("direct_unproxied", api_url)]
-        if is_direct_only_candidate_confirmation()
-        else _channel_urls(api_url, source_id=source_id)
-    )
+    if is_direct_only_candidate_confirmation():
+        # Confirmation must stay on the unproxied first-party client. For
+        # account filters its Phoenix wrapper also applies the shared hold
+        # and records the real response. Never send public confirmations
+        # through a browser or enable another channel here.
+        guarded_direct = (
+            phoenix_transport.supports(api_url)
+            and phoenix_transport.requires_account(api_url)
+        )
+        channels = [("phoenix" if guarded_direct else "direct_unproxied", api_url)]
+    else:
+        channels = _channel_urls(api_url, source_id=source_id)
     first_proxy_error: ProxyPaymentRequiredError | None = None
     state = _current_transport_state()
     independent_channel_attempted = False
