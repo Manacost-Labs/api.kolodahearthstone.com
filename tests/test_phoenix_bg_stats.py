@@ -64,16 +64,24 @@ def test_hero_stats_stop_on_account_denial_and_preserve_the_snapshot(
     monkeypatch, status, reason
 ):
     calls = []
-    previous = {"checked_at": "2026-12-01T10:00:00+00:00", "count": 114}
-    snapshots = {
-        s.key: dict(previous, mmr=s.mmr, period=s.period) for s in heroes.DEFAULT_SLICES
-    }
+    with gzip.open(DATA, "rt") as source:
+        rows, bad = heroes.parse_payload(json.load(source))
+    previous = {"checked_at": "2026-12-01T10:00:00+00:00", "count": len(rows)}
+    snapshots = {}
+    for index, spec in enumerate(heroes.DEFAULT_SLICES):
+        sample = [dict(rows[0], pick_rate=float(index)), *rows[1:]]
+        snapshots[spec.key] = dict(
+            previous, mmr=spec.mmr, period=spec.period, stats_level=heroes.STATS_LEVEL,
+            rows=sample, content_hash=heroes.content_hash(sample), rejected_rows=bad,
+        )
+    structured = {"type": heroes.STRUCTURED_TYPE, "slices": snapshots,
+                  "fetched_at": previous["checked_at"]}
     saved = Mock()
     states = []
     monkeypatch.setattr(
         heroes,
         "load_dataset",
-        lambda _: {"data": {"structured": {"slices": snapshots}}},
+        lambda _: {"state": "ok", "fetched_at": previous["checked_at"], "data": {"structured": structured}},
     )
     monkeypatch.setattr(heroes, "save_dataset", saved)
     monkeypatch.setattr(heroes, "save_status", lambda _, row: states.append(row))

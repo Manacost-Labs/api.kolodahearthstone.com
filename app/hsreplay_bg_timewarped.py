@@ -34,6 +34,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
 
+from . import bg_slice_cache
 from .cards_index import cards_by_dbfid, cards_by_id
 from .resource_locks import ResourceLocked, ResourceLockSet
 from . import phoenix_transport as phoenix
@@ -408,16 +409,47 @@ async def _refresh_slice(
     }
 
 
-def _stored_slices(dataset: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
-    structured = ((dataset or {}).get("data") or {}).get("structured") or {}
-    slices = structured.get("slices") if isinstance(structured, Mapping) else None
-    if not isinstance(slices, Mapping):
-        return {}
-    return {
-        str(key): dict(value)
-        for key, value in slices.items()
-        if isinstance(value, Mapping)
-    }
+def _valid_saved(snapshot: dict[str, Any]) -> bool:
+    rows = snapshot["rows"]
+    level = snapshot["stats_level"]
+    if (
+        level not in ("free", "premium")
+        or content_hash(rows) != snapshot["content_hash"]
+        or check_slice(rows, bad=0, premium=level == "premium")
+    ):
+        return False
+    for row in rows:
+        if (
+            parse_row(
+                {
+                    **row,
+                    "timewarped_dbf_id": row["dbf_id"],
+                    "battlegrounds_tech_level": row["tech_level"],
+                    "num_games_played": row["games"],
+                    "avg_final_placement": row["avg_placement"],
+                    "first_place_finishing_rate": row["top1_rate"],
+                    "final_placement_distribution": row["placement_distribution"],
+                }
+            )
+            != row
+        ):
+            return False
+    return True
+
+
+def _stored_slices(
+    dataset: Mapping[str, Any] | None,
+    *,
+    now: datetime | None = None,
+) -> bg_slice_cache.SliceMap:
+    return bg_slice_cache.checked(
+        dataset,
+        source=SOURCE_ID,
+        kind=STRUCTURED_TYPE,
+        now=now or _now(),
+        keys={spec.key for spec in DEFAULT_SLICES},
+        valid=_valid_saved,
+    )
 
 
 GOOD_STATES = frozenset({"stored", "stored_free"})
@@ -426,7 +458,7 @@ GOOD_STATES = frozenset({"stored", "stored_free"})
 async def _refresh_unlocked(
     *, slices: tuple[TimewarpedSlice, ...], fetch: Fetcher, now: datetime | None
 ) -> dict[str, Any]:
-    snapshots = _stored_slices(load_dataset(SOURCE_ID))
+    snapshots = _stored_slices(bg_slice_cache.load(load_dataset, SOURCE_ID), now=now)
     results: list[dict[str, Any]] = []
     published: list[str] = []
     refusal: ScrapeDoBudgetExceeded | phoenix.PhoenixError | None = None
@@ -458,14 +490,7 @@ async def _refresh_unlocked(
         )
 
     finished_at = (now or _now()).isoformat()
-    newest = max(
-        (
-            str(item["checked_at"])
-            for item in snapshots.values()
-            if item.get("checked_at")
-        ),
-        default=None,
-    )
+    newest = bg_slice_cache.newest(snapshots)
     if published:
         save_dataset(
             SOURCE_ID,
@@ -591,21 +616,16 @@ _DATASET_CACHE: dict[str, Any] = {"identity": None, "slices": {}}
 def _published_slices() -> dict[str, dict[str, Any]]:
     """Stored slices, parsed again only when the dataset file is replaced."""
 
-    path = dataset_path(SOURCE_ID)
-    try:
-        stat = path.stat()
-    except OSError:
-        return {}
-    identity = (str(path), stat.st_ino, stat.st_size, stat.st_mtime_ns)
-    if _DATASET_CACHE["identity"] != identity:
-        _DATASET_CACHE["slices"] = _stored_slices(load_dataset(SOURCE_ID))
-        _DATASET_CACHE["identity"] = identity
-    return _DATASET_CACHE["slices"]
+    return bg_slice_cache.published(
+        _DATASET_CACHE,
+        dataset_path(SOURCE_ID),
+        lambda: _stored_slices(bg_slice_cache.load(load_dataset, SOURCE_ID)),
+    )
 
 
 def slice_is_stale(snapshot: Mapping[str, Any], now: datetime | None = None) -> bool:
     age = _age_hours(snapshot.get("checked_at"), now or _now())
-    return age is None or age > STALE_HOURS
+    return age is None or not 0 <= age <= STALE_HOURS
 
 
 def _tags(card: Mapping[str, Any]) -> list[str]:
@@ -691,7 +711,9 @@ def public_row(row: Mapping[str, Any], card: Mapping[str, Any]) -> dict[str, Any
         "games": row["games"],
         "times_offered": row.get("times_offered"),
         "times_chosen": row.get("times_chosen"),
-        "placement_distribution": row.get("placement_distribution"),
+        "placement_distribution": list(row["placement_distribution"])
+        if row.get("placement_distribution") is not None
+        else None,
         "confidence_interval": row.get("confidence_interval"),
     }
 
@@ -789,7 +811,8 @@ def cache_revision(now: datetime | None = None) -> str:
     if not slices:
         return "not-cached"
     parts = [
-        f"{key}={snapshot.get('checked_at')}:{int(slice_is_stale(snapshot, now))}"
+        f"{key}={snapshot['checked_at']}:{snapshot['content_hash']}:"
+        f"{snapshot['stats_level']}:{int(slice_is_stale(snapshot, now))}"
         for key, snapshot in sorted(slices.items())
     ]
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:24]

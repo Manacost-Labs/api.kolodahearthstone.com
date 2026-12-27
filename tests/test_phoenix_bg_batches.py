@@ -1,6 +1,9 @@
 """Refusals stop the affected batch. No source requests or real credentials."""
 
 import asyncio
+import gzip
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -42,9 +45,15 @@ def test_premium_filters_and_explicit_public_endpoints_are_distinct():
 @pytest.mark.parametrize("cached", [False, True])
 def test_timewarped_stops_without_anonymous_retry_or_fake_observation(local, cached):
     slices = tw.DEFAULT_SLICES[:3]
-    old = {s.key: {"checked_at": OBSERVED, "stats_level": "premium", "count": 100} for s in slices}
+    with gzip.open(Path(__file__).parent / "fixtures/hsreplay_bg_timewarped/premium_top50_last7.json.gz", "rt") as source:
+        rows, _ = tw.parse_payload(json.load(source))
+    old = {s.key: {
+        "mmr": s.mmr, "period": s.period, "checked_at": OBSERVED, "stats_level": "premium",
+        "count": len(rows), "content_hash": tw.content_hash(rows), "rows": rows,
+    } for s in slices}
     if cached:
-        save_dataset(tw.SOURCE_ID, {"fetched_at": OBSERVED, "data": {"structured": {"slices": old}}})
+        structured = {"type": tw.STRUCTURED_TYPE, "slices": old, "fetched_at": OBSERVED}
+        save_dataset(tw.SOURCE_ID, {"state": "ok", "fetched_at": OBSERVED, "data": {"structured": structured}})
     fetch = AsyncMock(side_effect=local)
     result = asyncio.run(tw.refresh_bg_timewarped(slices=slices, fetch=fetch))
     fetch.assert_awaited_once()
