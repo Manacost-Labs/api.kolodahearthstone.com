@@ -1060,6 +1060,9 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
         (checkpoint or {}).get("provider_failures_total") or 0
     )
     provider_failures_before_run = provider_failures_total
+    # Reading an existing plan is not progress. A purely local hold must
+    # preserve the saved time and all partial rows of an interrupted run.
+    attempted = False
     provider_failure_budget = (
         max(1, recovery_provider_failure_budget) if checkpoint_recovery else None
     )
@@ -1089,7 +1092,7 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
         async def fetch_guarded() -> tuple[str, dict[str, Any]]:
             nonlocal provider_circuit_kind
             nonlocal provider_circuit_reason
-            nonlocal provider_failures_total, stop, refusal_status
+            nonlocal attempted, provider_failures_total, stop, refusal_status
             async with semaphore:
                 if provider_circuit.is_set():
                     raise HSGuruProviderCircuitOpen(
@@ -1099,8 +1102,10 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
                     fetched_html, fetched_acquisition = await fetch_html(url)
                 except Exception as exc:
                     async with provider_failure_lock:
-                        provider_failures_total += 1
-                        provider_failure_streaks[kind] += 1
+                        if not (isinstance(exc, phoenix.PhoenixError) and exc.local_hold):
+                            attempted = True
+                            provider_failures_total += 1
+                            provider_failure_streaks[kind] += 1
                         if refusal := phoenix.batch_stop(exc):
                             stop = refusal
                             refusal_status = exc.status_code or None
@@ -1128,6 +1133,7 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
                             provider_circuit.set()
                     raise
                 else:
+                    attempted = True
                     async with provider_failure_lock:
                         provider_failure_streaks[kind] = 0
                 return fetched_html, fetched_acquisition
@@ -1385,6 +1391,12 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
     def save_progress_checkpoint() -> None:
         if not checkpoint_enabled:
             return
+        # A partial row can already contain one valid component. Carry it
+        # through a stopped recovery without counting that target as complete.
+        progress = {
+            key: row for key, row in checkpoint_rows.items() if key in target_keys
+        }
+        progress.update(refreshed_by_key)
         save_baseline(
             SOURCE_ID,
             CHECKPOINT_LABEL,
@@ -1403,7 +1415,7 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
                     dict(targets_by_key[key]) for key in sorted(completed_keys)
                 ],
                 "rows": sorted(
-                    refreshed_by_key.values(),
+                    progress.values(),
                     key=lambda row: _target_key(row),
                 ),
                 "negative_cache": negative_cache_rows(),
@@ -1414,7 +1426,8 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
             },
         )
 
-    save_progress_checkpoint()
+    if not checkpoint or checkpoint_rebased:
+        save_progress_checkpoint()
     queue: asyncio.Queue[dict[str, str]] = asyncio.Queue()
     for target in pending_targets:
         queue.put_nowait(target)
@@ -1432,7 +1445,7 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
             if reusable:
                 completed_keys.add(key)
             completed_this_run += 1
-            if completed_this_run % CHECKPOINT_INTERVAL_TARGETS == 0:
+            if attempted and completed_this_run % CHECKPOINT_INTERVAL_TARGETS == 0:
                 save_progress_checkpoint()
             queue.task_done()
 
@@ -1440,7 +1453,8 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
     try:
         await asyncio.gather(*workers)
     except asyncio.CancelledError:
-        save_progress_checkpoint()
+        if attempted:
+            save_progress_checkpoint()
         raise
 
     refresh_complete = (
@@ -1455,7 +1469,7 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
         and completed_this_run == len(pending_targets)
         and completed_keys != target_keys
     )
-    if not refresh_complete:
+    if not refresh_complete and attempted:
         save_progress_checkpoint()
 
     refreshed = list(refreshed_by_key.values())
