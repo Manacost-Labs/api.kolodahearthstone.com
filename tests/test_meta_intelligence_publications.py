@@ -187,3 +187,38 @@ def test_held_matrix_still_breaks_lab_confirmation_without_copying_other_rows(tm
         assert len(verdicts) == 10
         assert all(not row["valid"] and "cached_evidence" in row["reason"] and row["fetched_at"] == at
                    for row in verdicts)
+
+
+def test_aliases_are_normalized_once_per_archetype_and_keep_zero_values():
+    from app.meta_intelligence.snapshots import normalize_archetype
+
+    class MeasuredRow(dict):
+        scans = 0
+
+        def items(self):
+            self.scans += 1
+            return super().items()
+
+    source = MeasuredRow({
+        "Archetype name": "Tempo Mage", "Class": "Mage", "player_class": "different",
+        "Winrate↓": "0", "TOTAL GAMES": "1,002", "Play Rate": "0% (63)",
+    })
+    result = normalize_archetype(source, "2026-07-14T01:00:00+00:00")
+    assert result["archetype"] == "Tempo Mage" and result["class"] == "Mage"
+    assert result["winrate"] == 0 and result["popularity_pct"] == 0
+    assert result["games"] == 1002
+    assert source.scans == 1
+
+
+def test_archetype_field_precedence_and_per_row_isolation():
+    from app.meta_intelligence.snapshots import normalize_archetype
+
+    at = "2026-07-14T01:00:00+00:00"
+    a = {"Archetype": "Alpha", "Archetype_Name": "Beta", "Win Rate": 72, "Winrate↓": 0}
+    b = {"Deck": "Gamma", "Play rate": "12.5% (2,350)", "WIN_RATE": 55.25}
+    first = normalize_archetype(a, at)
+    second = normalize_archetype(b, at)
+    assert first["archetype"] == "Alpha" and first["winrate"] == 0
+    assert second["archetype"] == "Gamma" and second["winrate"] == 55.25
+    assert second["popularity_pct"] == 12.5 and second["games"] == 2350
+    assert normalize_archetype(a, at) == first

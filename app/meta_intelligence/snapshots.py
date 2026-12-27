@@ -10,7 +10,7 @@ from hearthstone.deckstrings import parse_deckstring
 
 from ..source_validators import validate_structured
 from ..source_state import EFFECTIVE_OK_CACHED
-from .models import Settings, canonical, digest, now_iso, number, timestamp
+from .models import Settings, canonical, digest, number, timestamp
 from .store import Store
 
 
@@ -18,9 +18,12 @@ def _key(value: str) -> str:
     return re.sub(r"[^a-z0-9]", "", value.lower())
 
 
-def _field(row: dict, *names: str) -> Any:
-    normalized = {_key(k): v for k, v in row.items()}
-    return next((normalized[_key(n)] for n in names if _key(n) in normalized), None)
+def _field(normalized: dict, *names: str) -> Any:
+    for name in names:
+        key = _key(name)
+        if key in normalized:
+            return normalized[key]
+    return None
 
 
 def _count(value: Any) -> int | None:
@@ -65,16 +68,17 @@ def normalize_deck(row: dict, *, inherited_at: str | None = None) -> dict:
 
 
 def normalize_archetype(row: dict, fetched_at: str) -> dict:
-    pop_raw = _field(row, "popularity_pct", "popularity", "play_rate")
+    fields = {_key(k): v for k, v in row.items()}
+    pop_raw = _field(fields, "popularity_pct", "popularity", "play_rate")
     pop = number(str(pop_raw).split("%", 1)[0].split("(", 1)[0]) if pop_raw is not None else None
-    games = _count(_field(row, "games", "total_games"))
+    games = _count(_field(fields, "games", "total_games"))
     if games is None and pop_raw:
         match = re.search(r"\(([\d,\s]+)\)", str(pop_raw))
         games = _count(match.group(1)) if match else None
     return {
-        "archetype": str(_field(row, "archetype", "archetype_name", "deck", "name") or "").strip(),
-        "class": _field(row, "class", "player_class"),
-        "winrate": number(_field(row, "winrate", "win_rate", "Winrate↓")),
+        "archetype": str(_field(fields, "archetype", "archetype_name", "deck", "name") or "").strip(),
+        "class": _field(fields, "class", "player_class"),
+        "winrate": number(_field(fields, "winrate", "win_rate", "Winrate↓")),
         "popularity_pct": pop, "games": games,
         "decks": [normalize_deck(d, inherited_at=None) for d in row.get("decks", [])],
         "cards": row.get("card_stats", []), "class_matchups": row.get("class_matchups", []),
