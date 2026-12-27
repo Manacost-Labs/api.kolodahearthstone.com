@@ -72,6 +72,7 @@ def _cacheable_path(path: str) -> bool:
             "/datasets/hsguru_meta_matrix",
             "/datasets/hsguru_archetype_analysis",
             "/datasets/hsreplay_arena_legendaries",
+            "/datasets/hsreplay_streamer_decks",
         }
         or path.removeprefix("/datasets/").rstrip("/") in bg_slice_cache.SOURCE_IDS
     ):

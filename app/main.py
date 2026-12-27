@@ -976,6 +976,11 @@ def _diagnostic_document(source_id: str) -> dict[str, Any] | None:
         return None
     if not isinstance(dataset, dict) or not isinstance(dataset.get("data"), (dict, type(None))):
         raise ValueError("Invalid dataset envelope")
+    if source_id == "hsreplay_streamer_decks" and phoenix_transport.enabled():
+        from .hsreplay_streamer_decks import valid_publication
+
+        if not valid_publication(dataset, now=datetime.now(UTC)):
+            raise ValueError("Invalid HSReplay streamer publication")
     if source_id == "hsreplay_arena_legendaries" and phoenix_transport.enabled():
         from .hsreplay_package_publication import valid_snapshot
 
@@ -1320,7 +1325,8 @@ def _validated_snapshot_document(source_id: str, request: Request) -> Response:
     from .public_cache import PUBLIC_CACHE_CONTROL, _etag_matches, build_etag
 
     arena = source_id == "hsreplay_arena_legendaries"
-    label = "Arena package" if arena else "Battlegrounds"
+    streamers = source_id == "hsreplay_streamer_decks"
+    label = "Arena package" if arena else "streamer decks" if streamers else "Battlegrounds"
     unavailable = HTTPException(
         status_code=503,
         detail=f"No validated {label} document is available",
@@ -1341,22 +1347,32 @@ def _validated_snapshot_document(source_id: str, request: Request) -> Response:
             status_code=404, detail="Stable dataset is not available yet",
             headers=_PUBLICATION_UNAVAILABLE_HEADERS,
         )
-    if arena:
+    now = datetime.now(UTC)
+    if streamers:
+        from . import hsreplay_streamer_decks
+
+        valid = hsreplay_streamer_decks.valid_publication(published, now=now)
+    elif arena:
         from .hsreplay_package_publication import valid_snapshot
 
-        valid = valid_snapshot(published, now=datetime.now(UTC))
+        valid = valid_snapshot(published, now=now)
     else:
         valid = bg_slice_cache.valid_document(source_id, published)
     if not valid:
         raise unavailable
     try:
-        document = JSONResponse(public_dataset_payload(source_id, published))
+        payload = public_dataset_payload(source_id, published)
+        if streamers:
+            payload["publication"].update(
+                hsreplay_streamer_decks.publication_details(published, now=now)
+            )
+        document = JSONResponse(payload)
     except (ValueError, TypeError, RecursionError, OverflowError) as exc:
         raise unavailable from exc
     etag = build_etag(
         request.url.path, request.scope.get("query_string") or b"", sha256(document.body).hexdigest()
     )
-    headers = {"Cache-Control": PUBLIC_CACHE_CONTROL, "ETag": etag}
+    headers = {"Cache-Control": "no-cache" if streamers else PUBLIC_CACHE_CONTROL, "ETag": etag}
     if _etag_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=304, headers=headers)
     document.headers.update(headers)
@@ -1397,7 +1413,8 @@ def get_dataset(source_id: str, response: Response, request: Request) -> dict | 
             publication_read=publication_read,
         )
     if (
-        source_id in bg_slice_cache.SOURCE_IDS or source_id == "hsreplay_arena_legendaries"
+        source_id in bg_slice_cache.SOURCE_IDS
+        or source_id in {"hsreplay_arena_legendaries", "hsreplay_streamer_decks"}
     ) and phoenix_transport.enabled():
         return _validated_snapshot_document(source_id, request)
     if (

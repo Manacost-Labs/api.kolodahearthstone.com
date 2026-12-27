@@ -393,6 +393,46 @@ def _usable_snapshot(doc: Any, *, now: datetime) -> bool:
         return False
 
 
+def valid_publication(document: Any, *, now: datetime) -> bool:
+    """Check integrity as of capture, retaining older snapshots for historical reads."""
+    if not isinstance(document, dict):
+        return False
+    observed = _parse_time(document.get("fetched_at"))
+    return (
+        observed is not None
+        and observed <= now
+        and _usable_snapshot(document, now=observed)
+    )
+
+
+def publication_details(document: dict, *, now: datetime) -> dict[str, Any]:
+    """Describe age and fallback separately for the exact document being served."""
+    from .sources import SOURCE_BY_ID
+    from .storage import load_status
+
+    formats = document["data"]["structured"]["formats"].values()
+    observed = _parse_time(document["fetched_at"])
+    times = [observed, *(_parse_time(f.get("fetched_at")) for f in formats if f["rows"])]
+    stale_hours = SOURCE_BY_ID[SOURCE_ID].stale_hours
+    stale = now - min(times) > timedelta(hours=stale_hours)
+    cached = None
+    try:
+        # A concurrent status update cannot re-date an older publication.
+        note = load_status(SOURCE_ID)
+        if (
+            isinstance(note, dict)
+            and note.get("source_id") == SOURCE_ID
+            and note.get("fetched_at") == document["fetched_at"]
+            and type(note.get("serving_cached_dataset")) is bool
+        ):
+            finished = _parse_time(note.get("last_refresh_at"))
+            if finished is not None and observed <= finished <= now:
+                cached = note["serving_cached_dataset"]
+    except (ValueError, RecursionError, OSError):
+        pass
+    return {"stale": stale, "serving_cached_dataset": cached}
+
+
 def _identity(row: Mapping[str, Any]) -> str:
     return row["id"] or f"{row['streamer_login']}:{row['deck_code']}:{row['game_type']}"
 

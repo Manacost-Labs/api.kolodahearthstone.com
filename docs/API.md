@@ -421,6 +421,31 @@ systemctl list-timers hs-data-api-docker-refresh-vicious-syndicate.timer
 systemctl start hs-data-api-docker-refresh-vicious-syndicate.service
 ```
 
+### Колоды стримеров HSReplay
+
+При включённом Phoenix запросы GET и HEAD к `/datasets/hsreplay_streamer_decks`
+возвращают одну проверенную версию. Время в `publication.published_at` и
+`fetched_at` относится к получению данных. Поле `publication.stale` учитывает
+заданный для источника срок актуальности и время каждого непустого формата.
+Поле `publication.serving_cached_dataset` показывает, сохранилось ли содержимое
+всего прежнего файла после ошибки. Значение `null` означает, что состояние
+задания не удалось сопоставить с выбранной версией. Если обновилась только
+часть форматов, смотрите `data.structured.formats.<format>.kept_previous` и
+`fetched_at` для каждого формата. Ошибка поставщика сама по себе не меняет
+возраст исправного снимка.
+
+Для колоды проверяется время последней партии и её принадлежность к 72-часовому
+окну на момент сбора. Более ранняя публикация доступна для чтения с отметкой
+об устаревании. Переносить её в очередной сбор за пределами окна нельзя.
+Если источник отдал непригодное время первой партии, значение `first_played_at`
+пустое и поле `first_played_at_issue` содержит `invalid_time` или
+`after_last_play`. Время последней игры и фактические результаты сохраняются.
+У потасовки допустимы колоды Вольного формата.
+
+Ответ с данными содержит `Cache-Control: no-cache`. Клиент может передать
+ETag в `If-None-Match`. Когда снимок устаревает или API переходит
+на сохранённую копию, ETag меняется даже при неизменном файле. Повреждённая публикация даёт HTTP 503 с `Cache-Control: no-store`.
+
 ### `GET /api/bg/trinkets`
 
 Публичный endpoint для `bg.kolodahearthstone.ru`: объединяет `hsreplay_battlegrounds_trinkets_lesser` и `hsreplay_battlegrounds_trinkets_greater` и сохраняет варианты одной карты по расе.
