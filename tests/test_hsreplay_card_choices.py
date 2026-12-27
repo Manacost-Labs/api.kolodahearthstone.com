@@ -21,7 +21,8 @@ FIXTURES = ROOT / "tests/fixtures/hsreplay_card_choices"
 # Excavate samples) and the live Legend answer for Illidari Studies (2026-10-25).
 CARD_FIXTURE = json.loads((FIXTURES / "cards.json").read_text())
 ILLIDARI_LEGEND = json.loads((FIXTURES / "illidari_studies_legend.json").read_text())
-NOW = datetime(2026, 10, 25, 9, 0, tzinfo=UTC)
+# The saved response is stamped 16:59 UTC. The mock request must not precede it.
+NOW = datetime(2026, 10, 25, 17, 0, tzinfo=UTC)
 ILLIDARI = "CORE_YOP_001"
 ILLIDARI_DBF = 97377
 COSMIC_MANIFESTATIONS = 127159
@@ -835,3 +836,105 @@ def test_clock_recheck_uses_one_wait_and_skips_blocked_rows(
     assert waits == [10] and result["targets_due"] == 3
     assert result["attempted"] == 1 and result["skipped_premium"] == 2
     assert len(fake.calls) == 2 and "card_id=113109" in fake.calls[-1]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "future", "naive", "date_only", "extreme_offset", "other_card_root",
+        "other_format_root_meta", "other_region_series", "other_rank_alias",
+        "bad_root_params", "bad_series_params", "bad_metadata", "duplicate_card_alias",
+    ],
+)
+def test_phoenix_bad_choices_cannot_move_a_good_snapshot(
+    isolated, base, monkeypatch, change,
+):
+    from copy import deepcopy
+
+    from app.storage import load_dataset
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    settings = choices.Settings(standard_cards=1, wild_cards=0, ranks=("bronze_gold",))
+    assert _refresh(base, FakeHsReplay(), settings=settings)["published"]
+    original = _rows(store.TARGETS)[0]
+    dataset = load_dataset(choices.SOURCE_ID)
+    snapshots = _rows(store.SNAPSHOTS)
+    payload = deepcopy(ILLIDARI_LEGEND)
+    next_read = NOW + timedelta(days=8)
+    payload["as_of"] = next_read.isoformat()
+    payload["series"]["data"]["ALL"][0]["win_rate"] = 61.5
+    if change == "future":
+        payload["as_of"] = (next_read + timedelta(microseconds=1)).isoformat()
+    elif change == "naive":
+        payload["as_of"] = next_read.replace(tzinfo=None).isoformat()
+    elif change == "date_only":
+        payload["as_of"] = next_read.date().isoformat()
+    elif change == "extreme_offset":
+        payload["as_of"] = "9999-12-31T23:59:59-05:00"
+    elif change == "other_card_root":
+        payload["selected_params"] = {"card_id": original["dbf_id"] + 1}
+    elif change == "other_format_root_meta":
+        payload["metadata"] = {"selected_params": {"game_type": "RANKED_WILD"}}
+    elif change == "other_region_series":
+        payload["series"]["selected_params"] = {"region": "EU"}
+    elif change == "other_rank_alias":
+        payload["series"]["metadata"] = {"selected_params": {"league_rank_range": "LEGEND"}}
+    elif change == "bad_metadata":
+        payload["metadata"] = []
+    elif change == "bad_root_params":
+        payload["selected_params"] = []
+    elif change == "bad_series_params":
+        payload["series"]["selected_params"] = None
+    elif change == "duplicate_card_alias":
+        payload["series"]["metadata"] = {
+            "selected_params": {"card_id": original["dbf_id"], "cardId": 2}
+        }
+    fake = FakeHsReplay(answers={
+        (original["dbf_id"], "BRONZE_THROUGH_GOLD"): FetchResult("ok", payload=payload)
+    })
+    result = _refresh(base, fake, settings=settings, now=next_read)
+    assert result["failed"] == result["requests"] == 1
+    assert not result["published"] and not result["no_data"]
+    assert _rows(store.SNAPSHOTS) == snapshots
+    target = _rows(store.TARGETS)[0]
+    for key in ("last_success_at", "latest_snapshot_id", "last_changed_at"):
+        assert target[key] == original[key]
+    assert load_dataset(choices.SOURCE_ID) == dataset
+
+
+def test_phoenix_choices_accept_a_source_clock_between_start_and_receipt(
+    isolated, base, monkeypatch,
+):
+    from copy import deepcopy
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    settings = choices.Settings(standard_cards=1, wild_cards=0, ranks=("bronze_gold",))
+    clock = [NOW]
+    monkeypatch.setattr(choices, "_now", lambda: clock[0])
+    payload = deepcopy(ILLIDARI_LEGEND)
+
+    async def read(url):
+        assert url.startswith(choices.CHOICES_API)
+        clock[0] += timedelta(seconds=2)
+        payload["as_of"] = clock[0].astimezone(UTC).isoformat()
+        payload["selected_params"] = {"cardId": ILLIDARI_DBF, "region": "ALL"}
+        payload["series"]["metadata"] = {
+            "selected_params": {"GameType": "RANKED_STANDARD", "LeagueRankRange": "BRONZE_THROUGH_GOLD"}
+        }
+        return FetchResult("ok", payload=payload)
+
+    result = _refresh(base, read, settings=settings, now=None)
+    assert result["published"] and result["changed"] == 1
+    assert _rows(store.TARGETS)[0]["last_success_at"] == clock[0].isoformat()
+    assert _rows(store.SNAPSHOTS)[0]["fetched_at"] == clock[0].isoformat()
+
+
+def test_choice_clock_cannot_look_fresh_in_the_future_or_stall_a_weekly_job():
+    target = {"last_success_at": (NOW + timedelta(seconds=10)).isoformat()}
+    assert choices._target_stale(target, NOW)
+    assert choices.due_score(target, NOW) is not None
+    target["next_attempt_after"] = (NOW + timedelta(seconds=60)).isoformat()
+    assert choices.due_score(target, NOW) is None
+    target["last_success_at"] = (NOW - timedelta(hours=2 * choices.TTL_HOURS)).isoformat()
+    assert not choices._target_stale(target, NOW)
+    assert choices._target_stale(target, NOW + timedelta(seconds=1))

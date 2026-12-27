@@ -177,15 +177,18 @@ def _check_choice_dimensions(
     if target is None:
         return
     expected = {
-        "card_id": str(target["dbf_id"]),
-        "GameType": FORMATS[target["format"]],
-        "LeagueRankRange": RANKS[target["rank"]],
-        "Region": "ALL",
+        "cardid": str(target["dbf_id"]),
+        "gametype": FORMATS[target["format"]],
+        "leaguerankrange": RANKS[target["rank"]],
+        "region": "ALL",
     }
-    # HSReplay can omit the echo entirely. If supplied, it must agree
-    # with the requested card and dimensions before we replace anything.
-    for key, value in expected.items():
-        if key in params and str(params[key]) != value:
+    # The echo is optional. Validate every supplied alias, even when a
+    # second spelling of the same filter already matched.
+    for name, value in params.items():
+        key = str(name).replace("_", "").casefold()
+        if key == "gametypefilter":
+            key = "gametype"
+        if key in expected and str(value) != expected[key]:
             raise PayloadRejected("choices response for a different filter")
 
 
@@ -194,6 +197,7 @@ def parse_choices_payload(
     *,
     cards_by_dbf: Mapping[int, Mapping[str, Any]] | None = None,
     target: Mapping[str, Any] | None = None,
+    observed_at: datetime | None = None,
 ) -> tuple[list[dict[str, Any]], int, str | None]:
     """Validate a choices answer. An explicit no-data response is handled separately."""
 
@@ -202,10 +206,16 @@ def parse_choices_payload(
     rows = data.get("ALL") if isinstance(data, dict) else None
     if not isinstance(rows, list) or not rows:
         raise PayloadRejected("choices payload has no non-empty series.data.ALL list")
-    _check_choice_dimensions(series.get("metadata", {}), target)
+    for section in (payload, series):
+        _check_choice_dimensions(section, target)
+        _check_choice_dimensions(section.get("metadata", {}), target)
     as_of = payload.get("as_of")
-    if not isinstance(as_of, str) or _parse_time(as_of) is None:
-        raise PayloadRejected("invalid choices as_of")
+    try:
+        stamp = datetime.fromisoformat(as_of)
+        if observed_at is not None and (stamp.tzinfo is None or stamp > observed_at):
+            raise ValueError
+    except (TypeError, ValueError, OverflowError):
+        raise PayloadRejected("invalid choices as_of") from None
     lookup = cards_by_dbf or {}
     seen: set[int] = set()
     parsed: list[dict[str, Any]] = []
@@ -340,7 +350,7 @@ def due_score(
     if retry_after is not None and retry_after > now:
         return None
     success = _parse_time(target.get("last_success_at"))
-    if success is None:
+    if success is None or success > now:
         return float("inf")
     if patch_at is not None:
         settled = patch_at + timedelta(hours=PATCH_SETTLE_HOURS)
@@ -536,10 +546,14 @@ async def _refresh_unlocked(
             counts["attempted"] += 1
             outcomes[result.outcome] = outcomes.get(result.outcome, 0) + 1
             if result.outcome in {"ok", "no_data"}:
+                received = clock() if phoenix.enabled() else None
+                if received is not None:
+                    attempted_at = received.isoformat()
                 try:
                     rows, unidentified, as_of = (
                         parse_choices_payload(
-                            result.payload, cards_by_dbf=card_base.by_dbf, target=target
+                            result.payload, cards_by_dbf=card_base.by_dbf,
+                            target=target, observed_at=received,
                         )
                         if result.outcome == "ok"
                         else ([], 0, None)
@@ -861,7 +875,7 @@ def _mark_options(options: list[dict[str, Any]]) -> None:
 
 def _target_stale(target: Mapping[str, Any] | None, now: datetime) -> bool:
     checked = _parse_time((target or {}).get("last_success_at"))
-    if checked is None:
+    if checked is None or checked > now:
         return True
     return (now - checked).total_seconds() / 3600 > 2 * TTL_HOURS
 
