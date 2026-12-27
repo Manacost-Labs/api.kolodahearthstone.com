@@ -123,6 +123,21 @@ def _text(value: Any, limit: int = 120) -> str:
     return str(value).strip()[:limit] if isinstance(value, str) else ""
 
 
+def _first_play(value: Any, last: datetime) -> tuple[str, str | None]:
+    """An unreliable optional start cannot invalidate the games or the last play."""
+    raw = _text(value, 40)
+    if not phoenix.enabled() or value in (None, ""):
+        return raw, None
+    if not isinstance(value, str) or not raw or len(value.strip()) > 40:
+        return "", "invalid_time"
+    first = _parse_time(raw)
+    if first is None:
+        return "", "invalid_time"
+    if first > last:
+        return "", "after_last_play"
+    return raw, None
+
+
 def normalize_row(
     row: Any,
     format_name: str,
@@ -159,6 +174,14 @@ def normalize_row(
     if last_played < now - timedelta(hours=window_hours):
         return None, "outside_window"
 
+    if (
+        phoenix.enabled()
+        and format_name != "brawl"
+        and row.get("format") not in (None, "")
+        and FORMATS.get(_text(row.get("format"), 20)) != format_name
+    ):
+        return None, "invalid_format"
+    first, issue = _first_play(row.get("first_played_at"), last_played)
     size = _int(row.get("games"))
     won = _int(row.get("wins"))
     if phoenix.enabled() and (
@@ -201,7 +224,8 @@ def normalize_row(
             "peak_legend_rank": peak,
             "latest_legend_rank": _legend_rank(row.get("latest_rank")),
             "worst_legend_rank": _legend_rank(row.get("floor_rank")),
-            "first_played_at": _text(row.get("first_played_at"), 40),
+            "first_played_at": first,
+            **({"first_played_at_issue": issue} if issue else {}),
             "last_played_at": last_played.astimezone(UTC)
             .isoformat()
             .replace("+00:00", "Z"),
@@ -209,6 +233,12 @@ def normalize_row(
         },
         "",
     )
+
+
+def _last_play_key(item: dict[str, Any]) -> str:
+    # All normalized times are UTC. A trailing Z sorts after a decimal point,
+    # incorrectly preferring an exact second over a later fractional second.
+    return item["last_played_at"].removesuffix("Z")
 
 
 def normalize_format(
@@ -229,9 +259,9 @@ def normalize_format(
             continue
         key = _identity(row)
         current = kept.get(key)
-        if current is None or row["last_played_at"] > current["last_played_at"]:
+        if current is None or _last_play_key(row) > _last_play_key(current):
             kept[key] = row
-    rows = sorted(kept.values(), key=lambda item: item["last_played_at"], reverse=True)
+    rows = sorted(kept.values(), key=_last_play_key, reverse=True)
     return rows, skipped
 
 
@@ -242,6 +272,29 @@ def _observed(value: Any, *, now: datetime) -> datetime:
     if not stamp.tzinfo or stamp > now or stamp < now - timedelta(hours=WINDOW_HOURS):
         raise ValueError("Invalid streamer observation")
     return stamp
+
+
+def _valid_first(row: dict, last: datetime) -> bool:
+    value = row.get("first_played_at")
+    if not isinstance(value, str):
+        return False
+    if "first_played_at_issue" in row:
+        return not value and row["first_played_at_issue"] in ("after_last_play", "invalid_time")
+    if not value:
+        return True
+    first = _parse_time(value)
+    return first is not None and first <= last
+
+
+def _counts_agree(info: dict) -> bool:
+    raw, skipped = info.get("raw_rows"), info.get("skipped")
+    return (
+        type(raw) is int
+        and isinstance(skipped, dict)
+        and all(type(n) is int and n >= 0 for n in skipped.values())
+        # Duplicate rows can collapse to one deck without being skipped.
+        and raw >= info["rows"] + sum(skipped.values())
+    )
 
 
 def _usable_snapshot(doc: Any, *, now: datetime) -> bool:
@@ -284,6 +337,7 @@ def _usable_snapshot(doc: Any, *, now: datetime) -> bool:
             if info["state"] == SourceState.OK:
                 if (
                     info.get("kept_previous")
+                    or not _counts_agree(info)
                     or info["fetched_at"] != data["fetched_at"]
                 ):
                     return False
@@ -303,6 +357,7 @@ def _usable_snapshot(doc: Any, *, now: datetime) -> bool:
                 key = _identity(row)
                 if (
                     stamp is None
+                    or not _valid_first(row, stamp)
                     or stamp > seen_at + CLOCK_SKEW
                     or stamp < observed - timedelta(hours=WINDOW_HOURS)
                     or not _DECKSTRING_RE.fullmatch(row["deck_code"])
@@ -310,9 +365,14 @@ def _usable_snapshot(doc: Any, *, now: datetime) -> bool:
                     or row["game_type"] != RANKED_GAME_TYPES.get(name, BRAWL_GAME_TYPE)
                     or (
                         name != "brawl"
-                        and (type(rank) is not int or not 1 <= rank <= MAX_LEGEND_RANK)
+                        and (
+                            type(rank) is not int
+                            or not 1 <= rank <= MAX_LEGEND_RANK
+                            or row["deck_format"] not in ("", fmt)
+                        )
                     )
                     or not all(type(v) is int and v >= 0 for v in (games, wins, losses))
+                    or games > 2**63 - 1
                     or games != wins + losses
                     or row["winrate"]
                     != (round(wins / games * 100, 1) if games else None)

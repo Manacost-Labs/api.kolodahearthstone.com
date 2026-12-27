@@ -380,3 +380,93 @@ def test_recover_after_a_truncated_publication(local):
     assert d._usable_snapshot(
         json.loads(path.read_bytes()), now=NOW + timedelta(minutes=15)
     )
+
+
+@pytest.mark.parametrize(
+    ("value", "issue"),
+    [
+        ("2026-12-05T17:00:01Z", "after_last_play"),
+        ("2026-12-05T23:59:59Z", "after_last_play"),
+        ("2026-12-05T17:00:00", "invalid_time"),
+        ("2026-02-30", "invalid_time"),
+        (True, "invalid_time"),
+        (None, None),
+        ("", None),
+        ("2026-12-05T17:00:00Z", None),
+        ("2026-12-05T18:00:00+01:00", None),
+    ],
+)
+def test_first_played_is_optional_and_never_guessed(local, value, issue):
+    source = pages()
+    raw = source[0][0]
+    raw["first_played_at"] = value
+    result, calls = run(local, source)
+    assert result["ok"] and calls == 3
+    saved = storage.load_dataset(d.SOURCE_ID)
+    row = saved["data"]["structured"]["rows"][0]
+    assert row["first_played_at"] == ("" if issue else value or "")
+    assert row.get("first_played_at_issue") == issue
+    assert row["last_played_at"] == raw["last_played_at"]
+    assert row["games"] == raw["games"] and row["wins"] == raw["wins"]
+    assert d._usable_snapshot(saved, now=NOW)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_subsecond_order_chooses_newest_and_sorts_times_chronologically(local, reverse):
+    earlier = _row(games=2, wins=1)
+    later = _row(games=3, wins=2)
+    later["last_played_at"] = earlier["last_played_at"].replace("Z", ".000001Z")
+    other = _row(streamer="second")
+    rows = [earlier, later, other]
+    parsed, skipped = d.normalize_format(rows[::-1] if reverse else rows, "standard", now=NOW)
+    assert not skipped
+    assert [row["games"] for row in parsed] == [3, 6]
+    assert parsed[0]["last_played_at"] == later["last_played_at"]
+
+
+@pytest.mark.parametrize("damage", [
+    "first_order", "first_invalid", "first_missing_issue", "first_conflict",
+    "deck_format", "label_conflict", "short_raw", "impossible_skip",
+    "negative_skip", "boolean_rows", "overflow",
+])
+def test_conflicting_cached_rows_do_not_claim_success_after_a_refusal(local, damage):
+    assert run(local, pages())[0]["ok"]
+    doc = storage.load_dataset(d.SOURCE_ID)
+    field = doc["data"]["structured"]
+    row = field["rows"][0]
+    info = field["formats"]["standard"]
+    if damage == "first_order":
+        row["first_played_at"] = NOW.isoformat()
+    if damage == "first_invalid":
+        row["first_played_at"] = "unknown"
+    if damage == "first_missing_issue":
+        row["first_played_at"] = ""
+        row["first_played_at_issue"] = "unrecognized"
+    if damage == "first_conflict":
+        row["first_played_at_issue"] = "after_last_play"
+    if damage == "deck_format":
+        row["deck_format"] = "FT_WILD"
+    if damage == "label_conflict":
+        row["deck_format"] = "FT_UNKNOWN"
+    if damage == "short_raw":
+        info["raw_rows"] = 0
+    if damage == "impossible_skip":
+        info["skipped"] = {"outside_window": 1}
+    if damage == "negative_skip":
+        info["skipped"] = {"outside_window": -5}
+    if damage == "boolean_rows":
+        info["raw_rows"] = True
+    if damage == "overflow":
+        row.update(games=2**64, wins=2**63, losses=2**63, winrate=50)
+    storage.write_json(storage.dataset_path(d.SOURCE_ID), doc)
+    result, calls = run(local, [{"status": 403, "error": "upstream"}], NOW+timedelta(minutes=30))
+    assert calls == 1 and not result["serving_cached_dataset"]
+    assert not result["fetched_at"] and not result["published"]
+
+
+def test_open_feed_rejects_an_explicit_unrelated_ranked_label(local):
+    rows = pages()
+    rows[0][0]["format"] = "FT_UNKNOWN"
+    result, calls = run(local, rows)
+    assert calls == 3 and not result["published"]
+    assert result["failed_formats"] == ["standard"]
