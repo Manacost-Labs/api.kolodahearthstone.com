@@ -11,7 +11,6 @@ from datetime import UTC, datetime, timedelta
 
 from . import phoenix_account_pause as account_pause
 from . import provider_usage
-from .completeness import ARENA_LEGENDARY_EXPECTED_BUCKETS
 from .storage import load_dataset, load_status
 
 SOURCE = "hsreplay_arena_legendaries"
@@ -104,36 +103,17 @@ def _needs_classes(now: datetime) -> bool:
         last != "ok"
         or status.get("state") != "ok"
         or status.get("serving_cached_dataset")
+        or status.get("published", True) is not True
     ):
         return False
     report = load_dataset(SOURCE)
-    if (
-        not isinstance(report, dict)
-        or report.get("source_id") != SOURCE
-        or report.get("state", "ok") != "ok"
-        or report.get("fetched_at") != status.get("fetched_at")
-    ):
-        return False
-    body = report.get("data")
-    item = body.get("structured") if isinstance(body, dict) else None
-    if not isinstance(item, dict) or item.get("type") != "arena_legendary_groups":
-        return False
-    origin = item.get("source")
-    groups, rows = item.get("groups"), item.get("row_retrieval")
-    scope = rows.get("bucket_coverage") if isinstance(rows, dict) else None
+    from .hsreplay_package_publication import valid_snapshot
+
     return (
-        isinstance(origin, dict)
-        and origin.get("api_url") == FULL_URL
-        and origin.get("selection") == "confirmed_account"
-        and isinstance(groups, list)
-        and len(groups) >= 10
-        and isinstance(scope, dict)
-        and rows.get("unexplained_drops") == 0
-        and rows.get("normalized_rows") == len(groups)
-        and scope.get("observed_buckets") == list(ARENA_LEGENDARY_EXPECTED_BUCKETS)
-        and scope.get("missing_buckets") == []
-        and scope.get("unknown_buckets") == []
-        and scope.get("duplicate_bucket_package_keys") == []
+        isinstance(report, dict)
+        and report.get("fetched_at") == status.get("fetched_at")
+        and valid_snapshot(report, now=now)
+        and report["data"]["structured"]["source"].get("selection") == "confirmed_account"
     )
 
 

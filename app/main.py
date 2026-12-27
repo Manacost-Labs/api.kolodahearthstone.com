@@ -976,6 +976,11 @@ def _diagnostic_document(source_id: str) -> dict[str, Any] | None:
         return None
     if not isinstance(dataset, dict) or not isinstance(dataset.get("data"), (dict, type(None))):
         raise ValueError("Invalid dataset envelope")
+    if source_id == "hsreplay_arena_legendaries" and phoenix_transport.enabled():
+        from .hsreplay_package_publication import valid_snapshot
+
+        if not valid_snapshot(dataset, now=datetime.now(UTC)):
+            raise ValueError("Invalid Arena package publication")
     if source_id == "hsguru_archetype_analysis" and phoenix_transport.enabled():
         from .hsguru_analysis_publication import valid_snapshot
 
@@ -1305,8 +1310,8 @@ def list_datasets() -> dict:
     }
 
 
-def _bg_slice_document(source_id: str, request: Request) -> Response:
-    """Verify the exact BG file selected by publication policy, then answer GET or HEAD."""
+def _validated_snapshot_document(source_id: str, request: Request) -> Response:
+    """Verify the selected publication before answering GET, HEAD or a conditional request."""
     from hashlib import sha256
 
     from fastapi.responses import JSONResponse
@@ -1314,9 +1319,11 @@ def _bg_slice_document(source_id: str, request: Request) -> Response:
     from .parser_control import resolve_public_dataset
     from .public_cache import PUBLIC_CACHE_CONTROL, _etag_matches, build_etag
 
+    arena = source_id == "hsreplay_arena_legendaries"
+    label = "Arena package" if arena else "Battlegrounds"
     unavailable = HTTPException(
         status_code=503,
-        detail="No validated Battlegrounds document is available",
+        detail=f"No validated {label} document is available",
         headers=_PUBLICATION_UNAVAILABLE_HEADERS,
     )
     try:
@@ -1325,13 +1332,22 @@ def _bg_slice_document(source_id: str, request: Request) -> Response:
         raise unavailable from exc
     if dataset is not None and not isinstance(dataset, dict):
         raise unavailable
-    published = resolve_public_dataset(source_id, dataset) if dataset is not None else None
+    try:
+        published = resolve_public_dataset(source_id, dataset) if dataset is not None else None
+    except (TypeError, AttributeError, ValueError, OSError, RecursionError) as exc:
+        raise unavailable from exc
     if published is None:
         raise HTTPException(
             status_code=404, detail="Stable dataset is not available yet",
             headers=_PUBLICATION_UNAVAILABLE_HEADERS,
         )
-    if not bg_slice_cache.valid_document(source_id, published):
+    if arena:
+        from .hsreplay_package_publication import valid_snapshot
+
+        valid = valid_snapshot(published, now=datetime.now(UTC))
+    else:
+        valid = bg_slice_cache.valid_document(source_id, published)
+    if not valid:
         raise unavailable
     try:
         document = JSONResponse(public_dataset_payload(source_id, published))
@@ -1380,8 +1396,10 @@ def get_dataset(source_id: str, response: Response, request: Request) -> dict | 
             dataset,
             publication_read=publication_read,
         )
-    if source_id in bg_slice_cache.SOURCE_IDS and phoenix_transport.enabled():
-        return _bg_slice_document(source_id, request)
+    if (
+        source_id in bg_slice_cache.SOURCE_IDS or source_id == "hsreplay_arena_legendaries"
+    ) and phoenix_transport.enabled():
+        return _validated_snapshot_document(source_id, request)
     if (
         source_id in {"hsguru_meta_matrix", "hsguru_archetype_analysis"}
         and phoenix_transport.enabled()

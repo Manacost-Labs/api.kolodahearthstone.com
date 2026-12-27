@@ -203,30 +203,10 @@ def test_only_our_previous_full_publication_carries_the_scope_forward(
     path, files = confirmed
     published = (NOW - timedelta(hours=10)).isoformat()
     files[SOURCE] = {"source_id": SOURCE, "state": "ok", "fetched_at": published}
-    from app.completeness import ARENA_LEGENDARY_EXPECTED_BUCKETS
+    from tests.phoenix_arena_fixture import publication
 
-    body = {
-        "source_id": SOURCE,
-        "state": "ok",
-        "fetched_at": published,
-        "data": {
-            "structured": {
-                "type": "arena_legendary_groups",
-                "source": {"api_url": access.FULL_URL},
-                "groups": [{}] * 127,
-                "row_retrieval": {
-                    "normalized_rows": 127,
-                    "unexplained_drops": 0,
-                    "bucket_coverage": {
-                        "observed_buckets": list(ARENA_LEGENDARY_EXPECTED_BUCKETS),
-                        "unknown_buckets": [],
-                        "missing_buckets": [],
-                        "duplicate_bucket_package_keys": [],
-                    },
-                },
-            }
-        },
-    }
+    body = publication(published)
+    body["state"] = "ok"
     monkeypatch.setattr(
         access, "load_dataset", lambda name: body if name == SOURCE else None
     )
@@ -358,7 +338,7 @@ def test_receipt_identity_does_not_cross_requests_or_reuse_an_old_200(confirmed)
 def test_preferred_report_follows_the_real_publication_envelope(
     confirmed, monkeypatch, cached
 ):
-    from app.completeness import ARENA_LEGENDARY_EXPECTED_BUCKETS
+    from tests.phoenix_arena_fixture import publication
 
     path, files = confirmed
     when = (NOW - timedelta(hours=13)).isoformat()
@@ -368,31 +348,7 @@ def test_preferred_report_follows_the_real_publication_envelope(
         "fetched_at": when,
         "serving_cached_dataset": cached,
     }
-    body = {
-        "source_id": SOURCE,
-        "backend": "hsreplay_api",
-        "fetched_at": when,
-        "data": {
-            "structured": {
-                "type": "arena_legendary_groups",
-                "source": {
-                    "api_url": access.FULL_URL,
-                    "selection": "confirmed_account",
-                },
-                "row_retrieval": {
-                    "normalized_rows": 127,
-                    "unexplained_drops": 0,
-                    "bucket_coverage": {
-                        "observed_buckets": list(ARENA_LEGENDARY_EXPECTED_BUCKETS),
-                        "unknown_buckets": [],
-                        "missing_buckets": [],
-                        "duplicate_bucket_package_keys": [],
-                    },
-                },
-                "groups": [{}] * 127,
-            }
-        },
-    }
+    body = publication(when, selected=True)
     monkeypatch.setattr(access, "load_dataset", lambda name: body)
     assert access.confirmed(SOURCE, now=NOW) is (not cached)
     body["state"] = "error"
@@ -403,4 +359,33 @@ def test_preferred_report_follows_the_real_publication_envelope(
     ].pop()
     assert not access.confirmed(SOURCE, now=NOW)
     body["data"]["structured"]["row_retrieval"] = None
+    assert not access.confirmed(SOURCE, now=NOW)
+
+
+@pytest.mark.parametrize("damage", ["class", "alias", "total", "undated", "public", "unpublished"])
+def test_account_evidence_cannot_carry_from_an_incomplete_prior_report(
+    confirmed, monkeypatch, damage
+):
+    from copy import deepcopy
+
+    from tests.phoenix_arena_fixture import publication
+
+    _, files = confirmed
+    when = (NOW - timedelta(hours=5)).isoformat()
+    files[SOURCE] = {"source_id": SOURCE, "state": "ok", "fetched_at": when}
+    d = publication(when, selected=True, dated=damage != "undated")
+    block = d["data"]["structured"]
+    if damage == "class":
+        for g in block["groups"]:
+            g["by_class"].pop("hunter", None)
+    if damage == "alias":
+        d["data"]["hsreplay_extracted"] = deepcopy(block)
+        d["data"]["hsreplay_extracted"]["groups"].pop()
+    if damage == "total":
+        block["groups"][0]["winrate"] = "33%"
+    if damage == "public":
+        block["source"]["api_url"] = access.PUBLIC_URL
+    if damage == "unpublished":
+        files[SOURCE]["published"] = False
+    monkeypatch.setattr(access, "load_dataset", lambda name: d)
     assert not access.confirmed(SOURCE, now=NOW)

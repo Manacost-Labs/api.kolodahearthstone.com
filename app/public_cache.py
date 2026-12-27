@@ -68,7 +68,11 @@ def _no_store_path(path: str) -> bool:
 
 def _cacheable_path(path: str) -> bool:
     if path.startswith("/datasets/") and (
-        path.rstrip("/") in {"/datasets/hsguru_meta_matrix", "/datasets/hsguru_archetype_analysis"}
+        path.rstrip("/") in {
+            "/datasets/hsguru_meta_matrix",
+            "/datasets/hsguru_archetype_analysis",
+            "/datasets/hsreplay_arena_legendaries",
+        }
         or path.removeprefix("/datasets/").rstrip("/") in bg_slice_cache.SOURCE_IDS
     ):
         from .phoenix_transport import enabled

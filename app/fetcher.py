@@ -1069,7 +1069,17 @@ def _preserve_cached_ok_status(source: Source, failed_status: dict[str, Any]) ->
     # published (normally the stable baseline), not that hidden candidate.
     from .parser_control import load_resolved_public_dataset
 
-    dataset = load_resolved_public_dataset(source.id)
+    if source.id == "hsreplay_arena_legendaries" and phoenix_transport.enabled():
+        from .hsreplay_package_publication import valid_snapshot
+
+        try:
+            dataset = load_resolved_public_dataset(source.id)
+        except (OSError, ValueError, TypeError, RecursionError, AttributeError):
+            return None
+        if not valid_snapshot(dataset, now=datetime.now(UTC)):
+            return None
+    else:
+        dataset = load_resolved_public_dataset(source.id)
     if not dataset:
         return None
     parsed = dataset.get("data")
@@ -1764,7 +1774,20 @@ def _save_dataset_with_checks(
     Save dataset; run regression check against previous snapshot.
     Returns (regression_detected, regression_message, provisional_metadata).
     """
-    previous = load_dataset(source.id)
+    if source.id == "hsreplay_arena_legendaries" and phoenix_transport.enabled():
+        from .hsreplay_package_publication import valid_snapshot
+
+        now = datetime.now(UTC)
+        if dataset.get("fetched_at") != fetched_at or not valid_snapshot(dataset, now=now):
+            return True, "Invalid Arena package publication", {}
+        try:
+            previous = load_dataset(source.id)
+        except (ValueError, RecursionError):
+            previous = None
+        if not valid_snapshot(previous, now=now):
+            previous = None
+    else:
+        previous = load_dataset(source.id)
     dataset.setdefault("runtime", runtime_version_info())
     prev_data = (previous or {}).get("data")
     new_data = dataset.get("data") or {}

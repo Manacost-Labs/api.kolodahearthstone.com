@@ -846,7 +846,9 @@ async def fetch_legendary_groups(
             ),
         )
     enrich_stats = enrich_legendary_groups(groups, stats_index)
-    class_bucket_count = max((len(g.get("by_class") or {}) for g in groups), default=0)
+    class_bucket_count = len({
+        key for group in groups for key in (group.get("by_class") or {})
+    })
 
     return {
         "type": "arena_legendary_groups",

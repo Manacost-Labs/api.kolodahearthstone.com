@@ -298,3 +298,16 @@ def test_transport_gates_the_exact_report_in_the_existing_account_slot(public, m
     remote.assert_not_awaited()
     assert asyncio.run(phoenix.replay(access.FULL_URL, SOURCE)).status_code == 200
     remote.assert_awaited_once_with(access.FULL_URL, SOURCE)
+
+
+def test_class_coverage_is_the_union_not_the_largest_single_package(public, monkeypatch):
+    data = _packages()
+    for i, key in enumerate(data):
+        if key != "ALL":
+            data[key] = [data[key][i]]
+    api = AsyncMock(return_value=_fresh_reply(monkeypatch, data))
+    monkeypatch.setattr(legend, "fetch_hsreplay_json", api)
+    report = _run()
+    assert max(len(row["by_class"]) for row in report["groups"]) == 2
+    assert report["source"]["class_buckets"] == 12
+    api.assert_awaited_once_with(legend.LEGENDARIES_API_URL_FREE, source_id=SOURCE)

@@ -440,18 +440,10 @@ def test_incomplete_arena_packages_do_not_erase_the_full_prior_snapshot(
 
     source = SOURCE_BY_ID["hsreplay_arena_legendaries"]
     if cached:
-        publication = {
-            "source_id": source.id,
-            "fetched_at": PRIOR,
-            "backend": "hsreplay_api",
-            "data": {"structured": {"type": "arena_legendary_groups", "groups": [{}] * 127}},
-        }
-        monkeypatch.setattr(parser_control, "load_resolved_public_dataset", lambda _: publication)
-        monkeypatch.setattr(
-            fetcher, "validate_existing_publication_for_serving",
-            lambda *a, **kw: publish_gate.PublishGateResult(True, "", {}),
-        )
-        monkeypatch.setattr(fetcher, "quality_metrics", lambda *a: {})
+        from tests.phoenix_arena_fixture import publication
+
+        previous = publication(PRIOR)
+        monkeypatch.setattr(parser_control, "load_resolved_public_dataset", lambda _: previous)
     remote = AsyncMock(return_value={"data": {"ALL": [{"private": "do not log"}]}})
     monkeypatch.setattr(legends, "fetch_hsreplay_json", remote)
     html = AsyncMock(side_effect=AssertionError("unexpected fallback"))
@@ -751,18 +743,10 @@ def test_arena_public_scope_is_recorded_only_for_real_200(
 
     source = SOURCE_BY_ID[access.SOURCE]
     if cached:
-        publication = {
-            "source_id": source.id,
-            "fetched_at": PRIOR,
-            "backend": "hsreplay_api",
-            "data": {"structured": {"type": "arena_legendary_groups", "groups": [{}] * 127}},
-        }
-        monkeypatch.setattr(parser_control, "load_resolved_public_dataset", lambda _: publication)
-        monkeypatch.setattr(
-            fetcher, "validate_existing_publication_for_serving",
-            lambda *a, **kw: publish_gate.PublishGateResult(True, "", {}),
-        )
-        monkeypatch.setattr(fetcher, "quality_metrics", lambda *a: {})
+        from tests.phoenix_arena_fixture import publication
+
+        previous = publication(PRIOR)
+        monkeypatch.setattr(parser_control, "load_resolved_public_dataset", lambda _: previous)
     failure = legend.ArenaPackageRejected(public_partial=True, call_id=175)
     job = AsyncMock(side_effect=failure)
     verify = Mock(return_value=observed)
