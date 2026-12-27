@@ -560,16 +560,19 @@ def card_history(
 ) -> dict[int, dict[str, Any]]:
     """The named card's row in each of the target's newest snapshots."""
 
-    digits = card.isdigit()
+    # Unicode card names can contain numeric symbols that are not decimals.
+    dbf_id = int(card) if card.isdecimal() else None
+    if dbf_id is not None and dbf_id > 2**63 - 1:
+        return {}
     rows = conn.execute(
         f"""
         SELECT c.* FROM {CARDS} AS c
         JOIN (
             SELECT id FROM {SNAPSHOTS} WHERE target_id = ? ORDER BY id DESC LIMIT ?
         ) AS s ON s.id = c.snapshot_id
-        WHERE {"c.dbf_id = ?" if digits else "(c.card_id = ? OR lower(c.card_name) = lower(?))"}
+        WHERE {"c.dbf_id = ?" if dbf_id is not None else "(c.card_id = ? OR lower(c.card_name) = lower(?))"}
         """,
-        (target_id, limit, int(card)) if digits else (target_id, limit, card, card),
+        (target_id, limit, dbf_id) if dbf_id is not None else (target_id, limit, card, card),
     )
     history: dict[int, dict[str, Any]] = {}
     for row in rows:
