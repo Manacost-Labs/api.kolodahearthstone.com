@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from . import phoenix_transport as phoenix
 from .firecrawl_backend import scrape_source_with_options
 from .hsreplay_arena_api import fetch_class_stats
 from .hsreplay_auth import hsreplay_cookies_for_fetch
@@ -47,7 +48,7 @@ async def _scrape_class_page(source_id: str, item: dict[str, str]) -> dict[str, 
         source,
         formats=["markdown", "html"],
         only_main_content=True,
-        headers={
+        headers=None if phoenix.supports(url) else {
             "Cookie": _cookie_header(),
             "Accept-Language": "en-US,en;q=0.9",
         },
@@ -83,6 +84,8 @@ async def fetch_arena_class_pages_firecrawl(source_id: str = "hsreplay_arena_cla
                 budget_refusal = budget_refusal or exc
                 return {}
             except Exception as exc:
+                if phoenix.batch_stop(exc):
+                    raise
                 firecrawl = {"ok": False, "url": f"{ARENA_CLASS_BASE}/{item['slug']}/", "error": f"{type(exc).__name__}: {str(exc)[:180]}"}
                 errors.append(f"{item['slug']}: {firecrawl['error']}")
         row = stats_by_class.get(item["class"]) or {}
@@ -98,7 +101,7 @@ async def fetch_arena_class_pages_firecrawl(source_id: str = "hsreplay_arena_cla
             "firecrawl": firecrawl,
         }
 
-    classes = await asyncio.gather(*[build(item) for item in ARENA_CLASSES])
+    classes = await phoenix.gather_pages(build(item) for item in ARENA_CLASSES)
     if budget_refusal is not None:
         raise budget_refusal
     classes.sort(key=lambda row: float(row.get("win_rate") or 0), reverse=True)
@@ -109,7 +112,7 @@ async def fetch_arena_class_pages_firecrawl(source_id: str = "hsreplay_arena_cla
         "source": {
             "key": "hsreplay",
             "url": "https://hsreplay.net/arena/deathknight/",
-            "backend": "firecrawl+hsreplay_arena_api",
+            "backend": ("phoenix" if phoenix.enabled() else "firecrawl") + "+hsreplay_arena_api",
             "classes": len(classes),
             "firecrawl_ok": sum(1 for row in classes if row.get("firecrawl", {}).get("ok")),
             "errors": errors,

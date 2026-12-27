@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import parse_qs
 
+from . import phoenix_transport as phoenix
 from .completeness import (
     COMPLETENESS_SCHEMA_VERSION,
     build_hsreplay_meta_upstream_freshness,
@@ -186,12 +187,14 @@ def _meta_archetype_row_evidence(
     )
 
 
-async def fetch_hsreplay_meta_archetypes(source: Source) -> dict[str, Any]:
-    api_url = _meta_archetypes_url(source)
-    firecrawl_page: dict[str, Any] = {}
+async def _optional_page(source: Source) -> dict[str, Any]:
+    # The unfiltered HTML document contributes no data. Its fragment is lost
+    # on navigation and a refusal could pause the public archetype dictionary.
+    if phoenix.supports(source.fetch_url):
+        return {"ok": False, "skipped": True, "reason": "api_only"}
     try:
         scraped = await scrape_source(source)
-        firecrawl_page = {
+        return {
             "ok": True,
             "final_url": scraped.final_url,
             "status_code": scraped.status_code,
@@ -202,7 +205,12 @@ async def fetch_hsreplay_meta_archetypes(source: Source) -> dict[str, Any]:
     except ScrapeDoBudgetExceeded:
         raise
     except Exception as exc:
-        firecrawl_page = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:180]}"}
+        return {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:180]}"}
+
+
+async def fetch_hsreplay_meta_archetypes(source: Source) -> dict[str, Any]:
+    api_url = _meta_archetypes_url(source)
+    firecrawl_page = await _optional_page(source)
     cache_key = f"meta-archetypes:{source.fragment or source.id}"
     payload = await fetch_hsreplay_json(
         api_url,

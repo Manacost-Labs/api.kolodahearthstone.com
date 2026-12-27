@@ -7,6 +7,7 @@ from typing import Any
 
 from hearthstone.enums import CardClass
 
+from . import phoenix_transport as phoenix
 from .cards_index import card_from_id
 from .completeness import (
     COMPLETENESS_SCHEMA_VERSION,
@@ -462,7 +463,7 @@ async def fetch_arena_card_tiers(
                 "backend": "hsreplay_api",
             },
         }
-    except ScrapeDoBudgetExceeded:
+    except (ScrapeDoBudgetExceeded, phoenix.PhoenixError):
         raise
     except Exception as exc:
         logger.warning("HSReplay arena card tiers API failed for %s: %s", source_id, exc)

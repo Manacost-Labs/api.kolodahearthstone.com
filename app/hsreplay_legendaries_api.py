@@ -5,6 +5,7 @@ import math
 import re
 from typing import Any
 
+from . import phoenix_transport as phoenix
 from .cards_index import card_from_id, resolve_card_name
 from .completeness import (
     ARENA_LEGENDARY_EXPECTED_BUCKETS,
@@ -729,12 +730,17 @@ async def fetch_legendary_groups(
                 last_error = RuntimeError(f"{url} returned too few groups ({len(built)})")
             except ScrapeDoBudgetExceeded:
                 raise
+            except phoenix.PhoenixError as exc:
+                if phoenix.batch_stop(exc):
+                    raise
+                last_error = exc
+                continue
             except Exception as exc:
                 last_error = exc
                 continue
         if not groups:
             raise last_error or RuntimeError("card_packages returned no groups")
-    except ScrapeDoBudgetExceeded:
+    except (ScrapeDoBudgetExceeded, phoenix.PhoenixError):
         raise
     except HsReplayQueryProcessingError:
         # Firecrawl would render the same cold HSReplay query.
