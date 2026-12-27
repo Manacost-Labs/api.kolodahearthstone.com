@@ -64,6 +64,27 @@ The normalized statistics contract is documented in
 
 Operational checks and restore guidance are in [OPERATIONS.md](docs/OPERATIONS.md).
 
+### HSReplay streamer deck history
+
+The publisher and the PostgreSQL importer have independent clocks. Two full
+lists can be published between imports. After a validated Phoenix refresh of
+all three formats, the publisher keeps hard links to the eight latest complete
+files in `data/.phoenix/streamer-history`. Publication still uses atomic
+replacement. This directory is separate from the public datasets.
+
+The importer reads the live file first and checks the retained files against
+their original SHA-256, UTC timestamps, source, format states and row counts.
+Only earlier complete publications within two hours of a complete live file
+can fill missing observations. Historical inserts never update a version,
+replace a stored observation at the same time or change the current selection.
+A missing or unreadable history directory does not block the normal import.
+This is a bounded overlap, so a long outage can still leave gaps.
+
+`source_count` counts current files. The `parser-json` sync report includes
+retained candidates in `rows_read` and reports the subset of new historical
+inserts in `details.history_written`. A second identical import writes nothing
+for those observations. No additional HTTP requests or timer changes are needed.
+
 ### HSGuru mulligan samples
 
 For mulligan impact reports, use `hub.hsguru_mulligan_30plus` or the REST filter

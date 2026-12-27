@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/sync-context.php';
+require_once __DIR__ . '/streamer-dataset-history.php';
 
 const PLATFORM_DIR = __DIR__ . '/..';
 const DATASET_DIR = '/srv/hs-data-api/data/datasets';
@@ -84,9 +85,10 @@ CREATE TEMP TABLE dataset_import (
     dataset_version text,
     fetched_at timestamptz,
     state text,
-    payload jsonb
+    payload jsonb,
+    is_history boolean NOT NULL
 ) ON COMMIT DROP;
-COPY dataset_import (source_id, dataset_version, fetched_at, state, payload)
+COPY dataset_import (source_id, dataset_version, fetched_at, state, payload, is_history)
 FROM STDIN WITH (FORMAT csv);
 SQL
     );
@@ -107,7 +109,12 @@ SQL
         $version = (string)($payload['dataset_version'] ?? hash('sha256', $json));
         $fetchedAt = isset($payload['fetched_at']) ? (string)$payload['fetched_at'] : null;
         $state = isset($payload['state']) ? (string)$payload['state'] : null;
-        writeCsvRow($pipes[0], [$sourceId, $version, $fetchedAt, $state, $json]);
+        writeCsvRow($pipes[0], [$sourceId, $version, $fetchedAt, $state, $json, 'f']);
+        if ($sourceId === STREAMER_ID) {
+            foreach (streamerHistory(dirname(DATASET_DIR), $payload) as $row) {
+                writeCsvRow($pipes[0], $row);
+            }
+        }
         $imported++;
     }
 
@@ -115,12 +122,12 @@ SQL
     fwrite($pipes[0], <<<'SQL'
 -- Compare actual JSONB content: a source may correct data without changing its version.
 -- Pre-filter identical rows before ON CONFLICT to avoid even tuple-lock writes.
-CREATE TEMP TABLE dataset_import_result ON COMMIT DROP AS
+CREATE TEMP TABLE dataset_live_result ON COMMIT DROP AS
 WITH written AS (
     INSERT INTO raw.datasets AS target (source_id, dataset_version, fetched_at, state, payload)
     SELECT incoming.source_id, incoming.dataset_version, incoming.fetched_at,
            incoming.state, incoming.payload
-    FROM dataset_import AS incoming
+    FROM (SELECT * FROM dataset_import WHERE NOT is_history) AS incoming
     LEFT JOIN raw.datasets AS stored
       ON stored.source_id = incoming.source_id
      AND stored.dataset_version = incoming.dataset_version
@@ -146,6 +153,33 @@ WITH written AS (
 )
 SELECT count(*) AS rows_written FROM written;
 
+-- Run after the authoritative upsert. History is insert-only. It can neither
+-- resurrect a previous version at the same instant nor become the newest row.
+CREATE TEMP TABLE streamer_history_result ON COMMIT DROP AS
+WITH written AS (
+    INSERT INTO raw.datasets (source_id, dataset_version, fetched_at, state, payload)
+    SELECT h.source_id, h.dataset_version, h.fetched_at, h.state, h.payload
+    FROM dataset_import AS h
+    WHERE h.is_history AND h.source_id = 'hsreplay_streamer_decks' AND h.state = 'ok'
+      AND EXISTS (
+          SELECT 1 FROM dataset_import AS live
+          WHERE NOT live.is_history AND live.source_id = h.source_id
+            AND live.state = 'ok' AND live.fetched_at > h.fetched_at
+            AND h.fetched_at >= live.fetched_at - interval '2 hours'
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM raw.datasets AS existing
+          WHERE existing.source_id = h.source_id AND existing.fetched_at = h.fetched_at
+      )
+    ON CONFLICT (source_id, dataset_version) DO NOTHING
+    RETURNING 1
+)
+SELECT count(*) AS history_written FROM written;
+
+CREATE TEMP TABLE dataset_import_result ON COMMIT DROP AS
+SELECT rows_written + history_written AS rows_written, history_written
+FROM dataset_live_result CROSS JOIN streamer_history_result;
+
 UPDATE platform.data_sources
 SET last_synced_at = now(), updated_at = now()
 WHERE source_id = 'parser-json';
@@ -158,11 +192,13 @@ SELECT
     jsonb_build_object(
         'mode', 'snapshot',
         'write_policy', 'changed_content',
+        'history_written', history_written,
         'rows_unchanged', (SELECT count(*) FROM dataset_import) - rows_written
     )
 FROM dataset_import_result;
 SELECT jsonb_build_object(
     'rows_written', rows_written,
+    'history_written', history_written,
     'rows_unchanged', (SELECT count(*) FROM dataset_import) - rows_written
 ) FROM dataset_import_result;
 COMMIT;

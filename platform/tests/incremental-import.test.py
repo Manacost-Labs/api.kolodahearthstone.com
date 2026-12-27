@@ -59,7 +59,7 @@ def copy_rows(rows):
 
 def raw_row(version='v1', payload=None, fetched='2026-09-06T00:00:00Z', state='ok'):
     return ['fixture-source', version, fetched, state,
-            json.dumps({'value': 1} if payload is None else payload)]
+            json.dumps({'value': 1} if payload is None else payload), 'f']
 
 
 def snapshot(key='snapshot-a', version='v1', fetched='2026-09-06T00:00:00Z'):
@@ -156,6 +156,48 @@ class IncrementalImport(unittest.TestCase):
                 self.assertEqual(before, after)
             psql('TRUNCATE raw.datasets')
 
+    def test_streamer_history_inserts_only_gaps_and_never_promotes_or_rewrites(self):
+        def publication(tick, version, history='t', source='hsreplay_streamer_decks'):
+            return [source, version, f'2026-09-06T00:{tick:02d}:00Z', 'ok',
+                    json.dumps({'version': version}), history]
+
+        live = publication(45, 'live', 'f')
+        run_raw([publication(0, 'old', 'f'), live])
+        before = state('raw.datasets', 'dataset_version')
+        replay = [live, publication(0, 'old'), publication(0, 'ambiguous'),
+                  publication(15, 'gap'), publication(30, 'another'),
+                  publication(31, 'old'), publication(45, 'tie'), publication(50, 'future'),
+                  publication(1, 'other', source='another-source')]
+        run_raw(replay)
+        checked = state('raw.datasets', 'dataset_version')
+        self.assertEqual({'gap', 'another', 'live', 'old'}, {r['dataset_version'] for r in checked})
+        self.assertEqual(before, [r for r in checked if r['dataset_version'] in {'old', 'live'}])
+        self.assertEqual(2, result('parser-json')['details']['history_written'])
+        self.assertEqual(2, result('parser-json')['written'])
+        self.assertEqual(len(replay), result('parser-json')['read'])
+        self.assertEqual('live', psql('SELECT dataset_version FROM raw.datasets '
+                                     'ORDER BY fetched_at DESC NULLS LAST, imported_at DESC LIMIT 1'))
+        run_raw(replay)
+        self.assertEqual(checked, state('raw.datasets', 'dataset_version'))
+        self.assertEqual(0, result('parser-json')['written'])
+        self.assertEqual(0, result('parser-json')['details']['history_written'])
+        self.assertEqual(len(replay), result('parser-json')['details']['rows_unchanged'])
+
+    def test_streamer_history_needs_a_valid_later_live_publication_in_the_same_batch(self):
+        row = ['hsreplay_streamer_decks', 'history', '2026-09-06T00:00:00Z', 'ok', '{}', 't']
+        newer = [row[0], 'live', '2026-09-06T00:15:00Z', 'ok', '{}', 'f']
+        run_raw([row])
+        self.assertEqual([], state('raw.datasets', 'source_id'))
+        run_raw([newer, row, raw_row(version=None)], fail=True)
+        self.assertEqual([], state('raw.datasets', 'source_id'))
+        newer[3] = 'fetch_error'
+        run_raw([row, newer])
+        self.assertEqual(['live'], [r['dataset_version'] for r in state('raw.datasets', 'source_id')])
+        newer[3] = 'ok'
+        row[3] = 'partial'
+        run_raw([row, newer])
+        self.assertEqual(['live'], [r['dataset_version'] for r in state('raw.datasets', 'source_id')])
+
     def test_raw_failure_rolls_back_all_changes(self):
         run_raw([raw_row()])
         before = state('raw.datasets', 'source_id')
@@ -233,7 +275,7 @@ class IncrementalImport(unittest.TestCase):
             root = Path(temporary)
             data = root / 'datasets'; data.mkdir()
             (root / 'cards.json').write_text('{"cards": []}')
-            for name in ['sync-context.php', 'statistics-normalizer.php']:
+            for name in ['sync-context.php', 'statistics-normalizer.php', 'streamer-dataset-history.php']:
                 (root / name).write_text((args.root / 'scripts' / name).read_text())
             target = """
 function %s(): array {
@@ -280,6 +322,71 @@ function %s(): array {
                                            capture_output=True, timeout=30)
                 self.assertEqual(0, completed.returncode, completed.stderr)
                 self.assertEqual(1, json.loads(completed.stdout.splitlines()[-1])['rows_written'])
+
+            # Keep current bytes and a bounded overlap, as written by the Phoenix publisher.
+            from datetime import datetime, timezone
+            from hashlib import sha256
+
+            source_id = 'hsreplay_streamer_decks'
+            history = root / '.phoenix' / 'streamer-history'
+            history.mkdir(parents=True)
+            now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=123456)
+
+            def publication(offset, damage=None):
+                from datetime import timedelta
+                observed = now + timedelta(minutes=offset)
+                stamp = observed.isoformat()
+                structured = {'type': source_id, 'fetched_at': stamp, 'formats': {
+                    key: {'format_type': fmt, 'state': 'ok', 'fetched_at': stamp,
+                          'rows': int(key == 'standard')}
+                    for key, fmt in [('standard', 'FT_STANDARD'), ('wild', 'FT_WILD'),
+                                     ('brawl', 'TAVERN_BRAWL')]},
+                    'rows': [{'format': 'standard', 'id': 'example'}]}
+                document = {'source_id': source_id, 'fetched_at': stamp, 'state': 'ok',
+                            'backend': 'phoenix', 'http_status': 200, 'data': {'structured': structured}}
+                if damage:
+                    damage(document)
+                raw = json.dumps(document).encode()
+                sha = sha256(raw).hexdigest()
+                path = history / f'{observed:%Y%m%dT%H%M%S%fZ}.{sha}.json'
+                path.write_bytes(raw)
+                return path, sha
+
+            def refresh():
+                r = subprocess.run(['php', str(root / 'import-datasets.php')], text=True,
+                                   capture_output=True, timeout=30, check=False)
+                self.assertEqual(0, r.returncode, r.stderr)
+                return json.loads(r.stdout.splitlines()[-1])
+
+            live, version = publication(0)
+            (data / f'{source_id}.json').write_bytes(live.read_bytes())
+            older, expected = publication(-15)
+            bad, _ = publication(-30)
+            bad.write_bytes(b'{')
+            publication(-45, lambda d: d.update(state='partial'))
+            publication(-60, lambda d: d['data']['structured']['formats']['wild'].update(rows=2))
+            publication(-75, lambda d: d['data']['structured']['formats']['brawl'].update(kept_previous=True))
+            publication(15)
+            publication(-90, lambda d: d.update(source_id='other'))
+            summary = refresh()
+            self.assertEqual((2, 1, 1), (summary['rows_written'], summary['history_written'],
+                                         summary['rows_unchanged']))
+            before = state('raw.datasets', 'dataset_version')
+            self.assertEqual({version, expected},
+                             {r['dataset_version'] for r in before if r['source_id'] == source_id})
+            self.assertEqual(0, refresh()['rows_written'])
+            self.assertEqual(before, state('raw.datasets', 'dataset_version'))
+            # Even valid JSON with the wrong digest, an old file or a link cannot be imported.
+            older.unlink()
+            path, _ = publication(-15, lambda d: d.update(revised=True))
+            path.replace(older)
+            path, _ = publication(-31)
+            saved = root / 'not-a-publication'
+            path.replace(saved)
+            path.symlink_to(saved)
+            publication(-300)
+            self.assertEqual(0, refresh()['rows_written'])
+            self.assertEqual(before, state('raw.datasets', 'dataset_version'))
 
 
 if __name__ == '__main__':
