@@ -24,7 +24,7 @@ import app.hsreplay_legendaries_api as legendaries
 import app.hsreplay_meta_api as meta
 from app.scrape_do_budget import ScrapeDoBudgetExceeded
 from app.sources import SOURCE_BY_ID
-from app.storage import load_dataset, save_dataset
+from app.storage import load_dataset
 
 
 @pytest.fixture
@@ -270,13 +270,19 @@ def test_timewarped_refusal_keeps_old_snapshot_and_skips_paid_work(
 ) -> None:
     monkeypatch.setenv("HS_API_DATA_DIR", str(tmp_path))
     slices = timewarped.DEFAULT_SLICES[:2]
-    cached_slices = {
-        spec.key: {"checked_at": "2026-01-01T00:00:00+00:00", "stats_level": "premium"}
-        for spec in slices
-    }
-    save_dataset(
-        timewarped.SOURCE_ID, {"data": {"structured": {"slices": cached_slices}}}
+    from gzip import open as open_gzip
+    from pathlib import Path
+
+    fixture = Path(__file__).parent / "fixtures/hsreplay_bg_timewarped/premium_top50_last7.json.gz"
+    with open_gzip(fixture, "rt") as source:
+        payload = json.load(source)
+    seed = asyncio.run(
+        timewarped.refresh_bg_timewarped(
+            slices=slices, fetch=AsyncMock(return_value=payload), now=datetime(2026, 1, 1, tzinfo=UTC)
+        )
     )
+    assert seed["ok"] and seed["published"]
+    cached_slices = load_dataset(timewarped.SOURCE_ID)["data"]["structured"]["slices"]
     fetch = AsyncMock(side_effect=refusal)
 
     result = asyncio.run(
