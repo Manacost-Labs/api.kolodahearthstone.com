@@ -544,3 +544,140 @@ def test_choice_refusal_stops_at_one_target_without_false_premium_label(
     assert not result["published"] and not result["ok"]
     rows = _rows(store.TARGETS)
     assert not any(row["state"] == "premium_denied" for row in rows)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "empty-list",
+        "unnamed-only",
+        "missing-id",
+        "unnamed-twice",
+        "not-an-object",
+        "duplicate",
+        "boolean",
+        "negative",
+        "fractional",
+        "overflow",
+        "missing-metric",
+        "no-win-rate",
+        "nan",
+        "too-high",
+        "negative-rate",
+        "invalid-as-of",
+        "missing-as-of",
+        "other-card",
+        "other-rank",
+        "other-format",
+        "bad-metadata",
+    ],
+)
+def test_invalid_choice_input_cannot_replace_visible_choices(
+    isolated, base, monkeypatch, change
+):
+    from copy import deepcopy
+
+    from app.storage import load_dataset
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    settings = choices.Settings(standard_cards=1, wild_cards=0, ranks=("bronze_gold",))
+    assert _refresh(base, FakeHsReplay(), settings=settings)["published"]
+    before = load_dataset(choices.SOURCE_ID)
+    initial = _rows(store.TARGETS)[0]
+    published = _rows(store.SNAPSHOTS)
+    payload = deepcopy(ILLIDARI_LEGEND)
+    items = payload["series"]["data"]["ALL"]
+    row = next(item for item in items if item["dbf_id"])
+    if change == "empty-list":
+        items.clear()
+    elif change == "unnamed-only":
+        items[:] = [item for item in items if item["dbf_id"] is None]
+    elif change == "missing-id":
+        del row["dbf_id"]
+    elif change == "unnamed-twice":
+        items.append({"dbf_id": None})
+    elif change == "not-an-object":
+        items.append("bad")
+    elif change == "duplicate":
+        items.append({**row, "dbf_id": str(row["dbf_id"])})
+    elif change in ("boolean", "negative", "fractional", "overflow"):
+        row["dbf_id"] = {
+            "boolean": True,
+            "negative": -7,
+            "fractional": 14.1,
+            "overflow": 2**50,
+        }[change]
+    elif change == "missing-metric":
+        del row["popularity"]
+    elif change == "no-win-rate":
+        row["win_rate"] = None
+    elif change == "nan":
+        row["win_rate"] = "NaN"
+    elif change == "too-high":
+        row["popularity"] = 101
+    elif change == "negative-rate":
+        row["win_rate"] = -0.5
+    elif change == "invalid-as-of":
+        payload["as_of"] = "yesterday"
+    elif change == "missing-as-of":
+        del payload["as_of"]
+    elif change == "bad-metadata":
+        payload["series"]["metadata"] = {"selected_params": "bad"}
+    else:
+        selected = {
+            "card_id": initial["dbf_id"],
+            "LeagueRankRange": "BRONZE_THROUGH_GOLD",
+            "GameType": "RANKED_STANDARD",
+        }
+        field = {
+            "other-card": "card_id",
+            "other-rank": "LeagueRankRange",
+            "other-format": "GameType",
+        }[change]
+        selected[field] = "incorrect"
+        payload["series"]["metadata"] = {"selected_params": selected}
+    fake = FakeHsReplay(
+        answers={
+            (initial["dbf_id"], "BRONZE_THROUGH_GOLD"): FetchResult(
+                "ok", payload=payload
+            )
+        }
+    )
+    result = _refresh(base, fake, settings=settings, now=NOW + timedelta(days=8))
+    assert result["failed"] == 1 and not result["published"] and not result["no_data"]
+    assert _rows(store.SNAPSHOTS) == published
+    target = _rows(store.TARGETS)[0]
+    assert target["latest_snapshot_id"] == initial["latest_snapshot_id"]
+    assert target["last_success_at"] == initial["last_success_at"]
+    assert load_dataset(choices.SOURCE_ID) == before
+
+
+@pytest.mark.parametrize("outcome", ["answer", "no_data"])
+def test_valid_choices_keep_exact_ids_and_explicit_empty_responses(
+    isolated, base, monkeypatch, outcome
+):
+    from copy import deepcopy
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    settings = choices.Settings(standard_cards=1, wild_cards=0, ranks=("bronze_gold",))
+    target = choices.plan_targets(base, settings, times_played=_played(base))[0]
+    payload = deepcopy(ILLIDARI_LEGEND)
+    row = next(i for i in payload["series"]["data"]["ALL"] if i["dbf_id"])
+    row.update(dbf_id=str(row["dbf_id"]), win_rate=100, popularity=0)
+    payload["series"]["metadata"] = {
+        "selected_params": {
+            "card_id": str(target["dbf_id"]),
+            "LeagueRankRange": "BRONZE_THROUGH_GOLD",
+            "GameType": "RANKED_STANDARD",
+        }
+    }
+    answer = (
+        FetchResult("ok", payload=payload)
+        if outcome == "answer"
+        else FetchResult("no_data", status=204)
+    )
+    fake = FakeHsReplay(answers={(target["dbf_id"], "BRONZE_THROUGH_GOLD"): answer})
+    result = _refresh(base, fake, settings=settings)
+    assert result["published"] and result["changed"] == 1
+    assert _rows(store.SNAPSHOTS)[0]["rows_total"] == (9 if outcome == "answer" else 0)
+    assert result["no_data"] == int(outcome == "no_data")

@@ -155,52 +155,87 @@ class PayloadRejected(ValueError):
     """The body is JSON but not a choices answer (contract drift or an error page)."""
 
 
-def _num(value: Any) -> float | None:
-    if value is None or isinstance(value, bool):
-        return None
+def _percentage(value: Any) -> float:
+    if isinstance(value, bool):
+        raise PayloadRejected("invalid choice percentage")
     try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise PayloadRejected("invalid choice percentage") from None
+    if not 0 <= number <= 100:
+        raise PayloadRejected("choice percentage outside 0..100")
+    return number
+
+
+def _check_choice_dimensions(
+    metadata: Any, target: Mapping[str, Any] | None
+) -> None:
+    if not isinstance(metadata, dict):
+        raise PayloadRejected("invalid choices metadata")
+    params = metadata.get("selected_params", {})
+    if not isinstance(params, dict):
+        raise PayloadRejected("invalid selected_params")
+    if target is None:
+        return
+    expected = {
+        "card_id": str(target["dbf_id"]),
+        "GameType": FORMATS[target["format"]],
+        "LeagueRankRange": RANKS[target["rank"]],
+        "Region": "ALL",
+    }
+    # HSReplay can omit the echo entirely. If supplied, it must agree
+    # with the requested card and dimensions before we replace anything.
+    for key, value in expected.items():
+        if key in params and str(params[key]) != value:
+            raise PayloadRejected("choices response for a different filter")
 
 
 def parse_choices_payload(
-    payload: Any, *, cards_by_dbf: Mapping[int, Mapping[str, Any]] | None = None
+    payload: Any,
+    *,
+    cards_by_dbf: Mapping[int, Mapping[str, Any]] | None = None,
+    target: Mapping[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], int, str | None]:
-    """Rows sorted by popularity, the count of rows without a dbf id, and ``as_of``."""
+    """Validate a choices answer. An explicit no-data response is handled separately."""
 
     series = payload.get("series") if isinstance(payload, dict) else None
     data = series.get("data") if isinstance(series, dict) else None
     rows = data.get("ALL") if isinstance(data, dict) else None
-    if not isinstance(rows, list):
-        raise PayloadRejected("choices payload has no series.data.ALL list")
+    if not isinstance(rows, list) or not rows:
+        raise PayloadRejected("choices payload has no non-empty series.data.ALL list")
+    _check_choice_dimensions(series.get("metadata", {}), target)
+    as_of = payload.get("as_of")
+    if not isinstance(as_of, str) or _parse_time(as_of) is None:
+        raise PayloadRejected("invalid choices as_of")
     lookup = cards_by_dbf or {}
+    seen: set[int] = set()
     parsed: list[dict[str, Any]] = []
     unidentified = 0
     for row in rows:
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or "dbf_id" not in row:
+            raise PayloadRejected("invalid choice row")
+        dbf = row["dbf_id"]
+        # HSReplay includes a single aggregate for choices it cannot name.
+        if dbf is None and not unidentified:
+            unidentified = 1
             continue
-        dbf = row.get("dbf_id")
-        if dbf is None or isinstance(dbf, bool):
-            # HSReplay adds one row without a card (options it cannot name).
-            unidentified += 1
-            continue
-        try:
-            dbf_id = int(dbf)
-        except (TypeError, ValueError):
-            unidentified += 1
-            continue
+        if isinstance(dbf, str) and len(dbf) <= 10 and dbf.isascii() and dbf.isdecimal():
+            dbf = int(dbf)
+        if type(dbf) is not int or not 0 < dbf <= 2**31 - 1 or dbf in seen:
+            raise PayloadRejected("invalid or duplicate choice dbf_id")
+        seen.add(dbf)
         parsed.append(
             {
-                "dbf_id": dbf_id,
-                "card_id": (lookup.get(dbf_id) or {}).get("id"),
-                "popularity": _num(row.get("popularity")),
-                "win_rate": _num(row.get("win_rate")),
+                "dbf_id": dbf,
+                "card_id": (lookup.get(dbf) or {}).get("id"),
+                "popularity": _percentage(row.get("popularity")),
+                "win_rate": _percentage(row.get("win_rate")),
             }
         )
-    parsed.sort(key=lambda row: (-(row["popularity"] or 0), row["dbf_id"]))
-    as_of = payload.get("as_of") if isinstance(payload, dict) else None
-    return parsed, unidentified, str(as_of) if as_of else None
+    if not parsed:
+        raise PayloadRejected("choices response has no identified options")
+    parsed.sort(key=lambda row: (-row["popularity"], row["dbf_id"]))
+    return parsed, unidentified, as_of
 
 
 def content_hash(rows: Iterable[Mapping[str, Any]]) -> str:
@@ -463,7 +498,7 @@ async def _refresh_unlocked(
                 try:
                     rows, unidentified, as_of = (
                         parse_choices_payload(
-                            result.payload, cards_by_dbf=card_base.by_dbf
+                            result.payload, cards_by_dbf=card_base.by_dbf, target=target
                         )
                         if result.outcome == "ok"
                         else ([], 0, None)
