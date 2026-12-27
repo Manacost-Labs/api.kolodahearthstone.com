@@ -205,18 +205,43 @@ def batch_stop(exc: BaseException) -> BatchStop | None:
     )
 
 
+TTL_CHECKS = frozenset({
+    "hsreplay_assemble", "hsreplay_mulligan", "hsreplay_card_choices",
+    "hsguru_matchups", "hsguru_mulligan",
+})
+
+
+def _zero(value: object) -> bool:
+    return type(value) is int and value == 0
+
+
+def _observation_time(value: object) -> bool:
+    if not isinstance(value, str) or len(value) > 48:
+        return False
+    try:
+        stamp = datetime.fromisoformat(value)
+        return stamp.tzinfo is not None and stamp <= datetime.now(UTC)
+    except (ValueError, OverflowError):
+        return False
+
+
 def nothing_due(source_id: str, result: Mapping[str, object]) -> bool:
     """A completed TTL check did not publish data and is not a failed refresh."""
     if (
-        result.get("state") != "ok"
+        source_id not in TTL_CHECKS
+        or result.get("state") != "ok"
         or result.get("ok") is not True
         or result.get("published") is not False
-        or result.get("attempted") != 0
-        or not result.get("fetched_at")
+        or not _zero(result.get("attempted"))
+        or not _observation_time(result.get("fetched_at"))
         or result.get("failed")
         or result.get("failures")
+        or result.get("failure_reason_code")
         or result.get("stop_reason")
         or result.get("skipped_premium")
+        or result.get("processing")
+        or result.get("changed")
+        or result.get("unchanged")
     ):
         return False
     if source_id == "hsreplay_assemble":
@@ -224,23 +249,27 @@ def nothing_due(source_id: str, result: Mapping[str, object]) -> bool:
         return (
             isinstance(formats, Mapping)
             and bool(formats)
+            and set(formats) <= {"standard", "wild"}
             and all(value == "fresh" for value in formats.values())
+            and not result.get("published_formats")
+            and _zero(result.get("requests", 0))
         )
-    if source_id == "hsguru_matchups":
-        slices = result.get("slices")
-        return (
-            type(slices) is int and slices > 0
-            and result.get("slices_due") == 0
-            and result.get("slices_with_data") == slices
-            and result.get("serving_cached_dataset") is True
-        )
-    targets = result.get("targets")
+    if source_id == "hsreplay_mulligan":
+        aggregates = result.get("public_aggregates", {})
+        if not isinstance(aggregates, Mapping) or not all(
+            _zero(count) for count in aggregates.values()
+        ):
+            return False
+    if "premium_session" in result:
+        probe = result["premium_session"]
+        if not isinstance(probe, Mapping) or probe.get("state") != "ok":
+            return False
+    entity = "slices" if source_id == "hsguru_matchups" else "targets"
+    total, stored = result.get(entity), result.get(entity + "_with_data")
     return (
-        source_id in {"hsreplay_mulligan", "hsreplay_card_choices", "hsguru_mulligan"}
-        and type(targets) is int
-        and targets > 0
-        and result.get("targets_due") == 0
-        and result.get("targets_with_data") == targets
+        type(total) is int and total > 0
+        and type(stored) is int and stored == total
+        and _zero(result.get(entity + "_due"))
         and result.get("serving_cached_dataset") is True
     )
 
@@ -264,6 +293,16 @@ def pipeline_fields(
                 fields["failure_reason_code"] = failure
             elif premium.get("state") in ("denied", "not_premium", "missing_session"):
                 fields["failure_reason_code"] = "authentication"
+    if (
+        source_id in TTL_CHECKS
+        and result.get("state") == "ok"
+        and result.get("published") is False
+        and result.get("serving_cached_dataset") is not True
+    ):
+        # The source claimed OK but neither published, served a copy, nor
+        # proved that its results were still current. Preserve a specific stop.
+        fields["state"] = "quality_error"
+        fields.setdefault("failure_reason_code", "contract")
     return dict(fields)
 
 

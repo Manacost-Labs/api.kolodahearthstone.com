@@ -528,6 +528,7 @@ def test_phoenix_checks_with_nothing_due_are_not_publications(source):
         assert status["fetched_at"] == raw["fetched_at"]
         assert classify_terminal_status(status) == "skipped"
         assert status["reason"] == "nothing_due"
+        assert classify_failure_reason(status) == "none"
 
 
 @pytest.mark.parametrize(
@@ -632,3 +633,127 @@ def test_phoenix_unknown_reason_does_not_expose_unstructured_text_to_panel():
         panel = asyncio.run(_run_pipeline_source(source))
     assert "unknown message" not in repr(panel)
     assert panel.get("fetched_at") is None
+
+
+def _assemble_idle_result():
+    return {
+        "source_id": "hsreplay_assemble",
+        "state": "ok",
+        "ok": True,
+        "attempted": 0,
+        "requests": 0,
+        "failures": [],
+        "published": False,
+        "published_formats": [],
+        "fetched_at": "2026-03-04T06:00:00Z",
+        "formats": {"standard": "fresh", "wild": "fresh"},
+        "serving_cached_dataset": False,
+    }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"attempted": False},
+        {"attempted": 0.0},
+        {"attempted": 1},
+        {"requests": 1},
+        {"published_formats": ["standard"]},
+        {"fetched_at": 1},
+        {"fetched_at": "not a time"},
+        {"fetched_at": "2026-03-04T00:00:00"},
+        {"fetched_at": "9999-12-01T00:00:00Z"},
+        {"formats": {}},
+        {"formats": {"standard": "fresh", "classic": "fresh"}},
+        {"formats": {"wild": "processing"}},
+        {"failures": ["bad"]},
+        {"failure_reason_code": "contract"},
+        {"stop_reason": "phoenix_paused"},
+        {"stop_reason": "phoenix_browser_access_pause"},
+    ],
+)
+def test_invalid_assemble_skip_is_neither_a_publication_nor_a_successful_exit(change):
+    source = "hsreplay_assemble"
+    raw = {**_assemble_idle_result(), **change}
+    original = raw.copy()
+    with patch("app.reliability_telemetry.record_terminal_results") as record:
+        _run_pipeline_command_with_telemetry(source, lambda: raw)
+        observed = record.call_args.args[1][0]
+    with patch(
+        "app.hsreplay_assemble.refresh_hsreplay_assemble",
+        new=AsyncMock(return_value=raw),
+    ):
+        panel = asyncio.run(_run_pipeline_source(source))
+    assert raw == original
+    assert cli._hsreplay_refresh_exit(source, raw, scheduled=True) == 1
+    for status in observed, panel:
+        assert classify_terminal_status(status) == "failed"
+        expected = {
+            "phoenix_paused": "rate_limited",
+            "phoenix_browser_access_pause": "access_blocked",
+        }.get(change.get("stop_reason"), "contract")
+        assert classify_failure_reason(status) == expected
+
+
+def test_idle_ttl_check_records_no_failure_without_changing_schedule_eligibility(
+    tmp_path,
+):
+    import sqlite3
+
+    from app import reliability_telemetry as metrics
+
+    path = tmp_path / "terminal.db"
+    raw = _assemble_idle_result()
+    with patch("app.reliability_telemetry.record_terminal_results") as record:
+        _run_pipeline_command_with_telemetry("hsreplay_assemble", lambda: raw)
+    observed = record.call_args.args[1][0]
+    assert classify_terminal_status(observed) == "skipped"
+    assert classify_failure_reason(observed) == "none"
+    assert metrics.classify_independently_ineligible_reason(observed) == ""
+    metrics.record_terminal_results("ttl-no-op", [observed], path=path)
+    conn = sqlite3.connect(path)
+    try:
+        assert conn.execute(
+            "SELECT outcome,reason_code,independently_ineligible_reason FROM source_attempts"
+        ).fetchall() == [("skipped", "none", "")]
+    finally:
+        conn.close()
+    assert (
+        classify_failure_reason({**observed, "failure_reason_code": "transport"})
+        == "transport"
+    )
+    assert classify_failure_reason({**observed, "state": "locked"}) != "none"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"targets_due": False},
+        {"targets_due": 0.0},
+        {"targets_with_data": True},
+        {"processing": 1},
+        {"failure_reason_code": "contract"},
+        {"public_aggregates": {"attempted": 1}},
+        {"public_aggregates": {"failed": 1}},
+        {"premium_session": {"state": "denied"}},
+    ],
+)
+def test_invalid_mulligan_skip_keeps_the_cache_diagnosis(change):
+    source = "hsreplay_mulligan"
+    raw = {
+        "source_id": source,
+        "ok": True,
+        "state": "ok",
+        "published": False,
+        "serving_cached_dataset": True,
+        "fetched_at": "2026-03-04T06:00:00Z",
+        "attempted": 0,
+        "targets_due": 0,
+        "targets": 1,
+        "targets_with_data": 1,
+        **change,
+    }
+    with patch("app.reliability_telemetry.record_terminal_results") as record:
+        _run_pipeline_command_with_telemetry(source, lambda: raw)
+    assert classify_terminal_status(record.call_args.args[1][0]) == "lkg_served"
+    assert cli._hsreplay_refresh_exit(source, raw, scheduled=True) == 10

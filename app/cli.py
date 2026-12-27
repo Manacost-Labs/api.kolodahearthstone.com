@@ -120,7 +120,10 @@ def _run_pipeline_command_with_telemetry(
 
     terminal = dict(result)
     for name, value in phoenix.pipeline_fields(source_id, result).items():
-        terminal.setdefault(name, value)
+        if name == "state":
+            terminal[name] = value
+        else:
+            terminal.setdefault(name, value)
     terminal["source_id"] = source_id
     if (
         source_id == "hsguru_meta_matrix"
@@ -207,8 +210,8 @@ def _hsreplay_refresh_exit(
         return int(ExitCode.DEGRADED)
     if result.get("ok") and (
         result.get("published")
-        or source_id == "hsreplay_assemble"
-        or (scheduled and phoenix.nothing_due(source_id, result))
+        or (source_id == "hsreplay_assemble" and not scheduled and result.get("state") == "locked")
+        or ((scheduled or source_id == "hsreplay_assemble") and phoenix.nothing_due(source_id, result))
     ):
         return int(ExitCode.OK)
     if result.get("published") or (

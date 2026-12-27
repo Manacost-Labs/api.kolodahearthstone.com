@@ -260,6 +260,17 @@ def classify_failure_reason(status: Mapping[str, object]) -> str:
     explicit = str(status.get("failure_reason_code") or "").strip().lower()
     if explicit in FAILURE_REASONS:
         return explicit
+    if (
+        outcome == "skipped"
+        and status.get("reason") == "nothing_due"
+        and status.get("skipped") is True
+        and status.get("state") == "ok"
+        and status.get("fetched_at")
+        and not status.get("stop_reason")
+    ):
+        # This is still a skip. It does not prove a new publication or give
+        # the occurrence an independent exclusion from reliability accounting.
+        return "none"
 
     ai_review = status.get("ai_review") or status.get("latest_ai_review")
     if isinstance(ai_review, Mapping) and ai_review.get("quarantine") is True:
