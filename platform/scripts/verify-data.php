@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/sync-context.php';
+require_once __DIR__ . '/analytics-verification.php';
 require_once __DIR__ . '/raw-datasets-contract.php';
 
 const PLATFORM_DIR = __DIR__ . '/..';
@@ -73,9 +74,11 @@ function safeIdentifier(string $identifier): string
     return '"' . $identifier . '"';
 }
 
-function sqliteScalar(string $sql): string
+function sqliteScalar(string $sql, string $db = ANALYTICS_DB): string
 {
-    return runProcess(['/usr/bin/sqlite3', '-noheader', ANALYTICS_DB, $sql]);
+    return runProcess([
+        '/usr/bin/sqlite3', '-readonly', '-bail', '-noheader', '-cmd', '.timeout 5000', $db, $sql,
+    ]);
 }
 
 function combineAnalyticsContracts(array ...$groups): array
@@ -269,7 +272,16 @@ function compareSchemaCounts(PDO $mysql, ?int $versionStart = null): array
     return [$mismatches, $warnings, $sourceTotal, $targetTotal, count($tables)];
 }
 
-function compareSqliteCounts(): array
+function analyticsSourceCount(string $table): int
+{
+    $value = sqliteScalar('SELECT COUNT(*) FROM ' . safeIdentifier($table) . ';');
+    if (!preg_match('/^(?:0|[1-9][0-9]*)$/D', $value) || (string)(int)$value !== $value) {
+        throw new RuntimeException('Missing SQLite row count');
+    }
+    return (int)$value;
+}
+
+function compareSqliteCounts(?array $deckPlan = null): array
 {
     $mismatches = [];
     $warnings = [];
@@ -336,17 +348,19 @@ function compareSqliteCounts(): array
     $sourceTotal = 0;
     $targetTotal = 0;
     $tables = analyticsSourceTables();
-
+    $report = targetScalar(
+        "BEGIN READ ONLY; SET LOCAL max_parallel_workers_per_gather=0;\n"
+        . analyticsCountSql($tables, $deckPlan !== null) . "\nCOMMIT;",
+    );
+    $counts = analyticsTargetCounts($tables, $deckPlan, $report);
     foreach ($tables as $table) {
-        safeIdentifier($table);
-        $sourceCount = (int)sqliteScalar('SELECT COUNT(*) FROM "' . $table . '";');
-        $targetCount = (int)targetScalar(
-            'SELECT COUNT(*) FROM analytics.' . safeIdentifier($table) . ';'
-        );
+        $sourceCount = analyticsSourceCount($table);
+        $targetCount = $counts[$table];
         $sourceTotal += $sourceCount;
         $targetTotal += $targetCount;
         if ($sourceCount !== $targetCount) {
-            if (in_array($table, $retentionTables, true)) {
+            if (in_array($table, $retentionTables, true)
+                || analyticsDeckLag($table, $deckPlan, $sourceCount, $targetCount)) {
                 $warnings[] = "analytics.{$table}: shadow lag=" . ($sourceCount - $targetCount);
             } elseif (in_array($table, $appendOnlyTables, true) && $targetCount <= $sourceCount) {
                 $warnings[] = "analytics.{$table}: shadow lag=" . ($sourceCount - $targetCount);
@@ -417,7 +431,7 @@ try {
     [$catalogMismatches, $warnings, $catalogSource, $catalogTarget, $catalogTables] = compareSchemaCounts(
         $mysql, versionWatermark($argv),
     );
-    [$analyticsMismatches, $analyticsWarnings, $analyticsSource, $analyticsTarget, $analyticsTables] = compareSqliteCounts();
+    [$analyticsMismatches, $analyticsWarnings, $analyticsSource, $analyticsTarget, $analyticsTables] = compareSqliteCounts(analyticsDeckPlan($argv));
     $warnings = array_merge($warnings, $analyticsWarnings);
     $keyMismatches = verifyPrimaryKeys($mysql);
 

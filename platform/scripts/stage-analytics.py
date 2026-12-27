@@ -463,7 +463,8 @@ def stage_analytics(source: Path, pg_command: list[str], full: bool = False) -> 
             writer.write(f'ANALYZE analytics_stage.{table};\n')
         writer.write('ANALYZE analytics_sync_stage.tables;\nANALYZE analytics_sync_stage.changed_chunks;\nCOMMIT;\n')
         writer.finish()
-        return {'event': 'analytics_stage_completed', 'rows_read': sum(p['source_rows'] for p in plans),
+        return {'event': 'analytics_stage_completed', 'generation': generation,
+                'rows_read': sum(p['source_rows'] for p in plans),
                 'rows_staged': sum(p['rows_staged'] for p in plans),
                 'chunks_changed': sum(p['chunks_changed'] for p in plans),
                 'seconds': round(time.monotonic() - started, 3),

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/sync-context.php';
+require_once __DIR__ . '/analytics-verification.php';
 
 const PLATFORM_DIR = __DIR__ . '/..';
 
@@ -68,9 +69,8 @@ try {
         $analyticsCommand[] = '--full';
     }
     $analyticsOutput = runProcess($analyticsCommand);
-    if ($analyticsOutput !== '') {
-        fwrite(STDOUT, $analyticsOutput . PHP_EOL);
-    }
+    $deckWatermark = analyticsDeckArgument($analyticsOutput);
+    fwrite(STDOUT, $analyticsOutput . PHP_EOL);
 
     $mergeSql = <<<'SQL'
 BEGIN;
@@ -361,6 +361,7 @@ SQL;
     }
     $verifyOutput = runProcess([
         __DIR__ . '/verify-data.php', '--sync-contract', '--catalog-through=' . $boundary,
+        $deckWatermark,
     ]);
     fwrite(STDOUT, $verifyOutput . PHP_EOL);
     fwrite(STDOUT, 'Atomic shadow synchronization completed.' . PHP_EOL);

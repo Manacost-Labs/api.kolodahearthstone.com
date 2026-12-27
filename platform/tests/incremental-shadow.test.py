@@ -668,6 +668,76 @@ class IncrementalShadowFixture(unittest.TestCase):
         self.assertEqual(self.rows_state(), baseline_rows)
         self.assertEqual(self.checkpoints(), baseline_checkpoints)
 
+    def test_sqlite_verification_waits_for_writer_and_opens_read_only(self):
+        # Use the same CLI invocation as production on a separate rollback-journal
+        # fixture so BEGIN EXCLUSIVE really blocks readers (unlike WAL).
+        fixture = self.workdir / "check-locked.sqlite3"
+        source = sqlite3.connect(fixture)
+        self.addCleanup(source.close)
+        source.execute("CREATE TABLE decks (id INTEGER PRIMARY KEY)")
+        source.execute("INSERT INTO decks VALUES (1)")
+        source.commit()
+
+        def run(sql):
+            return subprocess.Popen(
+                ["php", "-r", 'require $argv[1]; echo sqliteScalar($argv[3], $argv[2]);',
+                 str(ROOT / "scripts" / "verify-data.php"), str(fixture), sql],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+
+        source.execute("BEGIN EXCLUSIVE")
+        source.execute("INSERT INTO decks VALUES (2)")
+        with run("SELECT count(*) FROM decks;") as reader:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                reader.wait(timeout=0.25)
+            source.commit()
+            body, _ = reader.communicate(timeout=7)
+            self.assertEqual((reader.returncode, body), (0, "2"))
+
+        with run("DELETE FROM decks;") as write:
+            write.communicate(timeout=7)
+            self.assertNotEqual(write.returncode, 0)
+        self.assertEqual(source.execute("SELECT COUNT(*) FROM decks").fetchone()[0], 2)
+        source.execute("BEGIN EXCLUSIVE")
+        with run("SELECT count(*) FROM decks;") as busy:
+            body, _ = busy.communicate(timeout=8)
+            self.assertNotEqual(busy.returncode, 0)
+            self.assertEqual(body, "")
+        source.rollback()
+
+    def test_verifier_binds_count_to_the_generation_that_was_published(self):
+        report = self.sync()
+        verifier = str(ROOT / 'scripts' / 'analytics-verification.php')
+
+        def php(program: str, data: str = "", *, check=True):
+            return subprocess.run(
+                ["php", "-r", 'require $argv[1];' + program, verifier], input=data, text=True,
+                check=check, capture_output=True,
+            )
+
+        sql = php('echo analyticsCountSql(["decks", "fetch_log"], true);').stdout
+        validate = """
+            [$stage, $actual] = json_decode(stream_get_contents(STDIN), true, 64, JSON_THROW_ON_ERROR);
+            $plan = analyticsDeckPlan(["--sync-contract", analyticsDeckArgument(json_encode($stage))]);
+            $counts = analyticsTargetCounts(["decks","fetch_log"], $plan, json_encode($actual));
+            echo $counts["decks"];
+        """
+
+        def verify(*, check=True):
+            return php(validate, json.dumps([report, json.loads(scalar(sql))]), check=check)
+
+        self.assertEqual(int(verify().stdout), self.table_count("decks"))
+        psql("UPDATE platform.analytics_shadow_state SET generation='other' WHERE table_name='decks';")
+        self.assertNotEqual(verify(check=False).returncode, 0)
+        report = self.sync(full=True)
+        self.assertEqual(int(verify().stdout), self.table_count("decks"))
+        psql("DELETE FROM analytics.decks WHERE ctid IN (SELECT ctid FROM analytics.decks LIMIT 1);")
+        self.assertNotEqual(verify(check=False).returncode, 0)
+        report = self.sync(full=True)
+        psql("TRUNCATE analytics.decks;")
+        self.assertIsNone(json.loads(scalar(sql))["decks"])
+        self.assertNotEqual(verify(check=False).returncode, 0)
+
     def test_stale_generation_cannot_publish_twice(self) -> None:
         self.sync()
         self.sqlite("UPDATE decks SET value = 'source correction' WHERE id = 1")
