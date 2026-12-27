@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 import json
@@ -1418,6 +1420,32 @@ class StandardCardsFetcherPublicationTest(unittest.IsolatedAsyncioTestCase):
                 )
 
 
+# Each request durably writes several files. The ordering is the assertion,
+# not the time taken to sync a filesystem under load.
+_API_WAIT_SECONDS = 12.0
+
+
+@contextmanager
+def _overlap_api_requests(
+    first: threading.Thread,
+    second: threading.Thread,
+    entered: threading.Event,
+    release: threading.Event,
+) -> Iterator[None]:
+    """Drain request threads before TestClient closes, even after an assertion."""
+    first.start()
+    try:
+        if not entered.wait(_API_WAIT_SECONDS):
+            raise AssertionError("first request did not reach the publication barrier")
+        second.start()
+        yield
+    finally:
+        release.set()
+        first.join(timeout=_API_WAIT_SECONDS)
+        if second.ident is not None:
+            second.join(timeout=_API_WAIT_SECONDS)
+
+
 class StandardCardsPublicationApiTest(unittest.TestCase):
     def test_bootstrap_rebuilds_missing_or_corrupt_manifest_from_revalidated_immutable(
         self,
@@ -2266,7 +2294,7 @@ class StandardCardsPublicationApiTest(unittest.TestCase):
                     should_block = call_count == 1
                 if should_block:
                     entered_sync.set()
-                    if not release_sync.wait(3.0):
+                    if not release_sync.wait(2 * _API_WAIT_SECONDS):
                         raise AssertionError("test did not release cache sync")
                 real_save_dataset(source_id, payload)
 
@@ -2294,18 +2322,13 @@ class StandardCardsPublicationApiTest(unittest.TestCase):
                     target=upload,
                     args=("second", second_payload, second_done),
                 )
-                first.start()
-                self.assertTrue(entered_sync.wait(2.0))
-                second.start()
-                try:
+                with _overlap_api_requests(
+                    first, second, entered_sync, release_sync
+                ):
                     self.assertFalse(
                         second_done.wait(0.2),
                         "a newer publish passed the older cache/status sync",
                     )
-                finally:
-                    release_sync.set()
-                first.join(timeout=3.0)
-                second.join(timeout=3.0)
 
             self.assertFalse(first.is_alive())
             self.assertFalse(second.is_alive())
@@ -2353,7 +2376,7 @@ class StandardCardsPublicationApiTest(unittest.TestCase):
                     should_delay = call_count == 1
                 if should_delay:
                     older_waiting.set()
-                    if not release_older.wait(3.0):
+                    if not release_older.wait(2 * _API_WAIT_SECONDS):
                         raise AssertionError("test did not release older reconciliation")
                 return original_reconcile(self, source_id, **kwargs)
 
@@ -2387,18 +2410,13 @@ class StandardCardsPublicationApiTest(unittest.TestCase):
                     target=upload,
                     args=("newer", newer_payload, newer_done),
                 )
-                older.start()
-                self.assertTrue(older_waiting.wait(2.0))
-                newer.start()
-                try:
+                with _overlap_api_requests(
+                    older, newer, older_waiting, release_older
+                ):
                     self.assertTrue(
-                        newer_done.wait(2.0),
+                        newer_done.wait(_API_WAIT_SECONDS),
                         "newer publication did not finish before delayed reconciliation",
                     )
-                finally:
-                    release_older.set()
-                older.join(timeout=3.0)
-                newer.join(timeout=3.0)
 
             self.assertFalse(older.is_alive())
             self.assertFalse(newer.is_alive())
@@ -2872,7 +2890,7 @@ class StandardCardsPublicationApiTest(unittest.TestCase):
                     should_block = call_count == 1
                 if should_block:
                     entered_sync.set()
-                    if not release_sync.wait(3.0):
+                    if not release_sync.wait(2 * _API_WAIT_SECONDS):
                         raise AssertionError("test did not release rollback cache sync")
                 real_save_dataset(source_id, payload)
 
@@ -2904,18 +2922,13 @@ class StandardCardsPublicationApiTest(unittest.TestCase):
             with patch("app.storage.save_dataset", side_effect=block_first_cache_sync):
                 rollback_thread = threading.Thread(target=rollback)
                 publish_thread = threading.Thread(target=publish)
-                rollback_thread.start()
-                self.assertTrue(entered_sync.wait(2.0))
-                publish_thread.start()
-                try:
+                with _overlap_api_requests(
+                    rollback_thread, publish_thread, entered_sync, release_sync
+                ):
                     self.assertFalse(
                         publish_done.wait(0.2),
                         "publish passed rollback cache/status reconciliation",
                     )
-                finally:
-                    release_sync.set()
-                rollback_thread.join(timeout=3.0)
-                publish_thread.join(timeout=3.0)
 
             self.assertFalse(rollback_thread.is_alive())
             self.assertFalse(publish_thread.is_alive())
