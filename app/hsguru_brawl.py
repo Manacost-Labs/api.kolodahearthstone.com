@@ -18,8 +18,9 @@ from . import phoenix_transport as phoenix
 from .hsguru_decks import parse_hsguru_decks_html
 from .hsguru_meta_matrix import HSGuruMetaSchemaError, parse_meta_table
 from .hsguru_pages import HSGURU, PageFetcher, PageReader, is_paywalled
+from .hsguru_publication import cached_data
 from .source_state import SourceState
-from .storage import load_dataset, save_dataset, save_status
+from .storage import save_dataset, save_status
 
 SOURCE_ID = "hsguru_brawl"
 FORMAT_ID = -1
@@ -216,6 +217,38 @@ def _base_slice(structured: dict[str, Any]) -> dict[str, Any] | None:
     )
 
 
+def _cached_base(checked_at: str) -> tuple[str | None, int]:
+    """Only count the previously published all-ranks table the API can serve."""
+    data = cached_data(SOURCE_ID, checked_at=checked_at)
+    if not data or data.get("period") != PERIOD or data.get("format_id") != FORMAT_ID:
+        return None, 0
+    tables = data.get("meta")
+    if not isinstance(tables, list) or not all(isinstance(t, dict) for t in tables):
+        return None, 0
+    matches = [t for t in tables if t.get("key") == BASE_KEY]
+    if len(matches) != 1:
+        return None, 0
+    base = matches[0]
+    rows = base.get("rows")
+    if (
+        base.get("rank") != "all"
+        or base.get("coin") != "any_player"
+        or base.get("opponent_class") != ANY_OPPONENT
+        or not isinstance(rows, list)
+        or not rows
+        or not all(
+            isinstance(row, dict)
+            and isinstance(row.get("archetype"), str)
+            and row["archetype"].strip()
+            and type(row.get("games")) is int
+            and row["games"] > 0
+            for row in rows
+        )
+    ):
+        return None, 0
+    return data["fetched_at"], len(rows)
+
+
 async def refresh_hsguru_brawl(*, fetcher: PageFetcher | None = None) -> dict[str, Any]:
     reader = PageReader(SOURCE_ID, fetcher=fetcher)
     structured = await collect(reader)
@@ -227,9 +260,9 @@ async def refresh_hsguru_brawl(*, fetcher: PageFetcher | None = None) -> dict[st
     # not a usable Brawl snapshot and the last one keeps being served.
     stop = phoenix.stop_fields(reader.stop_reason)
     published = not stop and base is not None and bool(base.get("rows"))
-    previous = load_dataset(SOURCE_ID) or {}
-    observed_at = structured["fetched_at"] if published else previous.get("fetched_at")
     if published:
+        observed_at = structured["fetched_at"]
+        cached_count = 0
         save_dataset(
             SOURCE_ID,
             {
@@ -244,6 +277,8 @@ async def refresh_hsguru_brawl(*, fetcher: PageFetcher | None = None) -> dict[st
                 "data": {"structured": structured},
             },
         )
+    else:
+        observed_at, cached_count = _cached_base(finished_at)
     state = (
         SourceState.OK
         if published and not structured["missing_slices"]
@@ -262,6 +297,10 @@ async def refresh_hsguru_brawl(*, fetcher: PageFetcher | None = None) -> dict[st
     )
     archetypes = len(base.get("rows") or []) if base else 0
     decks = sum(len(item["rows"]) for item in structured["decks"])
+    served = {
+        "serving_cached_dataset": cached_count > 0,
+        "rows_total": archetypes if published else cached_count,
+    }
     failure: dict[str, Any] = {}
     if missing or not published:
         failure = {
@@ -282,13 +321,12 @@ async def refresh_hsguru_brawl(*, fetcher: PageFetcher | None = None) -> dict[st
             "fetched_at": observed_at,
             "http_status": 200 if published else None,
             "backend": phoenix.backend(),
-            "rows_total": archetypes,
+            **served,
             "detail": (
                 f"HSGuru Brawl: {len(structured['meta'])} meta slices, {archetypes} "
                 f"archetypes, {decks} decks, {len(structured['missing_slices'])} missing, "
                 f"{phoenix.backend()} credits {acquisition['scrape_do_credits']}"
             ),
-            "serving_cached_dataset": not published and bool(previous),
             "last_refresh_state": str(state),
             "last_refresh_at": finished_at,
             "missing_slices": missing,
@@ -302,6 +340,7 @@ async def refresh_hsguru_brawl(*, fetcher: PageFetcher | None = None) -> dict[st
         "published": published,
         "source_id": SOURCE_ID,
         "fetched_at": observed_at,
+        **served,
         **stop,
         "meta_slices": len(structured["meta"]),
         "archetypes": archetypes,

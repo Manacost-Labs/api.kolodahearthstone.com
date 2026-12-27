@@ -362,9 +362,9 @@ def test_brawl_missing_reason_is_bounded(error: str, reason: str) -> None:
 
 
 def test_brawl_without_the_all_ranks_table_keeps_the_last_snapshot(isolated) -> None:
-    save_dataset(
-        brawl.SOURCE_ID, {"fetched_at": "2026-10-24T00:00:00+00:00", "data": {}}
-    )
+    seed = asyncio.run(brawl.refresh_hsguru_brawl(fetcher=RoutedFetcher(_brawl_route)))
+    assert seed["published"]
+    original = load_dataset(brawl.SOURCE_ID)
     failed = brawl.meta_url("all", "any_player", brawl.ANY_OPPONENT)
 
     result = asyncio.run(
@@ -372,10 +372,11 @@ def test_brawl_without_the_all_ranks_table_keeps_the_last_snapshot(isolated) -> 
     )
 
     assert result["published"] is False and result["state"] == "fetch_error"
-    assert load_dataset(brawl.SOURCE_ID)["fetched_at"] == "2026-10-24T00:00:00+00:00"
+    assert load_dataset(brawl.SOURCE_ID) == original
     status = load_status(brawl.SOURCE_ID)
     assert status["serving_cached_dataset"] is True
-    assert status["fetched_at"] == "2026-10-24T00:00:00+00:00"
+    assert status["fetched_at"] == original["fetched_at"]
+    assert status["rows_total"] == 3
     assert status["state"] == "fetch_error"
     assert status["failure_reason_code"] == "unavailable"
 
@@ -765,6 +766,11 @@ def test_phoenix_page_refusal_keeps_snapshot_and_stops_queue(
     monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
     previous = {"fetched_at": old, "data": {"structured": {"marker": "test"}}}
     if old:
+        if source_id == brawl.SOURCE_ID:
+            seed = asyncio.run(runner(fetcher=RoutedFetcher(_brawl_route)))
+            assert seed["published"]
+            previous = load_dataset(source_id)
+            previous["fetched_at"] = previous["data"]["structured"]["fetched_at"] = old
         save_dataset(source_id, previous)
     calls = []
 

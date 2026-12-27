@@ -2019,7 +2019,7 @@ def main(argv: list[str] | None = None) -> int:
             refresh_window_id=dedicated_refresh_window_id,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
-        return int(ExitCode.OK) if result.get("ok") else int(ExitCode.ERROR)
+        return _hsguru_refresh_exit(source_id, result, scheduled=args.scheduled)
     if args.command == "refresh-hsguru-esports":
         from .hsguru_esports import (
             LEGACY_SOURCE_ID,
