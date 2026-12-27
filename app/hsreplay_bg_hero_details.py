@@ -466,7 +466,9 @@ async def _refresh_bg_hero_details_unlocked(
     # Optional labels must not trigger a request if the required index is unavailable.
     try:
         names = await _composition_names()
-    except Exception as exc:  # noqa: BLE001 - optional labels must not block statistics
+    except Exception as exc:  # noqa: BLE001 - optional labels may have a bad schema
+        if phoenix.batch_stop(exc):
+            return _preserve_bg_hero_details_after_failure(exc, refreshed_at=fetched_at)
         names = {}
         errors.append(
             {
@@ -475,7 +477,7 @@ async def _refresh_bg_hero_details_unlocked(
             }
         )
 
-    index_rows = solo_index["heroes"][: limit or None]
+    index_rows = solo_index["heroes"][:limit]
     source_rows = {
         int(row["dbfId"]): {
             "hero_dbf_id": int(row["dbfId"]),
@@ -708,6 +710,8 @@ async def refresh_bg_hero_details(
     concurrency: int = 3,
 ) -> dict[str, Any]:
     """Refresh hero details unless another process owns this source."""
+    if limit is not None and (type(limit) is not int or not 1 <= limit <= 500):
+        raise ValueError("Hero detail limit must be an integer from 1 to 500")
     locks = ResourceLockSet(
         [SOURCE_ID, HEROES_SOURCE_ID],
         metadata={"operation": "refresh_bg_hero_details"},

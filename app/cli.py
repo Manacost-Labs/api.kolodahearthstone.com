@@ -935,7 +935,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "stats",
         help="Print counts and current revision of archetype translations.",
     )
-    return parser.parse_args(argv)
+    options = parser.parse_args(argv)
+    if (
+        options.command == "refresh-bg-hero-details"
+        and options.limit is not None
+        and not 1 <= options.limit <= 500
+    ):
+        bg_hero_details.error("--limit must be an integer from 1 to 500")
+    return options
 
 
 def _game_change_audit_exit_code(result: dict[str, object]) -> int:
