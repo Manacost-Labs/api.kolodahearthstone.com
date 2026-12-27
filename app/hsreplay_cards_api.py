@@ -354,7 +354,8 @@ def _has_metric(card: dict[str, Any]) -> bool:
 
 
 async def fetch_hsreplay_ranked_cards(source: Source, *, locale: str = "ruRU") -> dict[str, Any]:
-    """Load HSReplay Gold cards (14d) via analytics JSON."""
+    """Read the exact requested ranked slice via the configured JSON channel."""
+    from . import phoenix_transport
     from .hsreplay_client import HsReplayQueryProcessingError, fetch_hsreplay_json
 
     sort_mode = _sort_mode(source)
@@ -377,9 +378,13 @@ async def fetch_hsreplay_ranked_cards(source: Source, *, locale: str = "ruRU") -
     except Exception as direct_error:
         from .refresh_context import is_direct_only_candidate_confirmation
 
-        # A rendered page fallback would hit the same cold HSReplay query.
-        if is_direct_only_candidate_confirmation() or isinstance(
-            direct_error, HsReplayQueryProcessingError
+        # Phoenix already selected the only valid client for this query.
+        # Rendering the URL would resend a subscriber query anonymously or
+        # retry a public refusal and pause unrelated work on the same host.
+        if (
+            phoenix_transport.supports(api_url)
+            or is_direct_only_candidate_confirmation()
+            or isinstance(direct_error, HsReplayQueryProcessingError)
         ):
             raise
         from .hsreplay_card_periods import fetch_hsreplay_card_period_json

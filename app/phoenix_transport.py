@@ -247,6 +247,10 @@ def read(
 ) -> Page:
     if not supports(url):
         raise PhoenixError("unsupported_origin")
+    # The generic HTML/screenshot paths bypass replay(). Refuse locally
+    # without consuming the browser quota or forwarding account data.
+    if urlsplit(url).hostname.removeprefix("www.") == "hsreplay.net" and requires_account(url):
+        raise PhoenixError("account_required")
     started = time.monotonic()
     options = dict(
         url=url,
