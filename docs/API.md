@@ -710,6 +710,13 @@ of other formats or that a historical copy is still current.
 
 ## HSGuru Streamers
 
+The optional Legend 1000 recovery job runs its age and empty-window checks
+before consulting local Phoenix health. A reported HSGuru cooldown, exhausted
+daily quota or failed health check skips this tick via the first systemd
+`ExecCondition`. It does not update the source status, record another HTTP
+response or start the downstream containers. The next recovery tick rechecks
+eligibility. The regular streamer schedule remains independent.
+
 Подробно: [HSGURU_STREAMERS.md](HSGURU_STREAMERS.md). Источник
 `hsguru_streamers` (pipeline). Таймер
 `hs-data-api-docker-refresh-hsguru-streamers.timer` раз в 5 минут читает:

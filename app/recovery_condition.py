@@ -29,11 +29,11 @@ def _parse_timestamp(value: Any) -> datetime | None:
         return None
     try:
         parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-    except ValueError:
+        if parsed.tzinfo is None:
+            return None
+        return parsed.astimezone(UTC)
+    except (ValueError, OverflowError):
         return None
-    if parsed.tzinfo is None:
-        return None
-    return parsed.astimezone(UTC)
 
 
 def recovery_decision(
@@ -149,11 +149,27 @@ def main(argv: list[str] | None = None) -> int:
             "error_type": type(exc).__name__,
         }
     else:
-        decision = recovery_decision(
-            status,
-            now=_utc_now(),
-            min_age_seconds=args.min_age_seconds,
-        )
+        if isinstance(status, dict) and status.get("source_id", args.source) != args.source:
+            decision = {"ok": False, "run": False, "reason": "status_source_mismatch"}
+        else:
+            decision = recovery_decision(
+                status,
+                now=_utc_now(),
+                min_age_seconds=args.min_age_seconds,
+            )
+    if decision.get("run") is True and args.source == "hsguru_streamer_decks_legend_1000":
+        # This is the first ExecCondition. Defer before starting two more
+        # containers, keeping the time of the previous live attempt intact.
+        from .phoenix_transport import shared_public_hold
+
+        if pending := shared_public_hold(SOURCE_BY_ID[args.source].url):
+            decision.update(
+                run=False,
+                ok=pending.reason != "health_unavailable",
+                reason=pending.stop_reason or "phoenix_paused",
+            )
+            if pending.delay:
+                decision["retry_after"] = pending.delay
     payload = {"source_id": args.source, **decision}
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0 if payload.get("run") is True else 1
