@@ -866,6 +866,59 @@ def _target_stale(target: Mapping[str, Any] | None, now: datetime) -> bool:
     return (now - checked).total_seconds() / 3600 > 2 * TTL_HOURS
 
 
+def _reprint(
+    base: pools.CardBase, item: Mapping[str, Any], option: Mapping[str, Any]
+) -> bool:
+    """A shared title and type narrow the search. Only a card link proves a reprint."""
+    card = base.by_dbf.get(item["dbf_id"])
+    picked = base.by_dbf.get(option["dbf_id"])
+    if not card or not picked:
+        return False
+    return (
+        card.get("countAsCopyOfDbfId") == option["dbf_id"]
+        or picked.get("countAsCopyOfDbfId") == item["dbf_id"]
+        or card["id"] == "CORE_" + picked["id"]
+        or picked["id"] == "CORE_" + card["id"]
+    )
+
+
+def _pool_stats(
+    base: pools.CardBase, pool: Mapping[str, Any], options: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Match the exact DBF id first. Never choose between metrics by row order."""
+    exact = {option["dbf_id"]: option for option in options}
+    by_title: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for option in options:
+        option["in_pool"] = False if pool.get("resolved") else None
+        if option.get("name") and option.get("type"):
+            by_title.setdefault((option["name"], option["type"]), []).append(option)
+
+    cards = []
+    for item in pool.get("cards") or []:
+        stat = exact.get(item["dbf_id"])
+        others = [
+            opt
+            for opt in by_title.get((item.get("name"), item.get("type")), ())
+            if opt is not stat and _reprint(base, item, opt)
+        ]
+        if pool.get("resolved"):
+            if stat is not None:
+                stat["in_pool"] = True
+            for opt in others:
+                opt["in_pool"] = True
+        if stat is None and len(others) == 1:
+            stat = others[0]
+        cards.append(
+            {
+                **item,
+                "has_stats": stat is not None and not stat["low_sample"],
+                "popularity": stat.get("popularity") if stat else None,
+                "win_rate": stat.get("win_rate") if stat else None,
+            }
+        )
+    return cards
+
+
 def assemble(
     base: pools.CardBase,
     card: Mapping[str, Any],
@@ -880,7 +933,6 @@ def assemble(
     target = stored.get("target")
     snapshot = stored.get("snapshot")
     rows = list(stored.get("rows") or [])
-    pool_by_name = {str(item.get("name")): item for item in pool.get("cards") or []}
     options: list[dict[str, Any]] = []
     for row in rows:
         option_card = base.by_dbf.get(int(row["dbf_id"]))
@@ -889,30 +941,15 @@ def assemble(
             if option_card
             else {"dbf_id": int(row["dbf_id"]), "card_id": row.get("card_id")}
         )
-        name = described.get("name")
         options.append(
             {
                 **described,
                 "popularity": row.get("popularity"),
                 "win_rate": row.get("win_rate"),
-                "in_pool": bool(name and name in pool_by_name)
-                if pool.get("resolved")
-                else None,
             }
         )
     _mark_options(options)
-    stats_by_name = {str(option.get("name")): option for option in options}
-    pool_cards = []
-    for item in pool.get("cards") or []:
-        stat = stats_by_name.get(str(item.get("name")))
-        pool_cards.append(
-            {
-                **item,
-                "has_stats": stat is not None and not stat["low_sample"],
-                "popularity": stat.get("popularity") if stat else None,
-                "win_rate": stat.get("win_rate") if stat else None,
-            }
-        )
+    pool_cards = _pool_stats(base, pool, options)
     if kind not in pools.STATS_KINDS:
         stats_state = "not_tracked"
     elif target is None:
