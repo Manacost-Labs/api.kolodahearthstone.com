@@ -83,7 +83,7 @@ def test_local_account_pause_is_not_a_new_probe(local, monkeypatch, reason, fail
     fetch = AsyncMock(side_effect=AssertionError("a local hold does not reach the provider"))
     answer = asyncio.run(m.probe_premium(fetch))
     assert answer["state"] == "unknown" and answer["checked_at"] is None
-    assert answer.get("local_hold") and not answer.get("http_status")
+    assert answer["local_hold"] and answer["http_status"] is None
     assert answer["failure_reason_code"] == failure and reason in answer["detail"]
     assert m.keep_known_denial(answer, {"state": "ok", "checked_at": "old"})["checked_at"] == "old"
     assert m.keep_known_denial(answer, {"state": "ok", "checked_at": "old"})["state"] == "unknown"

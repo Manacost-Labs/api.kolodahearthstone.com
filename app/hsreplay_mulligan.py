@@ -743,7 +743,7 @@ class ScrapeDoClient:
 def _deferred_account(reason: str) -> dict[str, Any]:
     """The provider was not contacted, so there is no new observation or HTTP status."""
     return {
-        "state": "unknown", "checked_at": None, "local_hold": True,
+        "state": "unknown", "checked_at": None, "local_hold": True, "http_status": None,
         "failure_reason_code": phoenix.stop_fields(reason).get("failure_reason_code", "unavailable"),
         "detail": f"HSReplay account check postponed: {reason}",
     }
