@@ -573,6 +573,12 @@ async def _download_response_direct_unproxied(
                 trust_env=False,
             ) as client:
                 response = await client.get(url, headers=headers)
+            # A verification response says nothing about the subscription.
+            # It may carry a 2xx or a 5xx status, both terminal for this run.
+            if phoenix_transport.enabled() and response.headers.get(
+                "cf-mitigated", ""
+            ).lower() == "challenge":
+                raise phoenix_transport.PhoenixError("challenge_confirmed", response.status_code)
             if response.is_redirect:
                 if phoenix_transport.enabled():
                     raise phoenix_transport.PhoenixError("access_denied", response.status_code)

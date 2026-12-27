@@ -734,7 +734,7 @@ class ScrapeDoClient:
 
 
 async def probe_premium(fetch: JsonFetcher) -> dict[str, Any]:
-    """Check the session on ``/api/v1/account/`` (one credit)."""
+    """A subscription must be explicitly confirmed by the account endpoint."""
 
     from .hsreplay_client import _hsreplay_cookie_header
 
@@ -750,11 +750,34 @@ async def probe_premium(fetch: JsonFetcher) -> dict[str, Any]:
         premium = result.payload.get("is_premium")
         if premium is True:
             return {"state": "ok", "checked_at": checked_at, "detail": None}
+        if premium is False:
+            return {
+                "state": "not_premium",
+                "checked_at": checked_at,
+                "detail": "HSReplay account returned is_premium=false",
+            }
         return {
-            "state": "not_premium",
-            "checked_at": checked_at,
-            "detail": "HSReplay account answered without premium (is_premium is not true)",
+            "state": "unknown", "checked_at": checked_at,
+            "failure_reason_code": "contract",
+            "detail": "account response did not contain a boolean is_premium",
         }
+    if phoenix.enabled() and result.stop_reason:
+        fields = phoenix.stop_fields(result.stop_reason)
+        failure = fields.get("failure_reason_code")
+        if result.status == 401 and result.stop_reason == "phoenix_access_denied":
+            failure = "authentication"
+        if failure:
+            # 403 can come from the edge or the endpoint. Neither establishes
+            # that an account expired. Only a 401 is a login diagnostic.
+            return {
+                "state": "denied" if failure in ("authentication", "access_blocked") else "unknown",
+                "checked_at": checked_at, "http_status": result.status or None,
+                "failure_reason_code": failure,
+                "detail": (
+                    f"HSReplay account check: {result.stop_reason} (HTTP {result.status})"
+                    if result.status else f"HSReplay account check: {result.stop_reason}"
+                ),
+            }
     if result.outcome == "denied":
         return {
             "state": "denied",
@@ -768,6 +791,19 @@ async def probe_premium(fetch: JsonFetcher) -> dict[str, Any]:
         "state": "unknown",
         "checked_at": checked_at,
         "detail": f"session probe inconclusive: {result.outcome} {result.detail}".strip(),
+    }
+
+
+def keep_known_denial(current: dict[str, Any], previous: dict[str, Any]) -> dict[str, Any]:
+    """Keep the last conclusive denial and only the latest inconclusive check."""
+    if current["state"] != "unknown" or previous["state"] not in PREMIUM_BAD_STATES:
+        return current
+    original = str(previous.get("detail") or "").split(" (kept:", 1)[0]
+    return {
+        **current,
+        "state": previous["state"],
+        "checked_at": previous["checked_at"],
+        "detail": f"{original[:300]} (kept: {str(current.get('detail') or '')[:300]})",
     }
 
 
@@ -926,13 +962,7 @@ async def _refresh_unlocked(
 
         premium = await probe_premium(counted)
         previous = premium_session_from_run(store.latest_finished_run(conn))
-        if premium["state"] == "unknown" and previous["state"] in PREMIUM_BAD_STATES:
-            # An inconclusive probe (no budget, network) must not hide a
-            # rejected session: keep skipping premium until a probe succeeds.
-            premium = {
-                **previous,
-                "detail": f"{previous['detail']} (kept: {premium['detail']})",
-            }
+        premium = keep_known_denial(premium, previous)
 
         # A public answer contains only ALL. Use the existing first-party client
         # for per-class groups only after the account has actually been verified.
@@ -1244,9 +1274,9 @@ async def _refresh_unlocked(
         status["last_refresh_failure_class"] = str(
             SourceState.HTTP_ERROR if premium_blocked() else SourceState.FETCH_ERROR
         )
-    status.update(phoenix.stop_fields(stop_reason))
-    if stop_reason == "card_index_unavailable":
-        status.update(stop_reason=stop_reason, failure_reason_code="unavailable")
+    status.update(phoenix.pipeline_fields(SOURCE_ID, {
+        "stop_reason": stop_reason, "premium_session": premium,
+    }))
     save_status(SOURCE_ID, status)
     return {
         "ok": state == SourceState.OK,

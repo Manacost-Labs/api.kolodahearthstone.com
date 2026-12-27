@@ -50,6 +50,7 @@ from .hsreplay_mulligan import (
     source_date_regressed,
     _retry_after,
     _utc_day_start,
+    keep_known_denial,
     premium_session_from_run,
     probe_premium,
 )
@@ -415,11 +416,7 @@ async def _refresh_unlocked(
 
         premium = await probe_premium(counted)
         previous = premium_session_from_run(store.latest_finished_run(conn))
-        if premium["state"] == "unknown" and previous["state"] in PREMIUM_BAD_STATES:
-            premium = {
-                **previous,
-                "detail": f"{previous['detail']} (kept: {premium['detail']})",
-            }
+        premium = keep_known_denial(premium, previous)
         planned = plan_targets(card_base, settings, times_played=times_played)
         store.sync_targets(conn, planned, planned_at=started_at)
         due = due_targets(store.active_targets(conn), started, patch)
@@ -648,7 +645,9 @@ async def _refresh_unlocked(
     }
     if counts["failed"] or restricted:
         status["last_refresh_failure_class"] = str(SourceState.FETCH_ERROR)
-    status.update(phoenix.stop_fields(stop_reason))
+    status.update(phoenix.pipeline_fields(SOURCE_ID, {
+        "stop_reason": stop_reason, "premium_session": premium,
+    }))
     save_status(SOURCE_ID, status)
     return {
         "serving_cached_dataset": status["serving_cached_dataset"],

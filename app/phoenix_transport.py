@@ -189,10 +189,13 @@ def pipeline_fields(
         return {"stop_reason": reason, "failure_reason_code": "unavailable"}
     if reason == "premium_session":
         premium = result.get("premium_session")
-        if isinstance(premium, Mapping) and premium.get("state") in (
-            "denied", "not_premium", "missing_session"
-        ):
-            fields["failure_reason_code"] = "authentication"
+        if isinstance(premium, Mapping):
+            failure = premium.get("failure_reason_code")
+            if failure in ("access_blocked", "authentication", "rate_limited", "upstream_5xx",
+                           "transport", "unavailable", "contract"):
+                fields["failure_reason_code"] = failure
+            elif premium.get("state") in ("denied", "not_premium", "missing_session"):
+                fields["failure_reason_code"] = "authentication"
     return dict(fields)
 
 
@@ -402,12 +405,27 @@ async def replay(
     ):
         # The account stays in hs-data-api. Never silently substitute an anonymous
         # response for a request whose dimensions depend on a subscription.
+        usage = dict(url=url, source_id=source_id, started=monotonic(), profile="account")
         try:
-            response = await _download_response_direct_unproxied(
-                url, source_id=source_id
+            try:
+                response = await _download_response_direct_unproxied(
+                    url, source_id=source_id
+                )
+            except httpx.HTTPStatusError as exc:
+                raise PhoenixError("account_http", exc.response.status_code) from None
+        except PhoenixError as exc:
+            provider_usage.record_call(
+                "phoenix", **usage, status=exc.status_code or None, outcome="failed", reason=exc.reason,
             )
-        except httpx.HTTPStatusError as exc:
-            raise PhoenixError("account_http", exc.response.status_code) from None
+            raise
+        except httpx.TransportError:
+            provider_usage.record_call(
+                "phoenix", **usage, outcome="failed", reason="transport_error",
+            )
+            raise
+        # The account and browser channels have separate profiles. Never pass
+        # an account body or response headers to the usage collector.
+        provider_usage.record_call("phoenix", **usage, status=response.status_code)
         return Page(response.text, response.status_code, url)
     with provider_usage.usage_source(source_id):
         return await asyncio.to_thread(read, url, kind="json", timeout_ms=60000)
