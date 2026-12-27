@@ -65,7 +65,7 @@ Authorization: Bearer khs_v1_<token-id>_<secret>
 | `GET` | `/api/bg/heroes/{dbfId}/best-composition` | Лучший состав героя и топ составов. |
 | `GET` | `/api/patches` | SQLite-backed база патчей Hearthstone с привязкой к hs-manacost.ru и wiki. |
 | `GET` | `/api/patches/{version}` | Детали одного патча по wiki-версии или версии hs-manacost.ru. |
-| `GET` | `/api/bg/compositions/screenshot/latest` | Metadata последнего Firecrawl screenshot страницы BG compositions. |
+| `GET` | `/api/bg/compositions/screenshot/latest` | Метаданные последнего проверенного снимка композиций полей сражений. |
 | `GET` | `/api/bg/compositions/screenshot/latest/image` | Файл последнего screenshot BG compositions. |
 | `GET` | `/api/db/archetypes` | SQL-backed список последних HSReplay archetype snapshots. |
 | `GET` | `/api/db/archetypes/{id}` | Детали архетипа: summary, mulligan, matchups, decks, history. |
@@ -2012,10 +2012,22 @@ curl -s "https://api.kolodahearthstone.com/api/patches/35.6.2?include_content=fa
 
 ## HSReplay Battlegrounds Compositions Screenshot
 
-`capture-bg-compositions-screenshot` делает Firecrawl screenshot страницы
-`https://hsreplay.net/battlegrounds/compositions/`, сохраняет файл локально в
-`data/firecrawl/screenshots/hsreplay_battlegrounds_compositions/` и обновляет
-`latest.json`. Плановый systemd timer запускается ежедневно.
+Команда `capture-bg-compositions-screenshot` получает снимок
+`https://hsreplay.net/battlegrounds/compositions/`. В режиме Phoenix она
+использует открытый маршрут без данных аккаунта. Изображение публикуется после
+проверки HTTP 200, конечного адреса, формата, размеров и содержимого. Имя
+провайдера сохраняется в `metadata.backend`. Изображение и указатель
+`latest.json` хранятся в
+`data/firecrawl/screenshots/hsreplay_battlegrounds_compositions/`.
+Основной таймер запускается ежедневно. Дополнительные запуски с
+`--stale-only` пропускают актуальный снимок моложе 23 часов.
+
+При отказе `fetched_at` и `http_status` у сохранённого снимка остаются
+прежними. Поля `last_refresh_backend` и `last_refresh_http_status` описывают
+последнюю попытку Phoenix. При локальной паузе кода HTTP нет.
+`serving_cached_asset` сообщает о выдаче прежней версии после неудачи или
+о восстановлении из истории при повреждении указателя. Дата отсутствующего
+или недатированного снимка не заменяется временем попытки.
 
 ```bash
 curl -s "https://api.kolodahearthstone.com/api/bg/compositions/screenshot/latest" | jq .
@@ -2033,7 +2045,7 @@ curl -L "https://api.kolodahearthstone.com/api/bg/compositions/screenshot/latest
 | `POST` | `/admin/refresh/hsreplay-archetypes` | Запустить обновление SQLite archetype snapshots. |
 | `POST` | `/admin/refresh/bg-minions-db` | Запустить обновление SQLite BG minion snapshots. |
 | `POST` | `/admin/refresh/bg-hero-details` | Запустить обновление BG hero details и duos tier list. |
-| `POST` | `/admin/capture/bg-compositions-screenshot` | Сделать Firecrawl screenshot BG compositions. |
+| `POST` | `/admin/capture/bg-compositions-screenshot` | Обновить снимок композиций полей сражений. |
 | `PUT` | `/admin/datasets/{source_id}` | Ручная загрузка JSON dataset в cache. |
 | `GET` | `/ops/health` | Подробное состояние источников: states, stale, cached, semantic quality, data dir. |
 | `GET` | `/health/premium` | Проверка локального premium auth состояния. |

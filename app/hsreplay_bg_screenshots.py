@@ -9,9 +9,11 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from PIL import Image, ImageFilter, ImageStat, UnidentifiedImageError
 
+from . import phoenix_transport as phoenix
 from .config import data_dir
 from .firecrawl_backend import (
     _decode_inline_screenshot,
@@ -24,7 +26,7 @@ from .refresh_log import log_action
 from .resource_locks import ResourceLocked, ResourceLockSet
 from .source_state import SourceState
 from .sources import Source
-from .storage import save_status
+from .storage import load_status, save_status
 
 COMPOSITIONS_URL = "https://hsreplay.net/battlegrounds/compositions/"
 SCREENSHOT_SOURCE_ID = "hsreplay_battlegrounds_compositions_screenshot"
@@ -54,7 +56,7 @@ _EDGE_VALUE_THRESHOLD = 17
 _SCREENSHOT_RETRY_MIN_AGE = timedelta(hours=23)
 _SAFE_TELEMETRY_TOKEN = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 _PUBLIC_CAPTURE_BACKENDS = frozenset(
-    {"firecrawl", "scrape_do", "scrape_do_super", "scrapfly"}
+    {"firecrawl", "scrape_do", "scrape_do_super", "scrapfly", "phoenix"}
 )
 _PUBLIC_SCREENSHOT_FIELDS = frozenset(
     {
@@ -281,6 +283,22 @@ def _validate_compositions_content(image_path: Path) -> None:
 
 
 def _accept_compositions_capture(scraped: Any) -> bool:
+    meta = getattr(scraped, "metadata", None)
+    if isinstance(meta, dict) and meta.get("backend") == "phoenix":
+        status = getattr(scraped, "status_code", None)
+        final = getattr(scraped, "final_url", None)
+        if type(status) is not int or status != 200 or not isinstance(final, str):
+            return False
+        try:
+            url = urlsplit(final)
+        except ValueError:
+            return False
+        if (
+            url.scheme != "https"
+            or url.netloc.lower() not in {"hsreplay.net", "www.hsreplay.net"}
+            or url.path.rstrip("/") != "/battlegrounds/compositions"
+        ):
+            return False
     screenshot = str(getattr(scraped, "screenshot", "") or "")
     try:
         _mime, raw = _read_screenshot(screenshot)
@@ -320,7 +338,7 @@ def _capture_source_status(payload: dict[str, Any]) -> dict[str, Any]:
     return {
         "source_id": SCREENSHOT_SOURCE_ID,
         "state": SourceState.OK,
-        "fetched_at": payload.get("captured_at") or _now(),
+        "fetched_at": payload.get("captured_at"),
         "http_status": payload.get("status_code"),
         "final_url": payload.get("final_url") or COMPOSITIONS_URL,
         "content_length": payload.get("image_bytes"),
@@ -328,22 +346,69 @@ def _capture_source_status(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _capture_is_fresh(payload: dict[str, Any]) -> bool:
-    captured_at = payload.get("captured_at")
-    if not isinstance(captured_at, str) or not captured_at.strip():
-        return False
+def _capture_age(value: object) -> timedelta | None:
+    if not isinstance(value, str) or not value.strip() or len(value) > 48:
+        return None
     try:
-        captured = datetime.fromisoformat(captured_at.replace("Z", "+00:00"))
-        current = datetime.fromisoformat(_now().replace("Z", "+00:00"))
-    except ValueError:
+        captured = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        now = datetime.fromisoformat(_now().replace("Z", "+00:00"))
+        if captured.tzinfo is None or now.tzinfo is None:
+            return None
+        age = now.astimezone(timezone.utc) - captured.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+    return age if age >= timedelta(0) else None
+
+
+def _failed_refresh_fields(exc: Exception) -> dict[str, Any]:
+    if not isinstance(exc, phoenix.PhoenixError):
+        return {}
+    fields = phoenix.stop_fields(exc.stop_reason)
+    if not fields:
+        fields = {
+            "failure_reason_code": (
+                "contract"
+                if exc.reason in {"content_validation", "missing_screenshot"}
+                else "transport"
+            )
+        }
+    return {
+        "last_refresh_backend": "phoenix",
+        "last_refresh_http_status": _safe_telemetry_int(
+            exc.status_code, minimum=100, maximum=599
+        ),
+        **fields,
+    }
+
+
+def _cached_after_failure(payload: dict[str, Any]) -> bool:
+    try:
+        status = load_status(SCREENSHOT_SOURCE_ID)
+    except (OSError, ValueError, RecursionError):
         return False
-    if captured.tzinfo is None or current.tzinfo is None:
-        return False
-    age = current.astimezone(timezone.utc) - captured.astimezone(timezone.utc)
-    return timedelta(0) <= age < _SCREENSHOT_RETRY_MIN_AGE
+    return (
+        isinstance(status, dict)
+        and status.get("source_id") == SCREENSHOT_SOURCE_ID
+        and status.get("serving_cached_dataset") is True
+        and status.get("last_refresh_state") == SourceState.FETCH_ERROR
+        and status.get("fetched_at") == payload.get("captured_at")
+    )
+
+
+def _capture_is_fresh(payload: dict[str, Any]) -> bool:
+    age = _capture_age(payload.get("captured_at"))
+    return age is not None and age < _SCREENSHOT_RETRY_MIN_AGE
 
 
 def _capture_failure_code(exc: Exception) -> str:
+    if isinstance(exc, phoenix.PhoenixError):
+        if phoenix.stop_fields(exc.stop_reason) and exc.stop_reason:
+            return exc.stop_reason
+        if exc.reason == "content_validation":
+            return "content_validation_failed"
+        if exc.reason == "missing_screenshot":
+            return "missing_screenshot"
+        return "phoenix_transport_failed"
     if isinstance(exc, ValueError):
         return "invalid_screenshot_asset"
     if isinstance(exc, TimeoutError):
@@ -501,6 +566,7 @@ async def capture_compositions_screenshot(
             refreshed_at = _now()
             cached = latest_compositions_screenshot()
             error_code = _capture_failure_code(exc)
+            failure_fields = _failed_refresh_fields(exc)
             log_action(
                 "screenshot.capture.fail",
                 source_id=SCREENSHOT_SOURCE_ID,
@@ -517,7 +583,8 @@ async def capture_compositions_screenshot(
                     {
                         "source_id": SCREENSHOT_SOURCE_ID,
                         "state": SourceState.FETCH_ERROR,
-                        "fetched_at": refreshed_at,
+                        "fetched_at": cached.get("captured_at") if cached else None,
+                        **failure_fields,
                         "last_refresh_state": SourceState.FETCH_ERROR,
                         "last_refresh_at": refreshed_at,
                         "last_refresh_error": "live screenshot capture failed",
@@ -530,6 +597,7 @@ async def capture_compositions_screenshot(
                 {
                     "state": SourceState.PARTIAL,
                     "serving_cached_dataset": True,
+                    **failure_fields,
                     "last_refresh_state": SourceState.FETCH_ERROR,
                     "last_refresh_at": refreshed_at,
                     "last_refresh_error": "live screenshot capture failed",
@@ -544,6 +612,7 @@ async def capture_compositions_screenshot(
                 "serving_cached_dataset": True,
                 "state": SourceState.PARTIAL,
                 "reason": "capture_failed_lkg_preserved",
+                **failure_fields,
                 "source_id": SCREENSHOT_SOURCE_ID,
             }
         save_status(SCREENSHOT_SOURCE_ID, _capture_source_status(captured))
@@ -560,15 +629,17 @@ async def _capture_compositions_screenshot_unlocked() -> dict[str, Any]:
         "battlegrounds",
         description="HSReplay Battlegrounds compositions screenshot.",
     )
+    # The public Phoenix route takes no account headers. Do not initialize
+    # the legacy account client just to produce headers it never consumes.
+    headers = {"Accept-Language": "en-US,en;q=0.9"}
+    if not phoenix.supports(COMPOSITIONS_URL):
+        headers["Cookie"] = _hsreplay_cookie_header()
     scraped = await scrape_source_with_options(
         source,
         formats=["markdown", {"type": "screenshot", "fullPage": True}],
         only_main_content=False,
         wait_ms=8_000,
-        headers={
-            "Cookie": _hsreplay_cookie_header(),
-            "Accept-Language": "en-US,en;q=0.9",
-        },
+        headers=headers,
         accept_result=_accept_compositions_capture,
         attempt_observer=_observe_capture_result,
         failure_observer=_observe_capture_failure,
@@ -606,9 +677,23 @@ def _load_valid_screenshot_metadata(
 ) -> dict[str, Any] | None:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-        if payload.get("ok") is not True:
+        if not isinstance(payload, dict) or payload.get("ok") is not True:
             return None
-        image_path = Path(str(payload.get("image_path") or "")).resolve()
+        if payload.get("source_id", SCREENSHOT_SOURCE_ID) != SCREENSHOT_SOURCE_ID:
+            return None
+        if "status_code" in payload and (
+            type(payload["status_code"]) is not int or payload["status_code"] != 200
+        ):
+            return None
+        if "captured_at" in payload and _capture_age(payload["captured_at"]) is None:
+            return None
+        if "markdown_length" in payload and (
+            type(payload["markdown_length"]) is not int or payload["markdown_length"] < 0
+        ):
+            return None
+        if not isinstance(payload.get("image_path"), str) or not payload["image_path"]:
+            return None
+        image_path = Path(payload["image_path"]).resolve()
         if not image_path.is_relative_to(screenshot_dir.resolve()):
             return None
         if not image_path.is_file():
@@ -639,7 +724,7 @@ def _load_valid_screenshot_metadata(
             }
         )
         return normalized
-    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+    except (OSError, TypeError, ValueError, RuntimeError, OverflowError):
         return None
 
 
@@ -652,7 +737,7 @@ def latest_compositions_screenshot() -> dict[str, Any] | None:
             screenshot_dir=screenshot_dir,
         )
         if latest is not None:
-            latest["serving_cached_asset"] = False
+            latest["serving_cached_asset"] = _cached_after_failure(latest)
             return latest
 
     # Recover serving availability after legacy false-success metadata by
