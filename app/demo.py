@@ -170,7 +170,7 @@ def build_demo_view(source_id: str) -> dict[str, Any]:
 
 def build_overview() -> dict[str, Any]:
     from .config import source_operationally_enabled, stale_dataset_hours
-    from .source_catalog import public_catalog_metadata
+    from .source_catalog import inventory_status, public_catalog_metadata
     from .stale_monitor import find_stale_sources
 
     stale_by_source = {
@@ -181,12 +181,15 @@ def build_overview() -> dict[str, Any]:
     default_stale_hours = stale_dataset_hours()
     items: list[dict[str, Any]] = []
     for source in SOURCES:
-        status = load_status(source.id) or {}
-        dataset = (
-            None
-            if source.id in STATUS_ONLY_SOURCE_IDS
-            else public_catalog_metadata(source.id)
-        )
+        status = inventory_status(source.id, load_status)
+        try:
+            dataset = (
+                None
+                if source.id in STATUS_ONLY_SOURCE_IDS
+                else public_catalog_metadata(source.id)
+            )
+        except OSError:
+            dataset = None
         operationally_enabled = source_operationally_enabled(source.id)
         stale = stale_by_source.get(source.id)
         state = status.get("state", SourceState.NEVER_FETCHED)

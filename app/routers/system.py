@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..convergence_store import ConvergenceStore
 from ..reliability_telemetry import build_reliability_report
 from ..source_catalog import (
+    inventory_status,
     public_catalog_metadata,
     source_schedule_view,
     source_summary,
@@ -645,7 +646,7 @@ def datasets() -> Envelope[list[DatasetSummary]]:
     next_runs, schedule_labels = source_schedule_view(now)
     for source in SOURCES:
         dataset = public_catalog_metadata(source.id)
-        status = load_status(source.id) or {}
+        status = inventory_status(source.id, load_status)
         upstream_freshness, fresh_only_eligible = _public_upstream_freshness(
             source.id,
             dataset,

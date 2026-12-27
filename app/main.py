@@ -970,8 +970,42 @@ def health() -> dict:
     }
 
 
+def _diagnostic_document(source_id: str) -> dict[str, Any] | None:
+    dataset = load_dataset(source_id)
+    if dataset is None:
+        return None
+    if not isinstance(dataset, dict) or not isinstance(dataset.get("data"), (dict, type(None))):
+        raise ValueError("Invalid dataset envelope")
+    structured = (dataset.get("data") or {}).get("structured")
+    if structured is not None and not isinstance(structured, dict):
+        raise ValueError("Invalid structured data")
+    return dataset
+
+
+def _diagnostic_quality(
+    source_id: str, dataset: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    import httpx
+
+    try:
+        return _semantic_dataset_quality(source_id, dataset)
+    except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError,
+            OverflowError, RecursionError):
+        # A failed validator or an unavailable card index is not evidence
+        # of healthy data. Never copy an external error into public diagnostics.
+        return {
+            "ok": False, "score": 0.0, "metrics": {},
+            "issues": [{
+                "code": "validation_unavailable",
+                "message": "Dataset validation could not be completed",
+                "field": None, "severity": "error",
+            }],
+        }
+
+
 def build_health_diagnostics() -> dict:
     from .parser_control import resolve_public_dataset
+    from .source_catalog import checked_status
     from .post_patch_policy import EARLY_SOURCE_IDS
     from .source_contracts import HSREPLAY_META_FRESHNESS_GATED_SOURCE_IDS
 
@@ -979,9 +1013,9 @@ def build_health_diagnostics() -> dict:
     status_errors: list[Exception | None] = []
     for source in SOURCES:
         try:
-            statuses.append(load_status(source.id))
+            statuses.append(checked_status(load_status(source.id)))
             status_errors.append(None)
-        except (OSError, UnicodeError, ValueError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             statuses.append(None)
             status_errors.append(exc)
     states: dict[str, int] = {}
@@ -1005,8 +1039,8 @@ def build_health_diagnostics() -> dict:
             continue
         dataset_error: Exception | None = None
         try:
-            dataset = load_dataset(source.id)
-        except (OSError, UnicodeError, ValueError) as exc:
+            dataset = _diagnostic_document(source.id)
+        except (OSError, ValueError, RecursionError) as exc:
             dataset = None
             dataset_error = exc
         state = status["state"] if status else SourceState.NEVER_FETCHED
@@ -1055,6 +1089,25 @@ def build_health_diagnostics() -> dict:
                         "detail": exc.detail,
                     }
                 )
+        elif dataset_error is not None:
+            publication_failed_sources.append(source.id)
+            publication_failures.append({
+                "source_id": source.id,
+                "reason": "dataset_corrupt",
+                "detail": "Dataset is unreadable or has an invalid envelope",
+            })
+        elif (
+            source.id in bg_slice_cache.SOURCE_IDS and phoenix_transport.enabled()
+            and (dataset is not None or state == SourceState.OK)
+            and not bg_slice_cache.valid_document(source.id, dataset or {})
+        ):
+            publication_failed_sources.append(source.id)
+            publication_failures.append({
+                "source_id": source.id,
+                "reason": "invalid_bg_slices",
+                "detail": "Battlegrounds publication failed slice validation",
+            })
+            served_dataset = None
         elif source.id in EARLY_SOURCE_IDS and isinstance(dataset, dict):
             served_dataset = resolve_public_dataset(source.id, dataset)
             if served_dataset is None:
@@ -1071,7 +1124,7 @@ def build_health_diagnostics() -> dict:
                 )
         if state != SourceState.OK and not standard_publication_usable:
             hard_failed_sources.append(source.id)
-        semantic_quality = _semantic_dataset_quality(source.id, served_dataset)
+        semantic_quality = _diagnostic_quality(source.id, served_dataset)
         temporal_lkg_usable = (
             semantic_quality
             and not semantic_quality["ok"]

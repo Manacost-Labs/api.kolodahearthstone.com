@@ -5,7 +5,7 @@ from typing import Any
 
 from .catalog_metadata import load_catalog_metadata
 from .config import source_operationally_enabled, stale_dataset_hours
-from .source_catalog import resolve_catalog_metadata
+from .source_catalog import checked_status, resolve_catalog_metadata
 from .source_state import SourceState
 from .sources import SOURCES, STATUS_ONLY_SOURCE_IDS
 from .storage import dataset_path, load_dataset, load_status
@@ -52,8 +52,8 @@ def find_stale_sources(*, include_ok: bool = True) -> list[dict[str, Any]]:
         limit_h = getattr(source, "stale_hours", None) or default_limit_h
         corrupt_parts: list[str] = []
         try:
-            st = load_status(source.id) or {}
-        except (OSError, UnicodeError, ValueError):
+            st = checked_status(load_status(source.id)) or {}
+        except (OSError, ValueError, RecursionError):
             st = {}
             corrupt_parts.append("status")
         state = st.get("state") or SourceState.NEVER_FETCHED
@@ -150,8 +150,8 @@ def find_stale_sources(*, include_ok: bool = True) -> list[dict[str, Any]]:
             if sid in configured:
                 continue
             try:
-                st = load_status(sid) or {}
-            except (OSError, UnicodeError, ValueError):
+                st = checked_status(load_status(sid)) or {}
+            except (OSError, ValueError, RecursionError):
                 stale.append(
                     {
                         "source_id": sid,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -20,6 +21,26 @@ from .source_labels_ru import DISABLED_LABEL, NO_SCHEDULE_LABEL, source_labels
 from .source_state import SourceState
 from .sources import STATUS_ONLY_SOURCE_IDS, Source
 from .storage import dataset_path, load_status
+
+
+def checked_status(status: Any) -> dict[str, Any] | None:
+    if status is not None and (
+        not isinstance(status, dict)
+        or not isinstance(status.get("state"), (str, type(None)))
+        or not isinstance(status.get("fetched_at"), (str, type(None)))
+    ):
+        raise ValueError("Invalid source status")
+    return status
+
+
+def inventory_status(
+    source_id: str, reader: Callable[[str], dict[str, Any] | None],
+) -> dict[str, Any]:
+    """Unavailable status must not take down the rest of the inventory."""
+    try:
+        return checked_status(reader(source_id)) or {}
+    except (OSError, ValueError, RecursionError):
+        return {"state": SourceState.FETCH_ERROR}
 
 
 def stable_catalog_metadata(source_id: str, store: Any) -> dict[str, Any] | None:
@@ -115,7 +136,7 @@ def source_summary(
     projection: dict[str, Any] | None,
     schedule_labels: dict[str, dict[str, str | None]] | None = None,
 ) -> dict[str, Any]:
-    status = load_status(source.id) or {}
+    status = inventory_status(source.id, load_status)
     enabled = source_operationally_enabled(source.id)
     fetched_at = projection.get("fetched_at") if projection else None
     # A status-only source publishes no datasets/*.json: its last success is

@@ -182,3 +182,69 @@ def test_replacement_at_same_size_and_mtime_is_seen(isolated):
     swap.replace(target)
     assert system._public_freshest_timestamp() == stamps[1]
     assert stale_monitor.find_stale_sources()[0]["fetched_at"] == stamps[1]
+
+
+@pytest.mark.parametrize(
+    "damage", ["{", "[]", "false", '{"state":[]}', '{"state":"ok","fetched_at":42}']
+)
+def test_bad_status_does_not_prevent_overview_or_health(isolated, damage):
+    _, fresh = isolated
+    storage.status_path(SOURCE.id).write_text(damage)
+    report = main.build_health_diagnostics()
+    assert SOURCE.id in report["hard_failed_sources"]
+    assert not report["serving_ok"]
+    item = demo.build_overview()["sources"][0]
+    assert item["has_dataset"] and item["fetched_at"] == fresh
+    assert item["stale"] and item["stale_reason"] == "status_corrupt"
+    assert item["state"] != "ok"
+
+
+@pytest.mark.parametrize(
+    "damage", ["{", "[]", "false", '{"data":true}', '{"data":{"structured":["bad"]}}']
+)
+def test_bad_document_cannot_pass_full_health(isolated, damage):
+    path, _ = isolated
+    path.write_text(damage)
+    report = main.build_health_diagnostics()
+    assert not report["serving_ok"]
+    assert SOURCE.id in report["publication_failed_sources"]
+    assert report["publication_failures"][0]["reason"] == "dataset_corrupt"
+
+
+def test_invalid_saved_bg_slice_is_a_publication_failure(isolated, monkeypatch):
+    _, fresh = isolated
+    source = SOURCE_BY_ID["hsreplay_battlegrounds_hero_stats"]
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/tmp/test.sock")
+    monkeypatch.setattr(main, "SOURCES", [source])
+    storage.save_status(
+        source.id, {"state": "ok", "fetched_at": fresh, "serving_cached_dataset": True}
+    )
+    storage.write_json(
+        storage.dataset_path(source.id),
+        {
+            "state": "ok",
+            "fetched_at": fresh,
+            "data": {"structured": {"type": "bg_hero_stats", "slices": {"bad": {}}}},
+        },
+    )
+    report = main.build_health_diagnostics()
+    assert not report["serving_ok"]
+    assert source.id in report["publication_failed_sources"]
+    assert report["publication_failures"][0]["reason"] == "invalid_bg_slices"
+
+
+def test_unavailable_card_index_degrades_health_without_exposing_error(isolated):
+    import httpx
+
+    with patch.object(
+        main,
+        "_semantic_dataset_quality",
+        side_effect=httpx.ConnectError("private diagnostic detail"),
+    ):
+        report = main.build_health_diagnostics()
+    assert not report["serving_ok"]
+    assert SOURCE.id in report["semantic_failed_sources"]
+    assert "private diagnostic detail" not in json.dumps(report)
+    assert (
+        report["semantic_failures"][0]["issues"][0]["code"] == "validation_unavailable"
+    )
