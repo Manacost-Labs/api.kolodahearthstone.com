@@ -812,6 +812,14 @@ def public_dataset_payload(
     publication_read: Any | None = None,
 ) -> dict[str, Any]:
     payload = dict(dataset)
+    if (
+        source_id.startswith("hsreplay_cards_")
+        and source_id in SOURCE_BY_ID
+        and isinstance(payload.get("data"), dict)
+    ):
+        from .hsreplay_cards_api import ranked_report_data
+
+        payload["data"] = ranked_report_data(SOURCE_BY_ID[source_id], payload["data"])
     if source_id in ACTIVE_TRINKET_SOURCE_IDS:
         data = dict(payload.get("data") or {})
         for key in ("structured", "hsreplay_extracted"):

@@ -879,7 +879,7 @@ class DatasetPublicationStoreTest(unittest.TestCase):
 
             with patch(
                 "app.dataset_publication_store.PUBLIC_STANDARD_CARDS_REPRESENTATION_SCHEMA_VERSION",
-                "2",
+                "future-representation",
             ):
                 second = store.read_published(
                     STANDARD_CARDS_SOURCE_ID,

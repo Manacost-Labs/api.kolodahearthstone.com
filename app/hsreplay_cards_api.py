@@ -22,6 +22,37 @@ def _sort_mode(source: Source) -> str:
     return "popularity"
 
 
+def _ranked_order(cards: list[dict[str, Any]], mode: str) -> list[dict[str, Any]]:
+    """Sort merged metrics numerically. Ties keep the order of the observation."""
+    column = "deck_winrate" if mode == "winrate" else "deck_popularity"
+
+    def score(card: Any) -> float:
+        raw = card.get(column) if isinstance(card, dict) else None
+        if isinstance(raw, bool) or raw is None:
+            return -1
+        try:
+            number = float(str(raw).strip().removesuffix("%").replace(",", "."))
+        except (ValueError, OverflowError):
+            return -1
+        return number if 0 <= number <= 100 else -1
+
+    return sorted(cards, key=score, reverse=True)
+
+
+def ranked_report_data(source: Source, data: dict[str, Any]) -> dict[str, Any]:
+    """Project old observations without changing the source files or their hashes."""
+    mode = _sort_mode(source)
+    result = dict(data)
+    for name in ("structured", "hsreplay_extracted"):
+        section = data.get(name)
+        if not isinstance(section, dict) or section.get("type") != "card_stats":
+            continue
+        cards = section.get("cards")
+        if isinstance(cards, list):
+            result[name] = {**section, "cards": _ranked_order(cards, mode)}
+    return result
+
+
 def _fmt_pct(value: Any) -> str | None:
     if value is None or value == "":
         return None
@@ -262,7 +293,7 @@ def parse_cards_from_api_payloads(
                 cards_by_dbf[dbf_id] = entry
                 continue
             current.update({key: value for key, value in entry.items() if value is not None})
-    return list(cards_by_dbf.values())
+    return _ranked_order(list(cards_by_dbf.values()), sort_mode)
 
 
 def _api_payload_diagnostics(payloads: list[tuple[str, Any]]) -> dict[str, Any]:
