@@ -25,6 +25,7 @@ from .config import (
 )
 from .deck_decode import first_deck_code_from_text
 from .firecrawl_backend import scrape_source_with_options
+from .hsguru_deck_listings import table_fields, verified_listing
 from .parser_control import load_resolved_public_dataset
 from .scrapers.flaresolverr import fetch_via_flaresolverr
 from .sources import Source
@@ -103,12 +104,20 @@ _HSGURU_SEMANTIC_QUERY_KEYS = frozenset(
         "min_games",
         "limit",
         "player_deck_archetype[]",
+        "player_class",
+        "opponent_class",
+        "region[]",
+        "includes_latest_set",
+        "exclude_bugged_sources",
+        "order_by",
+        "direction",
+        "view_mode",
     }
 )
 # Consecutive failures before Scrape.do rests; concurrent pages fail together.
 _SCRAPE_DO_CIRCUIT_THRESHOLD = 5
 _SCRAPE_DO_CIRCUIT_SECONDS = 5 * 60
-_DECK_CARD_MARKER = re.compile(r"id=[\"']deck_stats-")
+_DECK_CARD_MARKER = re.compile(r"""\sid\s*=\s*["']?deck_stats-""", re.IGNORECASE)
 _HSGURU_EMPTY_CATALOG_PATTERN = re.compile(
     r"\bno\s+decks\s+available\s+for\s+these\s+filters\b",
     flags=re.IGNORECASE,
@@ -670,6 +679,7 @@ def parse_hsguru_decks_html(
     format_name: str,
     fetched_at: str | None = None,
     trust_exact_filter: bool = False,
+    exclusions: Counter[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Parse only exact-archetype deck cards from a filtered HSGuru page."""
     expected_archetype = _key(archetype)
@@ -678,13 +688,18 @@ def parse_hsguru_decks_html(
     soup = BeautifulSoup(page_html, "lxml")
     rows: list[dict[str, Any]] = []
 
-    for card in soup.select('[id^="deck_stats-"]'):
-        copy_button = card.select_one("button[data-clipboard-text]")
-        deck_text = (
-            html.unescape(str(copy_button.get("data-clipboard-text") or ""))
-            if copy_button
-            else ""
-        )
+    if exclusions is not None:
+        exclusions.clear()
+    cards = soup.select('[id^="deck_stats-"]')
+    for card in cards:
+        listing = verified_listing(card, brawl=expected_format == "brawl")
+        if not listing:
+            continue
+        if listing.excluded is not None:
+            if exclusions is not None:
+                exclusions[listing.excluded] += 1
+            continue
+        deck_text = listing.text
         title_match = re.search(r"^###\s+(.+?)\s*$", deck_text, flags=re.MULTILINE)
         title = title_match.group(1).strip() if title_match else ""
         if (
@@ -702,10 +717,7 @@ def parse_hsguru_decks_html(
         )
         if deck_format.lower() != expected_format:
             continue
-        deck_code = first_deck_code_from_text(deck_text) or ""
-        if not deck_code:
-            continue
-
+        deck_code = listing.code
         deck_info = card.select_one(".decklist-info")
         class_token = (
             next(
@@ -719,17 +731,20 @@ def parse_hsguru_decks_html(
             if deck_info
             else ""
         )
+        if card.name == "tr":
+            class_token, games = table_fields(card)
+            winrate_node = card.select_one("span.tag > span")
+        else:
+            card_text = card.get_text(" ", strip=True)
+            match = re.search(r"Games:\s*([0-9][0-9,]*(?:\s\d{3})*)", card_text, re.IGNORECASE)
+            games = int(re.sub(r"\D", "", match[1])) if match and len(match[1]) <= 12 else None
+            winrate_node = card.select_one("span.tag.column span")
         class_name = _CLASS_NAMES.get(class_token, "Neutral")
-        card_text = card.get_text(" ", strip=True)
-        games_match = re.search(r"Games:\s*([\d\s,]+)", card_text, flags=re.IGNORECASE)
-        games = int(re.sub(r"\D", "", games_match.group(1))) if games_match else None
-        winrate_node = card.select_one("span.tag.column span")
         winrate = (
             _number(winrate_node.get_text(" ", strip=True)) if winrate_node else None
         )
-        url_match = re.search(r"https://www\.hsguru\.com/deck/\d+", deck_text)
-        source_url = url_match.group(0) if url_match else ""
-
+        if not title or games is None or games <= 0 or winrate is None or not 0 <= winrate <= 100:
+            continue
         rows.append(
             {
                 "source_id": "hsguru_decks",
@@ -745,11 +760,15 @@ def parse_hsguru_decks_html(
                 "win_rate": winrate,
                 "score": f"{games} games" if games is not None else None,
                 "games": games,
-                "url": source_url,
+                "url": listing.url,
                 "updated_at": timestamp,
             }
         )
 
+    if exclusions is not None:
+        missing = len(cards) - len(rows) - sum(exclusions.values())
+        if missing:
+            exclusions["unverified"] = missing
     return sorted(
         rows,
         key=lambda row: (int(row.get("games") or 0), float(row.get("win_rate") or 0)),
@@ -765,21 +784,41 @@ def _unrendered_deck_cards(page_html: str) -> bool:
     return any(card.select_one("button[data-clipboard-text]") is None for card in cards)
 
 
+def validate_deck_listing(page_html: str, rows: list[dict[str, Any]], exclusions: Counter[str]) -> None:
+    if exclusions["unverified"]:
+        raise RuntimeError("HSGuru deck cards were present but could not be parsed")
+    if rows or exclusions:
+        return
+    if _DECK_CARD_MARKER.search(page_html):
+        raise RuntimeError("HSGuru deck cards were present but could not be parsed")
+    # The message may be present in a script, a hidden template or an unrelated
+    # footer. Require visible, local evidence next to the correct results container.
+    soup = BeautifulSoup(page_html, "lxml")
+    for node in reversed(soup.select(
+        'script,style,template,noscript,header,footer,aside,nav,form,menu,textarea,'
+        '[hidden],[aria-hidden="true"],.hidden,.is-hidden,.tw-hidden'
+    )):
+        node.decompose()
+    for node in reversed(soup.find_all(style=True)):
+        if re.search(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", node["style"], re.IGNORECASE):
+            node.decompose()
+    panels = soup.select("#deck_stats_viewport, #deck_stats_viewport_table")
+    if len(panels) == 1 and not soup.select_one('[id^="deck_stats-"], [data-clipboard-text]'):
+        panel = panels[0]
+        for item in (panel, panel.find_previous_sibling(), panel.find_next_sibling()):
+            if item is None:
+                continue
+            notice = item.get_text(" ", strip=True)
+            match = _HSGURU_EMPTY_CATALOG_PATTERN.match(notice)
+            if match and notice[match.end():].strip(" .!").casefold() in ("", "maybe try changing one"):
+                return
+    raise RuntimeError("HSGuru empty deck catalog could not be verified")
+
+
 def _validate_parsed_catalog_rows(
-    page: _CatalogPage,
-    rows: list[dict[str, Any]],
+    page: _CatalogPage, rows: list[dict[str, Any]], exclusions: Counter[str] | None = None,
 ) -> None:
-    if rows:
-        return
-    if _DECK_CARD_MARKER.search(page.html):
-        if _unrendered_deck_cards(page.html):
-            raise RuntimeError("HSGuru deck cards were present but could not be parsed")
-        # Every card rendered but none is a usable deck (an invalid or one-card
-        # deck code): the archetype has no builds. One such card used to fail
-        # the whole wild catalog every night.
-        return
-    if not _HSGURU_EMPTY_CATALOG_PATTERN.search(page.html):
-        raise RuntimeError("HSGuru empty deck catalog could not be verified")
+    validate_deck_listing(page.html, rows, exclusions or Counter())
 
 
 def is_patch_period(period: object) -> bool:
@@ -1258,12 +1297,15 @@ async def _fetch_catalog_chunk(
         prefer_local_solver=hsguru_deck_catalog_local_first(),
     )
 
+    exclusions: Counter[str] = Counter()
+
     def parse(candidate: _CatalogPage) -> list[dict[str, Any]]:
         return parse_hsguru_decks_html(
             candidate.html,
             archetype=archetypes[0] if len(archetypes) == 1 else "",
             format_name=format_name,
             trust_exact_filter=len(archetypes) == 1,
+            exclusions=exclusions,
         )
 
     rows = parse(page)
@@ -1286,7 +1328,10 @@ async def _fetch_catalog_chunk(
         rows = parse(page)
         credits += page.request_credits
         attempts.extend(page.acquisition)
-    _validate_parsed_catalog_rows(page, rows)
+    _validate_parsed_catalog_rows(page, rows, exclusions)
+    attempts = _listing_attempts(
+        attempts, count=len(rows), limit=limit, excluded=exclusions, archetypes=archetypes,
+    )
     if len(archetypes) > 1:
         await _canonicalize_catalog_archetypes(rows, archetypes)
     acquisition = [
@@ -1297,7 +1342,7 @@ async def _fetch_catalog_chunk(
         }
         for attempt in attempts
     ]
-    if len(archetypes) > 1 and len(rows) >= limit:
+    if len(archetypes) > 1 and len(rows) + sum(exclusions.values()) >= limit:
         singles = await phoenix.gather_pages(
             (
                 _fetch_catalog_chunk(
@@ -1368,6 +1413,37 @@ def _minimum_catalog_rows(period: str) -> int:
     return 1 if period.startswith("patch_") else 20
 
 
+def _listing_attempts(
+    attempts: list[dict[str, Any]], *, count: int, limit: int, excluded: Counter[str],
+    archetypes: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Only the final acquisition produced the rows. A full single query can still be capped."""
+    if not attempts:
+        return []
+    total = count + sum(excluded.values())
+    item = {
+        "source_rows": total, "parsed_rows": count, "limit": limit,
+        "excluded": dict(excluded), "capped": total >= limit,
+        "split": bool(archetypes and len(archetypes) > 1 and total >= limit),
+    }
+    if archetypes and len(archetypes) == 1 and total >= limit:
+        item["archetype"] = archetypes[0]
+    return [*attempts[:-1], {**attempts[-1], "listing": item}]
+
+
+def _listing_coverage(attempts: list[dict[str, Any]]) -> dict[str, Any]:
+    pages = [a["listing"] for a in attempts if "listing" in a]
+    terminal = [p for p in pages if not p["split"]]
+    return {
+        "exhaustive": False,
+        "checked_pages": len(pages),
+        "split_pages": len(pages) - len(terminal),
+        "capped_pages": sum(1 for p in terminal if p["capped"]),
+        "capped_archetypes": sorted({p["archetype"] for p in terminal if p.get("archetype")}),
+        "excluded_by_reason": dict(sum((Counter(p["excluded"]) for p in terminal), Counter())),
+    }
+
+
 def _write_catalog(
     format_name: str,
     rank: str,
@@ -1409,13 +1485,14 @@ def _write_catalog(
             "missing_count": len(retained_snapshot.missing_archetypes),
             "zero_sample_count": len(retained_snapshot.zero_sample_archetypes),
         }
+    coverage = _listing_coverage(attempts)
     write_json(
         dataset_path(source_id),
         {
             "source_id": source_id,
             "collection_version": _CATALOG_COLLECTION_VERSION,
             "state": "ok" if not missing_archetypes else "partial",
-            "sample_state": sample_state,
+            "sample_state": "capped" if sample_state == "complete" and coverage["capped_pages"] else sample_state,
             "fetched_at": fetched_at,
             "http_status": 200,
             "final_url": HSGURU_DECKS_URL,
@@ -1437,6 +1514,7 @@ def _write_catalog(
                 "provider_usage": _provider_usage(attempts),
                 "attempts": attempts,
                 "candidate_rows": len(rows) if acquired_rows is None else acquired_rows,
+                "deck_coverage": coverage,
             },
             "retained_snapshot": retained,
             "missing_archetypes": missing_archetypes or [],
@@ -2081,12 +2159,11 @@ async def refresh_hsguru_deck_catalog(
         wait_ms=3_000,
         timeout_ms=_CATALOG_PAGE_TIMEOUT_MS,
     )
+    exclusions: Counter[str] = Counter()
     rows = parse_hsguru_decks_html(
-        page.html,
-        archetype="",
-        format_name=format_name,
+        page.html, archetype="", format_name=format_name, exclusions=exclusions,
     )
-    _validate_parsed_catalog_rows(page, rows)
+    _validate_parsed_catalog_rows(page, rows, exclusions)
     if len(rows) < _minimum_catalog_rows(run_period):
         raise RuntimeError(f"HSGuru deck catalog is unexpectedly small: {len(rows)}")
     await _canonicalize_catalog_archetypes(rows)
@@ -2097,7 +2174,9 @@ async def refresh_hsguru_deck_catalog(
         period=run_period,
         credits_used=page.request_credits,
         backends=[page.backend],
-        attempts=list(page.acquisition),
+        attempts=_listing_attempts(
+            list(page.acquisition), count=len(rows), limit=_PAGE_LIMIT, excluded=exclusions,
+        ),
         sample_state=_catalog_sample_state(rows, run_period),
         acquired_rows=len(rows),
     )
@@ -2132,13 +2211,15 @@ async def _fetch_attempt(
         wait_ms=3_000,
         timeout_ms=25_000,
     )
+    exclusions: Counter[str] = Counter()
     rows = parse_hsguru_decks_html(
         page.html,
         archetype=archetype,
         format_name=format_name,
         trust_exact_filter=True,
+        exclusions=exclusions,
     )
-    _validate_parsed_catalog_rows(page, rows)
+    _validate_parsed_catalog_rows(page, rows, exclusions)
     return rows
 
 

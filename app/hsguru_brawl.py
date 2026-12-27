@@ -10,12 +10,13 @@ pipeline and are not read here.
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
 
 from . import phoenix_transport as phoenix
-from .hsguru_decks import parse_hsguru_decks_html
+from .hsguru_decks import parse_hsguru_decks_html, validate_deck_listing
 from .hsguru_meta_matrix import HSGuruMetaSchemaError, parse_meta_table
 from .hsguru_pages import HSGURU, PageFetcher, PageReader, is_paywalled
 from .hsguru_publication import cached_data
@@ -119,11 +120,13 @@ def parse_meta_page(page_html: str) -> list[dict[str, Any]]:
 
 
 def parse_deck_page(
-    page_html: str, *, rank: str, fetched_at: str
+    page_html: str, *, rank: str, fetched_at: str, excluded: Counter[str] | None = None
 ) -> list[dict[str, Any]]:
+    exclusions: Counter[str] = Counter() if excluded is None else excluded
     rows = parse_hsguru_decks_html(
-        page_html, archetype="", format_name="brawl", fetched_at=fetched_at
+        page_html, archetype="", format_name="brawl", fetched_at=fetched_at, exclusions=exclusions,
     )
+    validate_deck_listing(page_html, rows, exclusions)
     for row in rows:
         row["source_id"] = SOURCE_ID
         row["format"] = "Brawl"
@@ -168,12 +171,21 @@ async def collect(reader: PageReader) -> dict[str, Any]:
         if page is None:
             missing.append(f"decks|{rank}")
             continue
+        exclusions: Counter[str] = Counter()
+        try:
+            rows = parse_deck_page(page.html, rank=rank, fetched_at=fetched_at, excluded=exclusions)
+        except RuntimeError:
+            missing.append(f"decks|{rank}")
+            continue
+        count = len(rows) + sum(exclusions.values())
         decks.append(
             {
                 "rank": rank,
                 "min_games": DECK_MIN_GAMES,
                 "source_url": url,
-                "rows": parse_deck_page(page.html, rank=rank, fetched_at=fetched_at),
+                "rows": rows,
+                "coverage": {"source_rows": count, "excluded": dict(exclusions),
+                             "capped": count >= DECK_LIMIT, "exhaustive": False},
             }
         )
     return {
