@@ -143,3 +143,84 @@ def test_confirmation_preserves_success_and_coalesces_separate_refusals(monkeypa
     asyncio.run(work())
     assert phoenix.account_pause.current() is None
     assert phoenix.provider_usage.record_call.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("address", "error", "failure"),
+    [
+        (FILTERED[0], phoenix.PhoenixError("account_http", 403), "access_blocked"),
+        (ARENA, phoenix.PhoenixError("account_http", 401), "access_blocked"),
+        (HEROES, phoenix.PhoenixError("challenge_confirmed", 200), "access_blocked"),
+        (PUBLIC, phoenix.PhoenixError("challenge_detected", 403), "access_blocked"),
+        (PUBLIC, phoenix.PhoenixError("upstream", 429), "rate_limited"),
+        (PUBLIC, phoenix.PhoenixError("upstream", 503), "upstream_5xx"),
+        (
+            PUBLIC,
+            phoenix.PhoenixError("paused", pause_reason="phoenix_browser_access_pause"),
+            "access_blocked",
+        ),
+        (
+            PUBLIC,
+            phoenix.PhoenixError(
+                "paused", pause_reason="phoenix_browser_service_pause"
+            ),
+            "upstream_5xx",
+        ),
+        (PUBLIC, phoenix.PhoenixError("daily_limit"), "rate_limited"),
+        (ARENA, phoenix.PhoenixError("account_challenge_pause"), "access_blocked"),
+        (ARENA, phoenix.PhoenixError("account_transport"), "transport"),
+        (PUBLIC, phoenix.PhoenixError("overloaded"), "unavailable"),
+    ],
+)
+def test_queue_retains_the_original_stop_without_fabricating_http_responses(
+    address, error, failure, monkeypatch
+):
+    from app import fetcher
+
+    mocked = AsyncMock(side_effect=error)
+    logged = Mock()
+    monkeypatch.setattr(phoenix, "replay", mocked)
+    monkeypatch.setattr(client, "log_action", logged)
+    monkeypatch.setattr(fetcher, "log_action", Mock())
+    monkeypatch.setattr(fetcher, "_save_failure_status", lambda source, status: status)
+
+    async def work():
+        return await asyncio.gather(
+            *(
+                client.fetch_hsreplay_json(
+                    address, source_id="fixture", cache_key=f"s-{i}"
+                )
+                for i in range(5)
+            ),
+            return_exceptions=True,
+        )
+
+    results = asyncio.run(work())
+    mocked.assert_awaited_once()
+    assert results[0] is error
+    source = SOURCE_BY_ID[BOTH_TIERS[0]]
+    states = []
+    for exc in results:
+        assert isinstance(exc, phoenix.PhoenixError)
+        assert phoenix.batch_stop(exc).failure == failure
+        states.append(
+            fetcher._record_phoenix_failure(source, "2026-12-26T22:00:00Z", exc)
+        )
+    assert [s.get("http_status") for s in states] == [error.status_code or None] + [
+        None
+    ] * 4
+    assert {s["failure_reason_code"] for s in states} == {failure}
+    assert {s["stop_reason"] for s in states} == {error.stop_reason}
+    assert all(exc.local_hold for exc in results[1:])
+    assert all("HTTP" not in str(exc) for exc in results[1:])
+    details = [
+        c.kwargs["detail"]
+        for c in logged.call_args_list
+        if c.args == ("api.route.fail",)
+    ]
+    assert len(details) == 5
+    assert all("HTTP" not in detail for detail in details[1:])
+    if error.status_code:
+        assert f"HTTP {error.status_code}" in details[0]
+    else:
+        assert "HTTP" not in details[0]

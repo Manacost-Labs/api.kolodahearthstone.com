@@ -134,7 +134,8 @@ def test_unavailable_first_party_does_not_repeat_the_failure_across_keys(
             stop = phoenix.batch_stop(caught.value)
             assert stop is not None and stop.retryable
             assert stop.failure == ("upstream_5xx" if http else "transport")
-            assert caught.value.status_code == (http or 0)
+            assert caught.value.status_code == (http or 0 if i == 0 else 0)
+            assert caught.value.local_hold is (i != 0)
     asyncio.run(batch())
     get.assert_awaited_once()
     phoenix.provider_usage.record_call.assert_called_once()

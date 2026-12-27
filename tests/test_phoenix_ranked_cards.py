@@ -51,12 +51,10 @@ def test_ranked_batch_stops_after_one_refusal_without_publishing_a_public_slice(
     assert len(errors) == 40
     account.assert_awaited_once()
     public_browser.assert_not_called()
-    assert all(
-        isinstance(e, phoenix.PhoenixError)
-        and e.reason == "account_http"
-        and e.status_code == 403
-        for e in errors
-    )
+    assert all(isinstance(e, phoenix.PhoenixError) for e in errors)
+    assert all(phoenix.batch_stop(e).failure == "access_blocked" for e in errors)
+    assert sum(e.reason == "account_http" and e.status_code == 403 for e in errors) == 1
+    assert sum(e.local_hold and not e.status_code for e in errors) == 39
 
 
 @pytest.mark.parametrize("source", [RESTRICTED, PUBLIC], ids=lambda s: s.id)

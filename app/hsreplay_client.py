@@ -135,7 +135,7 @@ class _HsReplayTransportState:
     # Keep first-party and public reads independent. The state is discarded
     # at the next refresh, and stores no exception, request or response body.
     phoenix_gates: dict[bool, asyncio.Lock] = field(default_factory=dict)
-    phoenix_stops: dict[bool, tuple[str, int]] = field(default_factory=dict)
+    phoenix_stops: dict[bool, phoenix_transport.BatchStop] = field(default_factory=dict)
     source_json_transports: dict[str, set[str]] = field(default_factory=dict)
     pending_target_headers: dict[tuple[str, str], dict[str, str]] = field(
         default_factory=dict
@@ -994,15 +994,15 @@ async def _fetch_phoenix_json_body(url: str, source_id: str) -> str:
         with state.lock:
             previous = state.phoenix_stops.get(account)
         if previous is not None:
-            raise phoenix_transport.PhoenixError(*previous)
+            raise previous.deferred()
         try:
             page = await phoenix_transport.replay(url, source_id)
         except phoenix_transport.PhoenixError as exc:
             if exc.status_code == 202 and not exc.stop_reason:
                 raise _HsReplayQueryStillProcessing(None) from None
-            if phoenix_transport.batch_stop(exc) is not None:
+            if stop := phoenix_transport.batch_stop(exc):
                 with state.lock:
-                    state.phoenix_stops[account] = (exc.reason, exc.status_code)
+                    state.phoenix_stops[account] = stop
             raise
         if page.status_code == 202:
             pending = _take_pending_target_headers(source_id, url)
@@ -1444,7 +1444,7 @@ async def _fetch_hsreplay_json_channels(
                 "api.route.fail",
                 source_id=source_id,
                 backend="hsreplay_phoenix",
-                detail=f"Phoenix {exc.reason} (HTTP {exc.status_code})",
+                detail=str(exc),
                 level="error",
             )
             raise

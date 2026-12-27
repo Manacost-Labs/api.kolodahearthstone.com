@@ -98,7 +98,9 @@ STOP_REASONS = CHALLENGES | account_pause.HOLD_REASONS | frozenset(
 )
 
 
-_LOCAL_HOLDS = account_pause.HOLD_REASONS | {"paused", "daily_limit", "overloaded"}
+_LOCAL_HOLDS = account_pause.HOLD_REASONS | {
+    "paused", "daily_limit", "overloaded", "batch_paused"
+}
 _ACCESS_PAUSES = CHALLENGES | {"access_denied"}
 
 
@@ -159,6 +161,12 @@ class BatchStop:
     reason: str
     failure: str
     retryable: bool
+
+    def deferred(self) -> PhoenixError:
+        """Same cause, no new upstream response or HTTP status for this item."""
+        error = PhoenixError("batch_paused")
+        error.stop_reason = self.reason
+        return error
 
 
 _BATCH_FAILURES = {
