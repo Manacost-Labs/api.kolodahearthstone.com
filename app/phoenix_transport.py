@@ -169,9 +169,17 @@ def nothing_due(source_id: str, result: Mapping[str, object]) -> bool:
             and bool(formats)
             and all(value == "fresh" for value in formats.values())
         )
+    if source_id == "hsguru_matchups":
+        slices = result.get("slices")
+        return (
+            type(slices) is int and slices > 0
+            and result.get("slices_due") == 0
+            and result.get("slices_with_data") == slices
+            and result.get("serving_cached_dataset") is True
+        )
     targets = result.get("targets")
     return (
-        source_id in {"hsreplay_mulligan", "hsreplay_card_choices"}
+        source_id in {"hsreplay_mulligan", "hsreplay_card_choices", "hsguru_mulligan"}
         and type(targets) is int
         and targets > 0
         and result.get("targets_due") == 0

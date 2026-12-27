@@ -980,3 +980,35 @@ def test_access_denial_is_visible_when_no_deck_page_loaded(isolated):
     )
     assert result["stop_reason"] == "phoenix_access_denied"
     assert not result["published"] and not result.get("fetched_at")
+
+
+def test_saved_deck_inventory_served_during_refusal_is_not_a_new_observation(isolated):
+    from app.phoenix_transport import PhoenixError
+    from app.storage import load_dataset, load_status, save_dataset
+
+    history = _history(3, newest=NOW, step=timedelta(minutes=10))
+    seed = _run(FakeHsguru(history, {}), now=NOW, economy=True)
+    old = load_dataset(streamers.SOURCE_ID)
+    assert seed["published"] and seed["decks"] == 3
+
+    async def unavailable(url, kind):
+        raise PhoenixError("challenge_confirmed", 200)
+
+    def rejected():
+        return asyncio.run(streamers.refresh_hsguru_streamers(
+            settings=_settings(economy=True), fetch_hsguru=unavailable,
+            profiles=False, now=NOW+timedelta(hours=1),
+        ))
+
+    result = rejected()
+    assert not result["published"] and not result["ok"]
+    assert result["serving_cached_dataset"] and result["decks"] == 3
+    assert result["fetched_at"] == old["fetched_at"]
+    assert result["last_refresh_at"] == load_status(streamers.SOURCE_ID)["last_refresh_at"]
+    assert result["failure_reason_code"] == "access_blocked"
+    assert result["stop_reason"] == "phoenix_challenge_confirmed"
+    assert load_dataset(streamers.SOURCE_ID) == old
+    save_dataset(streamers.SOURCE_ID, {"state": "ok", "fetched_at": old["fetched_at"], "data": {}})
+    bad = rejected()
+    assert not bad["serving_cached_dataset"] and bad["fetched_at"] is None
+    assert not load_status(streamers.SOURCE_ID)["serving_cached_dataset"]

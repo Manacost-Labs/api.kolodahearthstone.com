@@ -33,6 +33,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 from . import phoenix_transport as phoenix
+from .hsguru_publication import cached_observation
 from .run_recovery import reconcile
 
 from lxml import html as lxml_html
@@ -893,7 +894,7 @@ async def _refresh_unlocked(
 
     with_data = sum(1 for row in slices if row["checked_at"])
     remaining_due = max(0, len(due) - counts["attempted"])
-    # A run that read nothing because nothing was due still publishes.
+    # No due slices means no new observation. Retain the published timestamp.
     published = with_data > 0 and succeeded > 0
     summary = {
         **counts,
@@ -941,14 +942,16 @@ async def _refresh_unlocked(
                 },
             },
         )
-    previous = load_dataset(SOURCE_ID) or {}
+    observed = finished_at if published else cached_observation(
+        SOURCE_ID, rows=with_data, checked_at=finished_at,
+    )
     status = {
         "source_id": SOURCE_ID,
         "site": "hsguru",
         "category": "matchups",
         "url": HSGURU_MATCHUPS_URL,
         "state": str(SourceState.OK if published else state),
-        "fetched_at": finished_at if published else previous.get("fetched_at"),
+        "fetched_at": observed,
         "http_status": 200 if succeeded or published else None,
         "backend": "phoenix" if phoenix.enabled() else "scrape_do+flaresolverr",
         "rows_total": with_data,
@@ -957,7 +960,7 @@ async def _refresh_unlocked(
             f"{counts['unavailable']} without a public aggregate, {remaining_due} still due, "
             f"stop={stop_reason or 'done'}, {phoenix.backend()}, paid credits {acquirer.scrape_do_credits}"
         ),
-        "serving_cached_dataset": not published and bool(previous),
+        "serving_cached_dataset": not published and observed is not None,
         "last_refresh_state": str(state),
         "last_refresh_at": finished_at,
     }
@@ -971,6 +974,9 @@ async def _refresh_unlocked(
         "published": published,
         "source_id": SOURCE_ID,
         "fetched_at": status["fetched_at"],
+        "last_refresh_at": finished_at,
+        **phoenix.stop_fields(stop_reason),
+        "serving_cached_dataset": status["serving_cached_dataset"],
         "slices": len(slices),
         "slices_with_data": with_data,
         "slices_due_after_run": remaining_due,

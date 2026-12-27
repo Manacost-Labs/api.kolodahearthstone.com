@@ -178,6 +178,28 @@ def _run_pipeline_command_with_telemetry(
     return result
 
 
+def _hsguru_refresh_exit(
+    source_id: str, result: dict[str, object], *, scheduled: bool
+) -> int:
+    if result.get("ok") and result.get("published"):
+        return int(ExitCode.OK)
+    if scheduled:
+        if result.get("state") == "locked" or result.get("published"):
+            return int(ExitCode.DEGRADED)
+        if phoenix.nothing_due(source_id, result):
+            return int(ExitCode.OK)
+        stop = result.get("stop_reason")
+        if (
+            result.get("serving_cached_dataset") is True
+            and result.get("fetched_at")
+            and isinstance(stop, str)
+            and stop.startswith("phoenix_")
+            and phoenix.stop_fields(stop)
+        ):
+            return int(ExitCode.DEGRADED)
+    return int(ExitCode.ERROR)
+
+
 def _hsreplay_refresh_exit(
     source_id: str, result: dict[str, object], *, scheduled: bool
 ) -> int:
@@ -1864,13 +1886,7 @@ def main(argv: list[str] | None = None) -> int:
             refresh_window_id=dedicated_refresh_window_id,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
-        if args.scheduled and result.get("state") == "locked":
-            return int(ExitCode.DEGRADED)
-        if result.get("ok") and result.get("published"):
-            return int(ExitCode.OK)
-        if args.scheduled and result.get("published"):
-            return int(ExitCode.DEGRADED)
-        return int(ExitCode.ERROR)
+        return _hsguru_refresh_exit(source_id, result, scheduled=args.scheduled)
     if args.command == "refresh-hsguru-streamers":
         source_id = "hsguru_streamers"
         if args.scheduled:
@@ -1897,13 +1913,7 @@ def main(argv: list[str] | None = None) -> int:
             refresh_window_id=dedicated_refresh_window_id,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
-        if args.scheduled and result.get("state") == "locked":
-            return int(ExitCode.DEGRADED)
-        if result.get("ok") and result.get("published"):
-            return int(ExitCode.OK)
-        if args.scheduled and result.get("published"):
-            return int(ExitCode.DEGRADED)
-        return int(ExitCode.ERROR)
+        return _hsguru_refresh_exit(source_id, result, scheduled=args.scheduled)
     if args.command == "refresh-hsreplay-mulligan":
         source_id = "hsreplay_mulligan"
         if args.estimate:
@@ -1980,13 +1990,7 @@ def main(argv: list[str] | None = None) -> int:
             refresh_window_id=dedicated_refresh_window_id,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
-        if args.scheduled and result.get("state") == "locked":
-            return int(ExitCode.DEGRADED)
-        if result.get("ok") and result.get("published"):
-            return int(ExitCode.OK)
-        if args.scheduled and result.get("published"):
-            return int(ExitCode.DEGRADED)
-        return int(ExitCode.ERROR)
+        return _hsguru_refresh_exit(source_id, result, scheduled=args.scheduled)
     if args.command == "refresh-hsguru-brawl":
         source_id = "hsguru_brawl"
         if args.scheduled:

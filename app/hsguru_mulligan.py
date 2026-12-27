@@ -48,6 +48,7 @@ from lxml import html as lxml_html
 
 from . import hsguru_mulligan_store as store
 from . import phoenix_transport as phoenix
+from .hsguru_publication import cached_observation
 from .db import get_db_connection, init_db
 from .hsguru_archetype_analysis import CLASS_KEYS, _count, _header, _number
 from .resource_locks import ResourceLocked, ResourceLockSet
@@ -1245,14 +1246,16 @@ async def _refresh_unlocked(
                 },
             },
         )
-    previous = load_dataset(SOURCE_ID) or {}
+    observed = finished_at if published else cached_observation(
+        SOURCE_ID, rows=with_data, checked_at=finished_at,
+    )
     status = {
         "source_id": SOURCE_ID,
         "site": "hsguru",
         "category": "archetype_analysis",
         "url": f"{HSGURU}/card-stats",
         "state": str(SourceState.OK if published else state),
-        "fetched_at": finished_at if published else previous.get("fetched_at"),
+        "fetched_at": observed,
         "http_status": 200 if succeeded else None,
         "backend": "phoenix"
         if phoenix.enabled()
@@ -1271,7 +1274,7 @@ async def _refresh_unlocked(
                 f"{'unlimited' if credit_cap is None else credit_cap}"
             )
         ),
-        "serving_cached_dataset": not published and bool(previous),
+        "serving_cached_dataset": not published and observed is not None,
         "last_refresh_state": str(state),
         "last_refresh_at": finished_at,
     }
@@ -1286,6 +1289,8 @@ async def _refresh_unlocked(
         "serving_cached_dataset": status["serving_cached_dataset"],
         "source_id": SOURCE_ID,
         "fetched_at": status["fetched_at"],
+        "last_refresh_at": finished_at,
+        **phoenix.stop_fields(stop_reason),
         "targets": active_total,
         "targets_with_data": with_data,
         "targets_due": len(due),

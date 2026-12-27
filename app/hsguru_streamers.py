@@ -48,12 +48,13 @@ from lxml import etree
 from lxml import html as lxml_html
 
 from . import phoenix_transport as phoenix
+from .hsguru_publication import cached_observation
 from . import hsguru_streamers_store as store
 from .db import get_db_connection, init_db
 from .resource_locks import ResourceLocked, ResourceLockSet
 from .source_state import SourceState
 from .sources import SOURCE_BY_ID, Source
-from .storage import load_dataset, save_dataset, save_status
+from .storage import save_dataset, save_status
 
 logger = logging.getLogger(__name__)
 
@@ -926,14 +927,16 @@ async def _refresh_unlocked(
                 },
             },
         )
-    previous = load_dataset(SOURCE_ID) or {}
+    observed = finished_at if published else cached_observation(
+        SOURCE_ID, rows=totals["decks"], checked_at=finished_at,
+    )
     status = {
         "source_id": SOURCE_ID,
         "site": "hsguru",
         "category": "decks",
         "url": f"{HSGURU}/streamer-decks",
         "state": str(state),
-        "fetched_at": finished_at if published else previous.get("fetched_at"),
+        "fetched_at": observed,
         "http_status": 200 if published else None,
         "backend": phoenix.backend(),
         "rows_total": totals["decks"],
@@ -945,7 +948,7 @@ async def _refresh_unlocked(
             f"{profile_counts['ok']}/{profile_counts['attempted']} Twitch profiles, "
             f"{phoenix.backend()}, paid credits {scrape_do.credits}"
         ),
-        "serving_cached_dataset": not published and bool(previous),
+        "serving_cached_dataset": not published and observed is not None,
         "last_refresh_state": str(state),
         "last_refresh_at": finished_at,
     }
@@ -959,6 +962,9 @@ async def _refresh_unlocked(
         "published": published,
         "source_id": SOURCE_ID,
         "fetched_at": status["fetched_at"],
+        "last_refresh_at": finished_at,
+        **phoenix.stop_fields(summary["stop_reason"]),
+        "serving_cached_dataset": status["serving_cached_dataset"],
         **totals,
         **{
             key: summary[key] for key in summary if key not in ("finished_at", "detail")

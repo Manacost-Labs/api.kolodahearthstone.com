@@ -460,3 +460,24 @@ def test_explicit_nonpositive_page_limit_never_expands_to_a_full_run(isolated):
         result = _refresh(calls=calls, max_pages=limit)
         assert not calls and not result["published"] and result["attempted"] == 0
         assert result["stop_reason"] == "page_budget"
+
+
+def test_previous_matchups_are_available_but_stale_during_cooldown(isolated):
+    from app.phoenix_transport import PhoenixError
+
+    original = _refresh()
+    attempts = []
+
+    async def paused(url):
+        attempts.append(1)
+        raise PhoenixError("paused", 429)
+
+    result = asyncio.run(matchups.refresh_hsguru_matchups(
+        fetch_page=paused, now=NOW+timedelta(days=1)
+    ))
+    assert len(attempts) == 1
+    assert not result["published"] and not result["ok"]
+    assert result["serving_cached_dataset"] and result["slices_with_data"] == 140
+    assert result["fetched_at"] == original["fetched_at"]
+    assert result["last_refresh_at"] == load_status("hsguru_matchups")["last_refresh_at"]
+    assert result["failure_reason_code"] == "rate_limited"
