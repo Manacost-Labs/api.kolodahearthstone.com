@@ -32,8 +32,20 @@ _TIME_SENSITIVE_HSGURU_PATHS = frozenset({
 DEGRADED_RESPONSE_HEADER = "x-hs-degraded-response"
 
 
+def _dynamic_hero_path(path: str) -> bool:
+    if path.rstrip("/") in {
+        "/v1/bg/heroes", "/v1/battlegrounds/heroes", "/v1/battlegrounds/heroes/compositions",
+        "/api/bg/heroes",
+    } or path.startswith("/api/bg/heroes/"):
+        from .phoenix_transport import enabled
+
+        # List age, fallback and detail coverage can change independently of the visible dates.
+        return enabled()
+    return False
+
+
 def _no_store_path(path: str) -> bool:
-    if path.rstrip("/") in _TIME_SENSITIVE_HSGURU_PATHS:
+    if path.rstrip("/") in _TIME_SENSITIVE_HSGURU_PATHS or _dynamic_hero_path(path):
         return True
     return path.startswith(
         (
@@ -64,7 +76,7 @@ def _cacheable_path(path: str) -> bool:
         if enabled():
             # These handlers bind conditional responses to the validated document.
             return False
-    if path.rstrip("/") in _TIME_SENSITIVE_HSGURU_PATHS:
+    if path.rstrip("/") in _TIME_SENSITIVE_HSGURU_PATHS or _dynamic_hero_path(path):
         # Slice or catalog freshness can change without another publication.
         return False
     if path.startswith(("/v1/search", "/v1/materials/", "/v1/mcp")):
@@ -381,6 +393,8 @@ class PublicCacheMiddleware:
                     headers["Cache-Control"] = NO_STORE_CACHE_CONTROL
                     if "etag" in headers:
                         del headers["etag"]
+                    if DEGRADED_RESPONSE_HEADER in headers:
+                        del headers[DEGRADED_RESPONSE_HEADER]
                 await send(message)
 
             await self.app(scope, receive, no_store_headers)

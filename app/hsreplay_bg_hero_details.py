@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import threading
+from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
 
-from .bg_hero_values import validated_rows
+from .bg_hero_values import valid_daily_rows, validated_rows
 from .cards_index import card_label, cards_by_dbfid
 from . import phoenix_transport as phoenix
 from .hsreplay_bg_stats import BG_COMPOSITION_NAMES_API, _composition_names_from_text, _fetch_composition_names
@@ -960,7 +962,46 @@ def _preserve_bg_hero_details_after_failure(
     }
 
 
+def _checked_daily_list() -> dict[str, Any] | None:
+    try:
+        dataset = load_dataset(HEROES_SOURCE_ID)
+        if not isinstance(dataset, dict) or not isinstance(dataset.get("data"), dict):
+            return None
+        structured = dataset["data"].get("structured")
+        if not isinstance(structured, dict) or structured.get("type") != "bg_heroes":
+            return None
+        source = structured.get("source", {})
+        if not isinstance(source, dict) or source.get("status", 200) != 200:
+            return None
+        # The daily fetcher stores the source ID on the dataset and state separately.
+        # The mirror emitted by this module stores an explicit OK state instead.
+        if "state" not in dataset and (
+            dataset.get("source_id") != HEROES_SOURCE_ID or source.get("status") != 200
+            or source.get("backend") != "hsreplay_json_api"
+        ):
+            return None
+        stamp = dataset.get("fetched_at")
+        date = _parse_timestamp(stamp)
+        if (
+            dataset.get("source_id", HEROES_SOURCE_ID) != HEROES_SOURCE_ID
+            or dataset.get("state", SourceState.OK) != SourceState.OK
+            or date is None or date > datetime.now(UTC)
+            or structured.get("fetched_at", stamp) != stamp
+            or structured.get("blocked", False) is not False
+            or structured.get("mode", "solo") != "solo"
+            or structured.get("filters") != {"mmr_percentile": BG_MMR, "time_range": BG_TIME_RANGE}
+            or not valid_daily_rows(structured.get("heroes"))
+        ):
+            return None
+        json.dumps(structured, allow_nan=False)
+        return {**structured, "fetched_at": stamp}
+    except (OSError, ValueError, TypeError, RecursionError, OverflowError):
+        return None
+
+
 def _fallback_heroes_dataset() -> dict[str, Any] | None:
+    if phoenix.enabled():
+        return _checked_daily_list()
     dataset = load_dataset(HEROES_SOURCE_ID) or {}
     structured = (dataset.get("data") or {}).get("structured") or {}
     if structured.get("type") != "bg_heroes":
@@ -985,6 +1026,7 @@ def load_bg_hero_details() -> dict[str, Any]:
         "type": "bg_hero_details",
         "fetched_at": dataset.get("fetched_at"),
         "mode": "fallback",
+        "list_fetched_at": fallback.get("fetched_at") if fallback else None,
         "filters": fallback.get("filters") if fallback else {},
         "heroes": heroes or [],
         "details": {},
@@ -1020,11 +1062,17 @@ def _fresher_hero_list(
     publish numbers of another population under the bundle filters.
     """
 
-    try:
-        dataset = load_dataset(HEROES_SOURCE_ID) or {}
-    except (OSError, UnicodeError, ValueError):
-        return None
-    structured = (dataset.get("data") or {}).get("structured") or {}
+    if phoenix.enabled():
+        structured = _checked_daily_list()
+        if structured is None:
+            return None
+        dataset = structured
+    else:
+        try:
+            dataset = load_dataset(HEROES_SOURCE_ID) or {}
+        except (OSError, UnicodeError, ValueError):
+            return None
+        structured = (dataset.get("data") or {}).get("structured") or {}
     if not isinstance(structured, dict) or structured.get("type") != "bg_heroes":
         return None
     if structured.get("blocked"):
@@ -1110,9 +1158,9 @@ def _overlay_hero_list(
         pick_rate = _percent_value(source.get("pick_rate"))
         merged.append(
             {
-                "hero": _hero_name(dbf_id),
+                "hero": source["hero"] if phoenix.enabled() else _hero_name(dbf_id),
                 "dbfId": dbf_id,
-                "id": source.get("id") or _card(dbf_id).get("id"),
+                "id": source.get("id") if phoenix.enabled() else source.get("id") or _card(dbf_id).get("id"),
                 "tier": str(source.get("tier") or "").upper() or None,
                 "pick_rate": _pct(pick_rate),
                 "pick_rate_value": pick_rate,
@@ -1130,8 +1178,54 @@ def _overlay_hero_list(
     return merged
 
 
+_list_lock = threading.Lock()
+_list_cache: dict[tuple[Any, ...], dict[str, dict[str, Any]]] = {}
+
+
+def _list_revisions() -> tuple[Any, ...]:
+    return _file_revision(SOURCE_ID), _file_revision(HEROES_SOURCE_ID)
+
+
+def _published_lists() -> dict[str, dict[str, Any]]:
+    """One compact projection of both lists. Never retain all the detail charts."""
+    with _list_lock:
+        for _ in range(2):
+            key = _list_revisions()
+            cached = _list_cache.get(key)
+            if cached is not None:
+                now = datetime.now(UTC)
+                if all(
+                    (stamp := _parse_timestamp(result.get("fetched_at"))) is not None and stamp <= now
+                    for result in cached.values()
+                ):
+                    return cached
+            _list_cache.clear()
+            payload = load_bg_hero_details()
+            result = {mode: _project_heroes(payload, mode) for mode in ("solo", "duos")}
+            if key != _list_revisions():
+                continue
+            if (
+                key[0] is not None and payload.get("mode") == "solo"
+                and (key[1] is None or result["solo"]["list_source_id"] == HEROES_SOURCE_ID)
+            ):
+                _list_cache[key] = result
+            break
+        return result
+
+
 def list_bg_heroes(*, mode: str = "solo", q: str | None = None) -> dict[str, Any]:
-    payload = load_bg_hero_details()
+    if phoenix.enabled():
+        result = _published_lists()[mode]
+    else:
+        result = _project_heroes(load_bg_hero_details(), mode)
+    if q:
+        needle = q.lower()
+        rows = [row for row in result["heroes"] if needle in str(row.get("hero") or "").lower()]
+        result = {**result, "heroes": rows, "count": len(rows)}
+    return deepcopy(result)
+
+
+def _project_heroes(payload: dict[str, Any], mode: str) -> dict[str, Any]:
     details_fetched_at = payload.get("fetched_at")
     list_fetched_at = details_fetched_at
     list_source_id = SOURCE_ID
@@ -1139,14 +1233,15 @@ def list_bg_heroes(*, mode: str = "solo", q: str | None = None) -> dict[str, Any
         rows = list((payload.get("duos") or {}).get("heroes") or [])
     else:
         rows = list(payload.get("heroes") or [])
-        fresher = _fresher_hero_list(payload)
+        fallback = phoenix.enabled() and payload.get("mode") == "fallback"
+        if fallback:
+            list_fetched_at = payload.get("list_fetched_at")
+            list_source_id = HEROES_SOURCE_ID
+        fresher = None if fallback else _fresher_hero_list(payload)
         if fresher is not None:
             fresh_rows, list_fetched_at = fresher
             rows = _overlay_hero_list(payload, rows, fresh_rows)
             list_source_id = HEROES_SOURCE_ID
-    if q:
-        needle = q.lower()
-        rows = [row for row in rows if needle in str(row.get("hero") or "").lower()]
     rows.sort(key=lambda row: (_tier_sort(row.get("tier")), _num(row.get("avg_placement") or 99), row.get("hero") or ""))
     return {
         "type": "bg_heroes",
@@ -1223,13 +1318,13 @@ _hero_compositions_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
 _hero_compositions_lock = threading.Lock()
 
 
-def _file_revision(source_id: str) -> tuple[str, int, int] | None:
+def _file_revision(source_id: str) -> tuple[str, int, int, int, int, int] | None:
     path = dataset_path(source_id)
     try:
         stat = path.stat()
     except OSError:
         return None
-    return str(path), stat.st_mtime_ns, stat.st_size
+    return str(path), stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size
 
 
 def list_bg_hero_compositions() -> dict[str, Any]:

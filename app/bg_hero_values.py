@@ -68,3 +68,50 @@ def validated_rows(
     if not has_placement:
         raise ValueError("Missing Battlegrounds placement statistics")
     return checked
+
+
+def valid_daily_rows(rows: Any) -> bool:
+    """Check normalized public or mirrored Solo rows, including numeric display strings."""
+    if not isinstance(rows, list) or len(rows) < 30:
+        return False
+    seen = set()
+    placed = 0
+    for row in rows:
+        hero = row.get("dbfId") if isinstance(row, dict) else None
+        if (
+            type(hero) is not int or hero <= 0 or hero in seen
+            or not isinstance(row.get("hero"), str) or not row["hero"].strip()
+            or row.get("tier") not in (None, "S", "A", "B", "C", "D", "E", "F")
+        ):
+            return False
+        seen.add(hero)
+        for key in ("avg_placement", "pick_rate"):
+            value = row.get(key)
+            if value is None:
+                continue
+            if type(value) not in (float, int, str):
+                return False
+            if key == "pick_rate" and isinstance(value, str):
+                value = value.removesuffix("%")
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return False
+            if key == "avg_placement":
+                if not 1 <= number <= 8:
+                    return False
+                placed += 1
+            elif not 0 <= number <= 100:
+                return False
+        distribution = row.get("placement_distribution")
+        if distribution is None or distribution == []:
+            continue
+        if not isinstance(distribution, list) or len(distribution) != 8:
+            return False
+        try:
+            values = [float(v[:-1]) for v in distribution if isinstance(v, str) and v.endswith("%")]
+        except (ValueError, OverflowError):
+            return False
+        if len(values) != 8 or not all(0 <= v <= 100 for v in values) or not 95 <= sum(values) <= 105:
+            return False
+    return placed > 0

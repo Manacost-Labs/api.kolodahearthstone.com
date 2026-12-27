@@ -231,3 +231,150 @@ def test_quality_checks_precede_both_publications(local, damage):
         if damage == "wrong_scope":
             fetch.assert_not_awaited()
             index.assert_not_awaited()
+
+
+@pytest.mark.parametrize("damage", [
+    "none", "wrong_source", "wrong_mmr", "future", "nested_time", "blocked", "state",
+    "null", "corrupt", "duplicate", "boolean", "negative", "placement", "empty", "share",
+    "nan", "bad_total", "name", "tombstone", "unparseable", "wrong_type", "wrong_mode",
+])
+def test_daily_numbers_must_belong_to_valid_solo_copy(local, damage):
+    data = daily_fixture()
+    listing = data["data"]["structured"]
+    row = listing["heroes"][0]
+    if damage == "wrong_source":
+        data["source_id"] = "unrelated_source"
+    elif damage == "wrong_mmr":
+        listing["filters"]["mmr_percentile"] = "TOP_20_PERCENT"
+    elif damage == "future":
+        data["fetched_at"] = "2999-12-27T18:17:26+00:00"
+    elif damage == "nested_time":
+        listing["fetched_at"] = "2021-08-03T11:04:10+00:00"
+    elif damage == "blocked":
+        listing["blocked"] = True
+    elif damage == "state":
+        data["state"] = "fetch_error"
+    elif damage == "null":
+        data["data"] = None
+    elif damage == "corrupt":
+        data["data"] = ["invalid"]
+    elif damage == "duplicate":
+        listing["heroes"][2] = row
+    elif damage == "boolean":
+        row["dbfId"] = True
+    elif damage == "negative":
+        row["dbfId"] = -2
+    elif damage == "placement":
+        row["avg_placement"] = "10.5"
+    elif damage == "empty":
+        listing["heroes"] = []
+    elif damage == "share":
+        row["pick_rate"] = "101.2%"
+    elif damage == "nan":
+        row["pick_rate"] = "NaN%"
+    elif damage == "bad_total":
+        row["placement_distribution"][0] = "99.2%"
+    elif damage == "name":
+        row["hero"] = []
+    elif damage == "tombstone":
+        data["fetched_at"] = None
+    elif damage == "unparseable":
+        data["fetched_at"] = "tomorrow"
+    elif damage == "wrong_type":
+        listing["type"] = "other"
+    elif damage == "wrong_mode":
+        listing["mode"] = "duos"
+    store(details.HEROES_SOURCE_ID, data)
+    daily_ok = damage == "none"
+    without_bundle = details.list_bg_heroes()
+    assert without_bundle["count"] == (35 if daily_ok else 0)
+    assert without_bundle["details_fetched_at"] is None
+    assert without_bundle["fetched_at"] == (data["fetched_at"] if daily_ok else None)
+    if daily_ok:
+        assert without_bundle["list_source_id"] == details.HEROES_SOURCE_ID
+    assert not details.list_bg_heroes(mode="duos")["heroes"]
+    published = snapshot()
+    store(details.SOURCE_ID, published)
+    expected = data if daily_ok else published
+    source = details.HEROES_SOURCE_ID if daily_ok else details.SOURCE_ID
+    result = details.list_bg_heroes()
+    assert result["count"] == 35 and result["list_source_id"] == source
+    assert result["fetched_at"] == result["list_fetched_at"] == expected["fetched_at"]
+    assert result["details_fetched_at"] == published["fetched_at"]
+
+
+def test_newer_daily_rows_do_not_need_a_card_lookup(local, monkeypatch):
+    labels = Mock(side_effect=AssertionError("network lookup in read-only list API"))
+    monkeypatch.setattr(details, "cards_by_dbfid", labels)
+    store(details.SOURCE_ID, snapshot())
+    daily = daily_fixture()
+    heroes = daily["data"]["structured"]["heroes"]
+    heroes[0].update(dbfId=333, hero="Daily Hero", id=None)
+    store(details.HEROES_SOURCE_ID, daily)
+    result = details.list_bg_heroes(q="daily hero")
+    assert result["count"] == 1
+    assert result["heroes"][0]["hero"] == "Daily Hero"
+    labels.assert_not_called()
+
+
+def test_projection_reads_once_and_drops_changed_or_broken_revisions(local, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from os import utime
+    from app.storage import dataset_path
+
+    store(details.SOURCE_ID, snapshot())
+    daily = daily_fixture()
+    store(details.HEROES_SOURCE_ID, daily)
+    reads = Mock(wraps=details.load_dataset)
+    monkeypatch.setattr(details, "load_dataset", reads)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda i: details.list_bg_heroes(mode="duos" if i % 2 else "solo"), range(12)))
+    assert all(r["count"] == 35 for r in results)
+    assert sum(c.args[0] == details.SOURCE_ID for c in reads.call_args_list) == 1
+    results[0]["heroes"][0]["hero"] = "bad mutation"
+    results[1]["heroes"][0]["placement_distribution"].clear()
+    assert details.list_bg_heroes(q="bad mutation")["count"] == 0
+    assert details.list_bg_heroes(mode="duos")["heroes"][0]["placement_distribution"]
+    path = dataset_path(details.HEROES_SOURCE_ID)
+    old = path.stat()
+    daily["data"]["structured"]["heroes"][0]["tier"] = "S"
+    store(details.HEROES_SOURCE_ID, daily)
+    utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+    assert path.stat().st_size == old.st_size
+    assert details.list_bg_heroes()["heroes"][0]["tier"] == "S"
+    dataset_path(details.SOURCE_ID).write_text("{")
+    assert details.list_bg_heroes()["details_fetched_at"] is None
+    assert not details.list_bg_heroes(mode="duos")["heroes"]
+    path.write_text("{")
+    assert details.list_bg_heroes()["count"] == 0
+
+
+def test_public_list_age_and_fallback_cannot_be_pinned_by_a_date_etag(local):
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    store(details.SOURCE_ID, snapshot())
+    store(details.HEROES_SOURCE_ID, daily_fixture())
+    with TestClient(app) as client:
+        for route in ("/v1/bg/heroes", "/v1/battlegrounds/heroes", "/api/bg/heroes", "/api/bg/heroes/duos"):
+            result = client.get(route, headers={"If-None-Match": "*"})
+            assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
+            assert "etag" not in result.headers and "x-hs-degraded-response" not in result.headers
+
+
+@pytest.mark.parametrize("layout", ["daily", "mirror", "both_missing", "error", "bad_status"])
+def test_accept_the_distinct_fetcher_and_mirror_envelopes(local, layout):
+    data = daily_fixture()
+    if layout in {"daily", "both_missing", "error", "bad_status"}:
+        data.pop("state")
+        data["data"]["structured"]["source"] = {
+            "backend": "hsreplay_json_api", "status": 200, "api_rows": 35,
+        }
+    if layout in {"mirror", "both_missing"}:
+        data.pop("source_id")
+    if layout == "error":
+        data["state"] = "fetch_error"
+    if layout == "bad_status":
+        data["data"]["structured"]["source"]["status"] = 403
+    store(details.HEROES_SOURCE_ID, data)
+    assert details.list_bg_heroes()["count"] == (35 if layout in {"daily", "mirror"} else 0)
