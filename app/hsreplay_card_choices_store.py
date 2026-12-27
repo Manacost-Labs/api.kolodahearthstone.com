@@ -20,7 +20,9 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
+from .hsreplay_run_detail import read_run
 from .run_recovery import reconcile
+from .source_state import SourceState
 
 TARGETS = "hsreplay_card_choice_targets"
 SNAPSHOTS = "hsreplay_card_choice_snapshots"
@@ -364,13 +366,12 @@ def finish_run(
 
 def latest_finished_run(conn: sqlite3.Connection) -> dict[str, Any] | None:
     row = conn.execute(
-        f"SELECT * FROM {RUNS} WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1"
+        f"SELECT * FROM {RUNS} WHERE finished_at IS NOT NULL AND state <> ? ORDER BY id DESC LIMIT 1",
+        (SourceState.TIMED_OUT.value,),
     ).fetchone()
     if row is None:
         return None
-    run = dict(row)
-    run["detail"] = json.loads(run.pop("detail_json") or "{}")
-    return run
+    return read_run(row)
 
 
 def prune(conn: sqlite3.Connection, *, now: datetime, snapshot_days: int) -> int:

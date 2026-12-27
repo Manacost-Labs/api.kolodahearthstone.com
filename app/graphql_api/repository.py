@@ -12,6 +12,9 @@ from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
+from ..hsreplay_run_detail import read_run
+from ..source_state import SourceState
+
 
 class RepositoryUnavailable(RuntimeError):
     """Raised when the central data store cannot serve a GraphQL request."""
@@ -926,14 +929,12 @@ class PostgresGraphQLRepository:
         run = await self._fetch_one(
             """
             SELECT * FROM analytics.hsreplay_mulligan_runs
-            WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1
+            WHERE finished_at IS NOT NULL AND state <> %(interrupted)s ORDER BY id DESC LIMIT 1
             """,
-            {},
+            {"interrupted": SourceState.TIMED_OUT.value},
         )
         if run:
-            run = dict(run)
-            detail = run.pop("detail_json", None)
-            run["detail"] = json.loads(detail) if isinstance(detail, str) else detail or {}
+            run = read_run(run)
         found: dict[str, Any] = {"premium_session": premium_session_from_run(run)}
         target = await self._fetch_one(
             """
@@ -1037,14 +1038,12 @@ class PostgresGraphQLRepository:
         run = await self._fetch_one(
             """
             SELECT * FROM analytics.hsreplay_card_choice_runs
-            WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1
+            WHERE finished_at IS NOT NULL AND state <> %(interrupted)s ORDER BY id DESC LIMIT 1
             """,
-            {},
+            {"interrupted": SourceState.TIMED_OUT.value},
         )
         if run:
-            run = dict(run)
-            detail = run.pop("detail_json", None)
-            run["detail"] = json.loads(detail) if isinstance(detail, str) else detail or {}
+            run = read_run(run)
         targets = await self._fetch_all(
             """
             SELECT * FROM analytics.hsreplay_card_choice_targets

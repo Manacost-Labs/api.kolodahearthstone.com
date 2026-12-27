@@ -22,7 +22,9 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
+from .hsreplay_run_detail import read_run
 from .run_recovery import reconcile
+from .source_state import SourceState
 
 DECKS = "hsreplay_mulligan_decks"
 TARGETS = "hsreplay_mulligan_targets"
@@ -971,21 +973,18 @@ def coverage(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 def recent_runs(conn: sqlite3.Connection, *, limit: int) -> list[dict[str, Any]]:
     rows = []
     for row in conn.execute(f"SELECT * FROM {RUNS} ORDER BY id DESC LIMIT ?", (limit,)):
-        item = dict(row)
-        item["detail"] = json.loads(item.pop("detail_json") or "{}")
-        rows.append(item)
+        rows.append(read_run(row))
     return rows
 
 
 def latest_finished_run(conn: sqlite3.Connection) -> dict[str, Any] | None:
     row = conn.execute(
-        f"SELECT * FROM {RUNS} WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1"
+        f"SELECT * FROM {RUNS} WHERE finished_at IS NOT NULL AND state <> ? ORDER BY id DESC LIMIT 1",
+        (SourceState.TIMED_OUT.value,),
     ).fetchone()
     if row is None:
         return None
-    item = dict(row)
-    item["detail"] = json.loads(item.pop("detail_json") or "{}")
-    return item
+    return read_run(row)
 
 
 def latest_revision(conn: sqlite3.Connection) -> str | None:

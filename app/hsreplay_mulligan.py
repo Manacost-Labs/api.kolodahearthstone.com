@@ -1043,6 +1043,19 @@ async def _refresh_unlocked(
     init_db()
     conn = get_db_connection()
     try:
+        prior_run = store.latest_finished_run(conn)
+        if prior_run and prior_run["detail"].get("invalid_run_detail"):
+            # This receipt also holds the only references to public-only
+            # aggregates. Do not lose them to pruning or start a new run.
+            saved = load_dataset(SOURCE_ID) or {}
+            return {
+                "ok": False, "published": False, "source_id": SOURCE_ID,
+                "state": str(SourceState.QUALITY_ERROR), "requests": 0, "scrape_do_credits": 0,
+                "fetched_at": saved.get("fetched_at"), "serving_cached_dataset": bool(saved),
+                "failure_reason_code": "contract", "account_probe_skipped": True,
+                "premium_session": premium_session_from_run(prior_run),
+                "detail": "Cannot read the last mulligan receipt. Public references preserved.",
+            }
         run_id = store.start_run(conn, started_at=started_at)
         spent_today = store.scrape_do_credits_since(conn, _utc_day_start(started))
         credit_cap = phoenix.request_budget(
@@ -1062,7 +1075,6 @@ async def _refresh_unlocked(
                 counters["credits"] += max(0, int(result.credits or 0))
             return result
 
-        prior_run = store.latest_finished_run(conn)
         previous = premium_session_from_run(prior_run)
         premium = previous if public_only else keep_known_denial(await probe_premium(counted), previous)
         account_skipped = public_only or bool(premium.get("local_hold"))
@@ -1975,7 +1987,8 @@ def premium_status() -> dict[str, Any]:
 def coverage_report(*, runs: int = 10) -> dict[str, Any]:
     def read(conn):
         recent = store.recent_runs(conn, limit=runs)
-        finished = next((run for run in recent if run.get("finished_at")), None)
+        # A short history can contain only running or interrupted jobs.
+        finished = store.latest_finished_run(conn)
         return store.coverage(conn), recent, premium_session_from_run(finished)
 
     coverage, recent, premium = _read(read)
