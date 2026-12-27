@@ -71,6 +71,49 @@ def test_account_requires_explicit_boolean(local, flag, expected):
     assert answer["state"] == expected
 
 
+@pytest.mark.parametrize("reason,failure", [
+    ("account_challenge_pause", "access_blocked"),
+    ("account_rate_pause", "rate_limited"),
+    ("account_service_pause", "upstream_5xx"),
+])
+def test_local_account_pause_is_not_a_new_probe(local, monkeypatch, reason, failure):
+    phoenix.account_pause.remember(reason, "3600")
+    cookie = Mock(side_effect=AssertionError("a local hold does not use account data"))
+    monkeypatch.setattr("app.hsreplay_client._hsreplay_cookie_header", cookie)
+    fetch = AsyncMock(side_effect=AssertionError("a local hold does not reach the provider"))
+    answer = asyncio.run(m.probe_premium(fetch))
+    assert answer["state"] == "unknown" and answer["checked_at"] is None
+    assert answer.get("local_hold") and not answer.get("http_status")
+    assert answer["failure_reason_code"] == failure and reason in answer["detail"]
+    assert m.keep_known_denial(answer, {"state": "ok", "checked_at": "old"})["checked_at"] == "old"
+    assert m.keep_known_denial(answer, {"state": "ok", "checked_at": "old"})["state"] == "unknown"
+    assert m.keep_known_denial(answer, {"state": "denied", "checked_at": "old"})["state"] == "denied"
+    cookie.assert_not_called()
+    fetch.assert_not_awaited()
+
+
+def test_hold_started_between_probe_and_fetch_retains_last_observation(local):
+    fetch = AsyncMock(return_value=m.FetchResult(
+        "error", status=0, stop_reason="phoenix_account_challenge_pause", local_hold=True,
+    ))
+    answer = asyncio.run(m.probe_premium(fetch))
+    assert answer["state"] == "unknown" and answer["checked_at"] is None
+    assert answer["local_hold"] is True and answer["failure_reason_code"] == "access_blocked"
+
+
+@pytest.mark.parametrize("reason", sorted(phoenix.account_pause.HOLD_REASONS))
+def test_legacy_local_holds_do_not_report_a_fresh_account_check(local, reason):
+    historical = {"premium_state": "denied", "finished_at": "finish", "detail": {"premium": {
+        "state": "denied", "checked_at": "pause", "http_status": None,
+        "detail": f"HSReplay account check: phoenix_{reason}",
+    }}}
+    answer = m.premium_session_from_run(historical)
+    assert answer["checked_at"] is None and answer["state"] == "unknown"
+    assert historical["detail"]["premium"]["checked_at"] == "pause"
+    historical["detail"]["premium"]["detail"] = "HSReplay account check: phoenix_challenge_confirmed (HTTP 403)"
+    assert m.premium_session_from_run(historical)["checked_at"] == "pause"
+
+
 def test_repeated_inconclusive_checks_have_bounded_history_and_current_failure(local):
     prior = dict(state="denied", checked_at="prior", detail="previous refusal")
     for n in range(60):

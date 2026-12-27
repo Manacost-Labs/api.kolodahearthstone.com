@@ -508,7 +508,8 @@ async def _refresh_unlocked(
             premium["state"] in PREMIUM_BAD_STATES
             or (phoenix.enabled() and premium["state"] != "ok")
         )
-        if check_account and premium["state"] in PREMIUM_BAD_STATES:
+        account_skipped = not check_account or bool(premium.get("local_hold"))
+        if not account_skipped and premium["state"] in PREMIUM_BAD_STATES:
             await _alert_premium(str(premium["detail"]))
         # Keep all ranks in the plan. Removing premium targets here would
         # deactivate their validated snapshots in the incremental store.
@@ -651,7 +652,7 @@ async def _refresh_unlocked(
             "stop_reason": stop_reason,
             "detail": {
                 "premium": premium,
-                "account_probe_skipped": not check_account,
+                "account_probe_skipped": account_skipped,
                 "outcomes": outcomes,
                 "processing": counts["processing"],
                 "skipped_premium": counts["skipped_premium"],
@@ -733,7 +734,7 @@ async def _refresh_unlocked(
         "source_id": SOURCE_ID,
         "fetched_at": status["fetched_at"],
         "premium_session": premium,
-        "account_probe_skipped": not check_account,
+        "account_probe_skipped": account_skipped,
         "targets": active_total,
         "targets_with_data": with_data,
         "targets_due": len(due),

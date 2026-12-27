@@ -740,11 +740,22 @@ class ScrapeDoClient:
         )
 
 
+def _deferred_account(reason: str) -> dict[str, Any]:
+    """The provider was not contacted, so there is no new observation or HTTP status."""
+    return {
+        "state": "unknown", "checked_at": None, "local_hold": True,
+        "failure_reason_code": phoenix.stop_fields(reason).get("failure_reason_code", "unavailable"),
+        "detail": f"HSReplay account check postponed: {reason}",
+    }
+
+
 async def probe_premium(fetch: JsonFetcher) -> dict[str, Any]:
     """A subscription must be explicitly confirmed by the account endpoint."""
 
     from .hsreplay_client import _hsreplay_cookie_header
 
+    if phoenix.enabled() and (hold := phoenix.account_pause.current()):
+        return _deferred_account(f"phoenix_{hold['reason']}")
     checked_at = _now().isoformat()
     if not _hsreplay_cookie_header():
         return {
@@ -753,6 +764,9 @@ async def probe_premium(fetch: JsonFetcher) -> dict[str, Any]:
             "detail": "HSReplay session cookie is missing; run python -m app.cli hsreplay-login",
         }
     result = await fetch(ACCOUNT_API)
+    if phoenix.enabled() and result.local_hold:
+        # A concurrent worker may have persisted a hold during this probe.
+        return _deferred_account(result.stop_reason if phoenix.stop_fields(result.stop_reason) else "phoenix_paused")
     if result.outcome == "ok" and isinstance(result.payload, dict):
         premium = result.payload.get("is_premium")
         if premium is True:
@@ -803,6 +817,12 @@ async def probe_premium(fetch: JsonFetcher) -> dict[str, Any]:
 
 def keep_known_denial(current: dict[str, Any], previous: dict[str, Any]) -> dict[str, Any]:
     """Keep the last conclusive denial and only the latest inconclusive check."""
+    if current.get("local_hold"):
+        return {
+            **current,
+            "state": previous["state"] if previous["state"] in PREMIUM_BAD_STATES else "unknown",
+            "checked_at": previous.get("checked_at"),
+        }
     if current["state"] != "unknown" or previous["state"] not in PREMIUM_BAD_STATES:
         return current
     original = str(previous.get("detail") or "").split(" (kept:", 1)[0]
@@ -1014,7 +1034,7 @@ async def _refresh_unlocked(
         premium_denials = 0
         premium_ok_in_run = False
         alerted = premium["state"] in PREMIUM_BAD_STATES
-        if alerted:
+        if alerted and not premium.get("local_hold"):
             await _alert_premium(str(premium["detail"]))
 
         pools = await _refresh_deck_pools(
@@ -1307,6 +1327,7 @@ async def _refresh_unlocked(
                 "outcomes": outcomes,
                 "public_aggregates": aggregates.counts,
                 "public_observations": aggregates.entries,
+                "account_probe_skipped": bool(premium.get("local_hold")),
                 "processing": counts["processing"],
                 "scrape_do_credit_cap": credit_cap,
                 "scrape_do_spent_today_before_run": spent_today,
@@ -1390,6 +1411,7 @@ async def _refresh_unlocked(
         "source_id": SOURCE_ID,
         "fetched_at": status["fetched_at"],
         "premium_session": premium,
+        "account_probe_skipped": bool(premium.get("local_hold")),
         "deck_pools": pools,
         "decks": decks_total,
         "targets": active_total,
@@ -1479,6 +1501,12 @@ def premium_session_from_run(run: Mapping[str, Any] | None) -> dict[str, Any]:
     if not run:
         return {"state": "unknown", "checked_at": None, "detail": "no refresh run yet"}
     premium = (run.get("detail") or {}).get("premium") or {}
+    # Pre-fix runs stamped a local hold as if the account had replied.
+    # No observation timestamp can be recovered from such a record alone.
+    if not premium.get("http_status") and premium.get("detail") in tuple(
+        f"HSReplay account check: phoenix_{reason}" for reason in phoenix.account_pause.HOLD_REASONS
+    ):
+        return {"state": "unknown", "checked_at": None, "detail": premium["detail"]}
     return {
         "state": premium.get("state") or run.get("premium_state") or "unknown",
         # Explicit null means the account was not checked, e.g. a public-only

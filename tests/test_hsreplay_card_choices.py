@@ -284,6 +284,22 @@ def _rows(table: str) -> list[dict[str, Any]]:
         conn.close()
 
 
+def test_choices_preserve_the_account_clock_across_local_holds(isolated, base, monkeypatch):
+    from app import phoenix_account_pause
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    phoenix_account_pause.remember("account_challenge_pause", "2100")
+    fake = FakeHsReplay()
+    result = _refresh(base, fake)
+    assert result["account_probe_skipped"] and ACCOUNT_API not in fake.calls
+    assert result["premium_session"]["state"] == "unknown"
+    assert result["premium_session"]["checked_at"] is None
+    assert result["skipped_premium"] > 0 and result["attempted"] > 0
+    assert all("BRONZE_THROUGH_GOLD" in url for url in fake.choice_calls())
+    assert result["requests"] == len(fake.choice_calls()) and isolated == []
+    assert json.loads(_rows(store.RUNS)[-1]["detail_json"])["account_probe_skipped"]
+
+
 def test_refresh_stores_snapshots_only_on_change(isolated, base) -> None:
     fake = FakeHsReplay(
         answers={

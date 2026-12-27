@@ -1084,6 +1084,25 @@ def public_baseline(isolated, monkeypatch):
     return _full_state()
 
 
+def test_mulligan_skips_an_account_on_hold_and_keeps_its_previous_check(
+    isolated, monkeypatch,
+):
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    verified = _refresh(_rich_bronze_gold())
+    seen = verified["premium_session"]["checked_at"]
+    assert seen and not verified["account_probe_skipped"]
+    mulligan.phoenix.account_pause.remember("account_challenge_pause", "2600")
+    public = _only_public(_public_result())
+    result = _refresh(public, now=NOW + timedelta(days=14))
+    assert result["account_probe_skipped"] and mulligan.ACCOUNT_API not in public.calls
+    assert result["premium_session"]["state"] == "unknown"
+    assert result["premium_session"]["checked_at"] == seen
+    assert result["requests"] == 4 and len(public.mulligan_calls()) == 3
+    assert result["public_aggregates"]["changed"] == 3
+    assert result["skipped_premium"] == 36 and result["attempted"] == 0
+    assert mulligan.premium_status()["checked_at"] == seen and isolated == []
+
+
 def _stagger_public_targets(start, *, delay=20, backoff=False):
     """Put two successful targets just after the refresh's initial cutoff."""
     from app.db import get_db_connection
