@@ -971,3 +971,31 @@ def test_deferred_public_choice_is_not_a_failed_upstream_request(
             assert row[key] == prior[key]
     assert load_dataset(choices.SOURCE_ID) == dataset
     assert isolated == []
+
+
+@pytest.mark.parametrize("remove_first", [False, True])
+def test_unidentified_choice_count_is_a_published_number(
+    isolated, base, monkeypatch, remove_first,
+):
+    from copy import deepcopy
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    settings = choices.Settings(standard_cards=1, wild_cards=0, ranks=("bronze_gold",))
+    expected = [int(not remove_first), int(remove_first), int(remove_first)]
+    for index, count in enumerate(expected):
+        payload = deepcopy(ILLIDARI_LEGEND)
+        if not count:
+            rows = payload["series"]["data"]["ALL"]
+            rows[:] = [row for row in rows if row["dbf_id"] is not None]
+        fake = FakeHsReplay(answers={
+            (ILLIDARI_DBF, "BRONZE_THROUGH_GOLD"): FetchResult("ok", payload=payload)
+        })
+        result = _refresh(base, fake, settings=settings, now=NOW + timedelta(days=index * 8))
+        assert result["changed"] == int(index < 2)
+        assert result["unchanged"] == int(index == 2)
+        stats = choices.get_card_choices(ILLIDARI, rank="bronze_gold", base=base)["stats"]
+        assert stats["unidentified_rows"] == count and stats["options_total"] == 9
+    snapshots = _rows(store.SNAPSHOTS)
+    assert [row["unidentified_rows"] for row in snapshots] == expected[:2]
+    assert snapshots[0]["content_hash"] == snapshots[1]["content_hash"]
+    assert _rows(store.TARGETS)[0]["latest_snapshot_id"] == snapshots[1]["id"]

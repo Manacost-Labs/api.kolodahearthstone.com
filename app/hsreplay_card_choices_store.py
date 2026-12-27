@@ -174,13 +174,18 @@ def active_targets(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     ]
 
 
-def _latest_hash(conn: sqlite3.Connection, snapshot_id: int | None) -> str | None:
+def _latest_signature(
+    conn: sqlite3.Connection, snapshot_id: int | None, target_id: int,
+) -> tuple[str, int, int] | None:
+    """The stable row hash omits the separately published unidentified count."""
     if snapshot_id is None:
         return None
     row = conn.execute(
-        f"SELECT content_hash FROM {SNAPSHOTS} WHERE id = ?", (snapshot_id,)
+        f"""SELECT content_hash, unidentified_rows, rows_total
+            FROM {SNAPSHOTS} WHERE id = ? AND target_id = ?""",
+        (snapshot_id, target_id),
     ).fetchone()
-    return str(row[0]) if row else None
+    return (row[0], row[1], row[2]) if row else None
 
 
 def record_success(
@@ -207,7 +212,9 @@ def record_success(
         if current is None:
             raise LookupError(f"unknown target {target['target_key']}")
         target_id, latest_id = int(current["id"]), current["latest_snapshot_id"]
-        changed = _latest_hash(conn, latest_id) != content_hash
+        changed = _latest_signature(conn, latest_id, target_id) != (
+            content_hash, unidentified_rows, len(rows),
+        )
         snapshot_id = latest_id
         if changed:
             cursor = conn.execute(
