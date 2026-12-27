@@ -28,6 +28,12 @@ The only new HTML navigation logic is bounded, same-origin deck-list pagination.
 Existing JSON publication feeds and schedules stay intact. New collectors publish
 under `hsguru_lab_*` source IDs. The optional `save_status` hook ingests existing
 HSGuru publications; errors in that secondary store do not break the main feed.
+For a matrix or a multi-archetype publication the importer first selects the
+rows for each part, then copies the selected part with its acquisition metadata.
+Each part retains the original observation time and does not share mutable rows
+with the input or another part. A cached result after a failed refresh still
+records rejected observations and cannot insert a fresh snapshot.
+
 The legacy matrix found in this source tree uses rank=all and a patch period. It is
 not assumed to cover every rank/period described by earlier requirements.
 

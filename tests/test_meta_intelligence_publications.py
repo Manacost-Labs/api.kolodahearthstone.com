@@ -93,3 +93,97 @@ def test_build_selection_uses_measurement_date_not_parent_publication(tmp_path):
     result = detail(store, name, **{k: scope[k] for k in ("format", "rank", "period", "patch")})
     assert result["decks"][0]["winrate"] != 99
     assert result["decks"][0]["fresh"]
+
+
+class _TrackedRow(dict):
+    copies = 0
+
+    def __deepcopy__(self, memo):
+        type(self).copies += 1
+        return deepcopy(dict(self), memo)
+
+
+def _publication_parts(analysis=False):
+    at = "2026-07-14T01:00:00+00:00"
+    scope = {"format": "standard", "rank": "legend", "period": "patch_36.6.0"}
+    rows = [
+        _TrackedRow(archetype=f"Example {i}", card_stats_updated_at=at, matchups_updated_at=at,
+                    state="ok", decks=[{"games": i + 1}], labels=["neutral"])
+        for i in range(10)
+    ]
+    if analysis:
+        structured = {
+            "type": "hsguru_archetype_analysis", "schema_version": 2,
+            "archetypes": rows, "criteria": scope,
+        }
+    else:
+        structured = {
+            "type": "hsguru_meta_matrix",
+            "slices": [
+                {**scope, "rank": f"rank_{i}", "fetched_at": at, "rows": [r]}
+                for i, r in enumerate(rows)
+            ] + [{**scope, "coin": "first", "rows": [_TrackedRow(ignored=True)]}],
+        }
+    return {
+        "fetched_at": at, "state": "ok", "metadata": {"verified": True},
+        "data": {"structured": structured, "acquisition": {"attempt_ids": ["one", "two"]}},
+    }
+
+
+def test_projection_only_copies_rows_exported_in_each_part():
+    for analysis in (False, True):
+        data = _publication_parts(analysis)
+        _TrackedRow.copies = 0
+        projected = parts(data)
+        assert len(projected) == 10
+        assert _TrackedRow.copies == 10
+        for i, (_, payload, status) in enumerate(projected):
+            key = "archetypes" if analysis else "strategies"
+            structured = payload["data"]["structured"]
+            assert structured[key][0]["archetype"] == f"Example {i}"
+            assert payload["fetched_at"] == data["fetched_at"] == status["fetched_at"]
+            assert not status["cached"]
+
+
+def test_projected_payloads_cannot_mutate_matrix_rows_or_sibling_metadata():
+    data = _publication_parts()
+    shared_row = data["data"]["structured"]["slices"][0]["rows"][0]
+    data["data"]["structured"]["slices"][1]["rows"][0] = shared_row
+    source = deepcopy(data)
+    projected = parts(data)
+    first, second = projected[0][1], projected[1][1]
+    first["data"]["structured"]["strategies"][0]["decks"][0]["games"] = 999
+    first["data"]["acquisition"]["attempt_ids"].append("other")
+    first["metadata"]["verified"] = False
+    assert second["data"]["structured"]["strategies"][0]["decks"][0]["games"] == 1
+    assert second["data"]["acquisition"]["attempt_ids"] == ["one", "two"]
+    assert second["metadata"] == {"verified": True}
+    assert data == source
+
+
+def test_projected_analysis_keeps_component_metrics_independent_of_source():
+    data = _publication_parts(analysis=True)
+    source = deepcopy(data)
+    first = parts(data)[0][1]
+    first["data"]["structured"]["archetypes"][0]["labels"].clear()
+    assert data == source
+
+
+def test_held_matrix_still_breaks_lab_confirmation_without_copying_other_rows(tmp_path):
+    data = _publication_parts()
+    store = Store(tmp_path / "lab.sqlite3")
+    at = data["fetched_at"]
+    status = {
+        "state": "ok", "fetched_at": at, "serving_cached_dataset": True,
+        "failure_reason_code": "access_blocked", "last_refresh_state": "fetch_error",
+        "published": False,
+    }
+    _TrackedRow.copies = 0
+    result = ingest(store, "hsguru_meta_matrix", data, status, now=datetime(2026, 7, 15, tzinfo=UTC))
+    assert _TrackedRow.copies == 10
+    assert not result["snapshots"] and len(result["rejected"]) == 10
+    with store.connect() as conn:
+        verdicts = conn.execute("SELECT valid, reason, fetched_at FROM observations").fetchall()
+        assert len(verdicts) == 10
+        assert all(not row["valid"] and "cached_evidence" in row["reason"] and row["fetched_at"] == at
+                   for row in verdicts)

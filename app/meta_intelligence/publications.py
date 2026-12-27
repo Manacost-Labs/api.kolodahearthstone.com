@@ -64,11 +64,15 @@ def parts(dataset: dict) -> list[tuple[str, dict, dict]] | None:
         return None
     result = []
     for suffix, part_kind, scope, rows, at, cached in candidates:
-        payload = deepcopy(dataset)
-        payload["fetched_at"] = at
-        payload["data"]["structured"] = {
-            "type": part_kind, "schema_version": 1, "criteria": scope,
-            "strategies" if part_kind == "meta" else "archetypes": rows, "expected_hours": 24 if part_kind == "meta_lab_analysis" else 12,
+        # Select a part first. Copying the complete matrix for every slice
+        # makes ingestion quadratic and leaves rows from the original aliased.
+        selected = {
+            "type": part_kind,
+            "schema_version": 1,
+            "criteria": scope,
+            "strategies" if part_kind == "meta" else "archetypes": rows,
+            "expected_hours": 24 if part_kind == "meta_lab_analysis" else 12,
         }
+        payload = deepcopy({**dataset, "fetched_at": at, "data": {**data, "structured": selected}})
         result.append((suffix, payload, {"fetched_at": at, "cached": cached}))
     return result
