@@ -2,7 +2,8 @@
 
 Only a positive challenge signal, a 429, or an upstream service pause
 affects later jobs. A missing entitlement on one filter is scoped to the job.
-No account identifier, request URL or response header is persisted.
+A confirmed challenge can carry a private, validated 16-hex event reference.
+No account identifier, request URL or raw response headers are persisted.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import json
 import logging
 import math
 import os
+import re
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -81,7 +83,14 @@ def current() -> dict[str, str | int] | None:
     return {"reason": entry[0], "retry_after": math.ceil(entry[1] - now)}
 
 
-def remember(reason: str, retry_after: str | None) -> None:
+def event_reference(header: str | None) -> str | None:
+    """Extract only the event number used in a site owner's support log."""
+    if header and re.fullmatch(r"[a-fA-F0-9]{16}(?:-[a-zA-Z]{3})?", header):
+        return header[:16].lower()
+    return None
+
+
+def remember(reason: str, retry_after: str | None, *, event_id: str | None = None) -> None:
     """Atomically extend a bounded pause. Never replace a longer concurrent hold."""
     minimum = _MINIMUM[reason]
     target = path()
@@ -97,7 +106,10 @@ def remember(reason: str, retry_after: str | None) -> None:
                 return
             with NamedTemporaryFile(mode="w", dir=target.parent, delete=False) as out:
                 temporary = Path(out.name)
-                json.dump({"since": now, "until": until, "reason": reason}, out)
+                state = {"since": now, "until": until, "reason": reason}
+                if reason == "account_challenge_pause" and (number := event_reference(event_id)):
+                    state["event_id"] = number
+                json.dump(state, out)
             os.replace(temporary, target)
             temporary = None
     except OSError as exc:

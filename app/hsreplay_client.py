@@ -581,6 +581,7 @@ async def _download_response_direct_unproxied(
                 raise phoenix_transport.PhoenixError(
                     "challenge_confirmed", response.status_code,
                     retry_after=response.headers.get("retry-after"),
+                    event_id=response.headers.get("cf-ray"),
                 )
             if response.is_redirect:
                 if phoenix_transport.enabled():

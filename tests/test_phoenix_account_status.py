@@ -1,6 +1,7 @@
 """Refusals and access checks use local responses only."""
 
 import asyncio
+import json
 from unittest.mock import AsyncMock, Mock
 
 import httpx
@@ -269,6 +270,56 @@ def test_independent_refreshes_observe_confirmed_account_pause(
     assert pause.current() is None
     data = asyncio.run(phoenix.replay(m.ACCOUNT_API, "fixture"))
     assert data.status_code == 200 and get.await_count == 2
+
+
+@pytest.mark.parametrize("header,reference", [
+    ("a1b2c3d4e5f67890-WAW", "a1b2c3d4e5f67890"),
+    ("A1B2C3D4E5F67890", "a1b2c3d4e5f67890"),
+    ("0" * 17, None), ("a13f", None), ("a" * 16 + "-X9X", None),
+    ("not-a-reference", None), ("a" * 16 + "-WAW, secret", None),
+    ("0123456789abcdef-AAA\n", None), pytest.param("b" * 10000, None, id="oversize"), (None, None),
+])
+def test_account_challenge_event_reference_is_private_and_strict(
+    local, monkeypatch, header, reference,
+):
+    from app import phoenix_account_pause as pause
+
+    headers = {"CF-Mitigated": "challenge", "Retry-After": "2200"}
+    if header is not None:
+        headers["CF-Ray"] = header
+    get = AsyncMock(return_value=httpx.Response(
+        403, request=httpx.Request("GET", m.ACCOUNT_API),
+        headers=headers, text="untrusted content",
+    ))
+    monkeypatch.setattr(pause, "time", lambda: 1_800_000_000.0)
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    with pytest.raises(phoenix.PhoenixError) as first:
+        asyncio.run(phoenix.replay(m.ACCOUNT_API, "fixture"))
+    expected = {"reason": "account_challenge_pause", "since": 1800000000, "until": 1800002200}
+    if reference:
+        expected["event_id"] = reference
+        assert reference not in str(first.value)
+        assert reference not in repr(phoenix.provider_usage.record_call.call_args)
+    assert json.loads(pause.path().read_bytes()) == expected
+    assert pause.path().stat().st_mode & 0o077 == 0
+    assert pause.current() == {"reason": "account_challenge_pause", "retry_after": 2200}
+    pause.remember("account_service_pause", "30")
+    assert json.loads(pause.path().read_bytes()) == expected
+    pause.remember("account_service_pause", "2400")
+    assert "event_id" not in json.loads(pause.path().read_bytes())
+    get.assert_awaited_once()
+
+
+@pytest.mark.parametrize("header", ["", "0123456789abcdef-AMS"])
+def test_account_rate_pause_never_keeps_an_event_id(local, monkeypatch, header):
+    from app import phoenix_account_pause as pause
+
+    reply = httpx.Response(429, request=httpx.Request("GET", m.ACCOUNT_API),
+                           headers={"CF-Ray": header})
+    monkeypatch.setattr(httpx.AsyncClient, "get", AsyncMock(return_value=reply))
+    with pytest.raises(phoenix.PhoenixError):
+        asyncio.run(phoenix.replay(m.ACCOUNT_API, "fixture"))
+    assert "event_id" not in json.loads(pause.path().read_bytes())
 
 
 @pytest.mark.parametrize("http", [400, 401, 403, 404])

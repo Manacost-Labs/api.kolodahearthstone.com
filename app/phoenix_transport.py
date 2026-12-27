@@ -126,7 +126,9 @@ class PhoenixError(RuntimeError):
         *,
         retry_after: str | None = None,
         pause_reason: str = "phoenix_paused",
+        event_id: str | None = None,
     ):
+        self.event_id = account_pause.event_reference(event_id) if reason == "challenge_confirmed" else None
         self.local_hold = reason in _LOCAL_HOLDS
         self.status_code = 0 if self.local_hold else status
         self.delay = account_pause.seconds(retry_after) if retry_after else 0
@@ -507,7 +509,9 @@ async def replay(
                 else None
             )
             if enabled() and hold_reason:
-                await asyncio.to_thread(account_pause.remember, hold_reason, str(exc.delay))
+                await asyncio.to_thread(
+                    account_pause.remember, hold_reason, str(exc.delay), event_id=exc.event_id,
+                )
             provider_usage.record_call(
                 "phoenix", **usage, status=exc.status_code or None, outcome="failed", reason=exc.reason,
             )
