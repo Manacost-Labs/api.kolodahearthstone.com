@@ -8,12 +8,16 @@ No account identifier, request URL or raw response headers are persisted.
 
 from __future__ import annotations
 
+import asyncio
 import fcntl
 import json
 import logging
 import math
 import os
 import re
+import stat
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -27,6 +31,9 @@ _MINIMUM = {
     "account_service_pause": 30,
 }
 HOLD_REASONS = frozenset(_MINIMUM)
+LOCAL_REASONS = HOLD_REASONS | {"account_busy", "account_gate_unavailable"}
+_MAX_WAIT = 12.0
+_POLL_INTERVAL = 0.2
 _MAXIMUM = 86400
 logger = logging.getLogger(__name__)
 
@@ -81,6 +88,68 @@ def current() -> dict[str, str | int] | None:
     if entry is None:
         return None
     return {"reason": entry[0], "retry_after": math.ceil(entry[1] - now)}
+
+
+async def _admit(fd: int) -> str | None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _MAX_WAIT
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            left = deadline - loop.time()
+            if left <= 0:
+                return "account_busy"
+            await asyncio.sleep(min(left, _POLL_INTERVAL))
+        else:
+            # The previous worker may have persisted a refusal while we waited.
+            hold = current()
+            return str(hold["reason"]) if hold else None
+
+
+@asynccontextmanager
+async def request_slot() -> AsyncIterator[str | None]:
+    """Admit one first-party read across all jobs sharing this data directory."""
+    if hold := current():
+        yield str(hold["reason"])
+        return
+
+    # A separate, empty file is locked until the response and any hold are
+    # recorded. The atomic hold writer has its own independent lock.
+    fd = None
+    try:
+        try:
+            marker = path().with_suffix(".request.lock")
+            marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            flags = os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+            fd = os.open(marker, flags, 0o600)
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size:
+                refusal = "account_gate_unavailable"
+            else:
+                refusal = await _admit(fd)
+        except OSError:
+            refusal = "account_gate_unavailable"
+        yield refusal
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+async def persist_before_release(reason: str, delay: str, *, event_id: str | None) -> None:
+    """Cancellation of a finished request cannot reopen the slot before its hold."""
+    write = asyncio.create_task(asyncio.to_thread(remember, reason, delay, event_id=event_id))
+    cancelled = None
+    while not write.done():
+        try:
+            await asyncio.shield(write)
+        except asyncio.CancelledError as exc:
+            # Shutdown can cancel a worker more than once. Always shield the
+            # writer and restore cancellation once the result is durable.
+            cancelled = exc
+    write.result()
+    if cancelled:
+        raise cancelled
 
 
 def event_reference(header: str | None) -> str | None:

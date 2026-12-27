@@ -84,7 +84,7 @@ ERROR_CODES = CHALLENGES | frozenset(
         "upstream",
     }
 )
-STOP_REASONS = CHALLENGES | account_pause.HOLD_REASONS | frozenset(
+STOP_REASONS = CHALLENGES | account_pause.LOCAL_REASONS | frozenset(
     {
         "access_denied",
         "account_transport",
@@ -98,7 +98,7 @@ STOP_REASONS = CHALLENGES | account_pause.HOLD_REASONS | frozenset(
 )
 
 
-_LOCAL_HOLDS = account_pause.HOLD_REASONS | {
+_LOCAL_HOLDS = account_pause.LOCAL_REASONS | {
     "paused", "daily_limit", "overloaded", "batch_paused"
 }
 _ACCESS_PAUSES = CHALLENGES | {"access_denied"}
@@ -176,6 +176,8 @@ _BATCH_FAILURES = {
     **{f"phoenix_{value}": "access_blocked" for value in CHALLENGES},
     "phoenix_access_denied": "access_blocked",
     "phoenix_account_challenge_pause": "access_blocked",
+    "phoenix_account_busy": "unavailable",
+    "phoenix_account_gate_unavailable": "unavailable",
     "phoenix_account_rate_pause": "rate_limited",
     "phoenix_account_service_pause": "upstream_5xx",
     "phoenix_paused": "rate_limited",
@@ -476,54 +478,59 @@ def requires_account(url: str) -> bool:
 async def replay(
     url: str, source_id: str, *, include_opponent_groups: bool = False
 ) -> Page:
-    from .hsreplay_client import (
-        _assert_exact_hsreplay_https_url,
-        _download_response_direct_unproxied,
-    )
+    from .hsreplay_client import _assert_exact_hsreplay_https_url
 
     _assert_exact_hsreplay_https_url(url)
     if requires_account(url) or (
         include_opponent_groups and urlsplit(url).path.rstrip("/") == "/api/v1/mulligan"
     ):
-        # The account stays in hs-data-api. Never silently substitute an anonymous
-        # response for a request whose dimensions depend on a subscription.
-        if enabled() and (hold := account_pause.current()):
-            # A local deferral has no provider cost and no observed HTTP status.
-            raise PhoenixError(str(hold["reason"]))
-        usage = dict(url=url, source_id=source_id, started=monotonic(), profile="account")
+        # The account stays in hs-data-api. Anonymous data cannot replace a
+        # response whose dimensions depend on a subscription.
+        if not enabled():
+            return await _replay_account(url, source_id)
+        async with account_pause.request_slot() as refusal:
+            if refusal:
+                # A deferred job spent no budget and observed no HTTP status.
+                raise PhoenixError(refusal)
+            return await _replay_account(url, source_id)
+    with provider_usage.usage_source(source_id):
+        return await asyncio.to_thread(read, url, kind="json", timeout_ms=60000)
+
+
+async def _replay_account(url: str, source_id: str) -> Page:
+    from .hsreplay_client import _download_response_direct_unproxied
+
+    usage = {"url": url, "source_id": source_id, "started": monotonic(), "profile": "account"}
+    try:
         try:
-            try:
-                response = await _download_response_direct_unproxied(
-                    url, source_id=source_id
-                )
-            except httpx.HTTPStatusError as exc:
-                raise PhoenixError(
-                    "account_http", exc.response.status_code,
-                    retry_after=exc.response.headers.get("retry-after"),
-                ) from None
-        except PhoenixError as exc:
-            hold_reason = (
-                "account_challenge_pause" if exc.reason == "challenge_confirmed"
-                else "account_rate_pause" if exc.status_code == 429
-                else "account_service_pause" if exc.status_code in {502, 503, 504}
-                else None
-            )
+            response = await _download_response_direct_unproxied(url, source_id=source_id)
+        except httpx.HTTPStatusError as exc:
+            raise PhoenixError(
+                "account_http", exc.response.status_code,
+                retry_after=exc.response.headers.get("retry-after"),
+            ) from None
+    except PhoenixError as exc:
+        hold_reason = (
+            "account_challenge_pause" if exc.reason == "challenge_confirmed"
+            else "account_rate_pause" if exc.status_code == 429
+            else "account_service_pause" if exc.status_code in {502, 503, 504}
+            else None
+        )
+        try:
             if enabled() and hold_reason:
-                await asyncio.to_thread(
-                    account_pause.remember, hold_reason, str(exc.delay), event_id=exc.event_id,
+                await account_pause.persist_before_release(
+                    hold_reason, str(exc.delay), event_id=exc.event_id,
                 )
+        finally:
             provider_usage.record_call(
                 "phoenix", **usage, status=exc.status_code or None, outcome="failed", reason=exc.reason,
             )
-            raise
-        except httpx.TransportError:
-            provider_usage.record_call(
-                "phoenix", **usage, outcome="failed", reason="account_transport",
-            )
-            raise PhoenixError("account_transport") from None
-        # The account and browser channels have separate profiles. Never pass
-        # an account body or response headers to the usage collector.
-        provider_usage.record_call("phoenix", **usage, status=response.status_code)
-        return Page(response.text, response.status_code, url)
-    with provider_usage.usage_source(source_id):
-        return await asyncio.to_thread(read, url, kind="json", timeout_ms=60000)
+        raise
+    except httpx.TransportError:
+        provider_usage.record_call(
+            "phoenix", **usage, outcome="failed", reason="account_transport",
+        )
+        raise PhoenixError("account_transport") from None
+    # Never pass an account body or response headers to the usage collector.
+    provider_usage.record_call("phoenix", **usage, status=response.status_code)
+    return Page(response.text, response.status_code, url)
