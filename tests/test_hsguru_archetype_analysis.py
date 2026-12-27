@@ -2040,6 +2040,8 @@ class HSGuruArchetypeAnalysisTest(unittest.TestCase):
 
         self.assertFalse(result["published"])
         self.assertEqual(result["failure_reason_code"], "contract")
+        self.assertIsNone(result["fetched_at"])
+        self.assertTrue(result["last_refresh_at"])
         save_dataset.assert_not_called()
 
     def test_complete_refresh_rejects_targets_from_a_changed_meta_matrix(

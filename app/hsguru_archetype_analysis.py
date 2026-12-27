@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from bs4 import BeautifulSoup, Tag
 
+from . import phoenix_transport as phoenix
 from .firecrawl_backend import scrape_source_with_options
 from .publish_gate import validate_candidate_for_publish
 from .resource_locks import ResourceLocked, ResourceLockSet
@@ -344,8 +345,9 @@ def _active_archetypes() -> list[dict[str, str]]:
     return active
 
 
-def _previous_analysis() -> dict[tuple[str, str], dict[str, Any]]:
-    dataset = load_dataset(SOURCE_ID) or {}
+def _previous_analysis(dataset: dict | None = None) -> dict[tuple[str, str], dict[str, Any]]:
+    if dataset is None:
+        dataset = load_dataset(SOURCE_ID) or {}
     rows = ((dataset.get("data") or {}).get("structured") or {}).get("archetypes") or []
     return {
         (str(row.get("format") or ""), str(row.get("archetype") or "").casefold()): dict(row)
@@ -354,8 +356,9 @@ def _previous_analysis() -> dict[tuple[str, str], dict[str, Any]]:
     }
 
 
-def _previous_negative_cache() -> dict[tuple[str, str, str], dict[str, Any]]:
-    dataset = load_dataset(SOURCE_ID) or {}
+def _previous_negative_cache(dataset: dict | None = None) -> dict[tuple[str, str, str], dict[str, Any]]:
+    if dataset is None:
+        dataset = load_dataset(SOURCE_ID) or {}
     entries = (
         ((dataset.get("data") or {}).get("structured") or {}).get("negative_cache")
         or []
@@ -831,7 +834,7 @@ async def _fetch_html(url: str) -> tuple[str, dict[str, Any]]:
             source,
             formats=["html"],
             only_main_content=True,
-            headers=_firecrawl_headers(),
+            headers=None if phoenix.supports(url) else _firecrawl_headers(),
             max_age_ms=0,
             wait_ms=ANALYSIS_WAIT_MS,
             timeout_ms=ANALYSIS_TIMEOUT_MS,
@@ -842,6 +845,8 @@ async def _fetch_html(url: str) -> tuple[str, dict[str, Any]]:
         if not _analysis_html_is_valid(url, result.html):
             raise RuntimeError("content_validation")
     except Exception as primary_exc:  # noqa: BLE001 - isolated provider boundary
+        if phoenix.supports(url):
+            raise
         try:
             # HSGuru is explicitly direct in the FlareSolverr proxy policy, so this
             # last-resort local request cannot consume the residential proxy.
@@ -978,8 +983,12 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
         for target in targets
     ]
 
-    previous = _previous_analysis()
-    negative_cache = _previous_negative_cache()
+    # Reuse one canonical snapshot for rows, negative cache and observation
+    # time. A sidecar checkpoint is never an observation of published data.
+    snapshot = load_dataset(SOURCE_ID) or {}
+    previous = _previous_analysis(snapshot)
+    negative_cache = _previous_negative_cache(snapshot)
+    observed_at = snapshot.get("fetched_at") if previous else None
     checkpoint_rows = {
         _target_key(row): dict(row)
         for row in (checkpoint or {}).get("rows") or []
@@ -1019,7 +1028,7 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
     }
 
     working_previous = {**previous, **checkpoint_rows}
-    worker_count = max(1, min(concurrency, 10, len(targets)))
+    worker_count = phoenix.job_concurrency(max(1, min(concurrency, 10, len(targets))))
     semaphore = asyncio.Semaphore(worker_count)
     acquisitions: list[dict[str, Any]] = [
         dict(item)
@@ -1043,6 +1052,8 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
     provider_failure_budget = (
         max(1, recovery_provider_failure_budget) if checkpoint_recovery else None
     )
+    stop: phoenix.BatchStop | None = None
+    refusal_status: int | None = None
     provider_circuit_reason: str | None = None
     provider_circuit_kind: str | None = None
     provider_circuit = asyncio.Event()
@@ -1067,7 +1078,7 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
         async def fetch_guarded() -> tuple[str, dict[str, Any]]:
             nonlocal provider_circuit_kind
             nonlocal provider_circuit_reason
-            nonlocal provider_failures_total
+            nonlocal provider_failures_total, stop, refusal_status
             async with semaphore:
                 if provider_circuit.is_set():
                     raise HSGuruProviderCircuitOpen(
@@ -1079,7 +1090,13 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
                     async with provider_failure_lock:
                         provider_failures_total += 1
                         provider_failure_streaks[kind] += 1
-                        if provider_failure_budget is not None and (
+                        if refusal := phoenix.batch_stop(exc):
+                            stop = refusal
+                            refusal_status = exc.status_code or None
+                            provider_circuit_kind = kind
+                            provider_circuit_reason = refusal.reason
+                            provider_circuit.set()
+                        elif provider_failure_budget is not None and (
                             provider_failures_total - provider_failures_before_run
                             >= provider_failure_budget
                         ):
@@ -1272,7 +1289,7 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
                             "format": format_name,
                             "archetype": archetype,
                             "kind": kind,
-                            "error": f"{type(exc).__name__}: {str(exc)[:400]}",
+                            "error": stop.reason if stop else f"{type(exc).__name__}: {str(exc)[:400]}",
                         }
                     )
         matchups_state = str(entry.get("matchups_state") or "missing")
@@ -1497,10 +1514,11 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
         failure_state = (
             SourceState.PARTIAL if cached_rows else SourceState.FETCH_ERROR
         )
-        failure_reason_code = _pipeline_failure_reason_code(
-            errors,
-            provider_circuit_reason,
+        failure_reason_code = stop.failure if stop else _pipeline_failure_reason_code(
+            errors, provider_circuit_reason,
         )
+        if stop:
+            backend = "phoenix"
         status = {
             "source_id": SOURCE_ID,
             "site": "hsguru",
@@ -1508,9 +1526,11 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
             "state": failure_state,
             "failure_reason_code": failure_reason_code,
             "refresh_window_id": refresh_window_id,
-            "fetched_at": started_at,
-            "http_status": None,
+            "fetched_at": observed_at,
+            "http_status": refusal_status,
             "backend": backend,
+            "retryable": stop.retryable if stop else True,
+            **phoenix.stop_fields(stop.reason if stop else None),
             "rows_total": len(cached_rows),
             "coverage": coverage,
             "published": False,
@@ -1547,7 +1567,12 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
         return {
             "ok": False,
             "published": False,
-            "retryable": True,
+            "retryable": status["retryable"],
+            "fetched_at": observed_at,
+            "last_refresh_at": status["last_refresh_at"],
+            "http_status": refusal_status,
+            "backend": backend,
+            **phoenix.stop_fields(stop.reason if stop else None),
             "state": failure_state,
             "failure_reason_code": failure_reason_code,
             "refresh_window_id": refresh_window_id,
@@ -1633,6 +1658,8 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
             "published": False,
             "retryable": True,
             "state": SourceState.QUALITY_ERROR,
+            "fetched_at": observed_at,
+            "last_refresh_at": _now(),
             "failure_reason_code": failure_reason_code,
             "refresh_window_id": refresh_window_id,
             "serving_cached_dataset": bool(cached_rows),
@@ -1658,11 +1685,9 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
                 **failure,
                 "site": "hsguru",
                 "category": "archetype_analysis",
-                "fetched_at": started_at,
                 "backend": backend,
                 "rows_total": len(cached_rows),
                 "last_refresh_state": SourceState.QUALITY_ERROR,
-                "last_refresh_at": _now(),
             },
         )
         return failure
