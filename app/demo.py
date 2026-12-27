@@ -170,7 +170,7 @@ def build_demo_view(source_id: str) -> dict[str, Any]:
 
 def build_overview() -> dict[str, Any]:
     from .config import source_operationally_enabled, stale_dataset_hours
-    from .parser_control import load_resolved_public_dataset
+    from .source_catalog import public_catalog_metadata
     from .stale_monitor import find_stale_sources
 
     stale_by_source = {
@@ -185,7 +185,7 @@ def build_overview() -> dict[str, Any]:
         dataset = (
             None
             if source.id in STATUS_ONLY_SOURCE_IDS
-            else load_resolved_public_dataset(source.id)
+            else public_catalog_metadata(source.id)
         )
         operationally_enabled = source_operationally_enabled(source.id)
         stale = stale_by_source.get(source.id)

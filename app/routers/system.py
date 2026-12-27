@@ -9,16 +9,15 @@ from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..convergence_store import ConvergenceStore
-from ..parser_control import load_resolved_public_dataset
 from ..reliability_telemetry import build_reliability_report
-from ..source_contracts import (
-    HSREPLAY_FRESHNESS_GATED_SOURCE_IDS,
-    HSREPLAY_META_FRESHNESS_GATED_SOURCE_IDS,
-)
 from ..source_catalog import (
     public_catalog_metadata,
     source_schedule_view,
     source_summary,
+)
+from ..source_contracts import (
+    HSREPLAY_FRESHNESS_GATED_SOURCE_IDS,
+    HSREPLAY_META_FRESHNESS_GATED_SOURCE_IDS,
 )
 from ..sources import SOURCES
 from ..stale_while_revalidate import StaleWhileRevalidate
@@ -681,17 +680,18 @@ def datasets() -> Envelope[list[DatasetSummary]]:
 
 
 def _public_freshest_timestamp() -> str | None:
-    return freshest_timestamp(
-        [
-            {
-                "fetched_at": (load_resolved_public_dataset(source.id) or {}).get(
-                    "fetched_at"
-                )
-            }
-            for source in SOURCES
-        ],
-        "fetched_at",
-    )
+    newest = None
+    latest = None
+    now = datetime.now(UTC)
+    for source in SOURCES:
+        try:
+            stamp = (public_catalog_metadata(source.id) or {}).get("fetched_at")
+        except OSError:
+            continue
+        observed = _parse_iso_timestamp(stamp) if isinstance(stamp, str) else None
+        if observed is not None and observed <= now and (newest is None or observed > newest):
+            newest, latest = observed, stamp
+    return latest
 
 
 def _build_public_freshest_snapshot() -> StaleWhileRevalidate[str | None]:
@@ -711,10 +711,9 @@ _public_freshest: StaleWhileRevalidate[str | None] | None = None
 def _cached_public_freshest_timestamp() -> str | None:
     """Bound health polling like ``cached_health_diagnostics``.
 
-    Resolving every public dataset parses ~260 MB of JSON, about six seconds
-    of CPU per probe; monitors poll several times a minute. A stale value is
-    served while one background refresh recomputes it. Tests keep the exact
-    value.
+    Read bounded publication metadata. An unchanged document does not need
+    a second full decode to find its clock. A stale value is served while a
+    single background refresh recomputes it. Tests keep the exact value.
     """
     global _public_freshest
     from ..config import python_environment

@@ -20,9 +20,25 @@ def _version(path: Path) -> tuple[int, ...]:
     return stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
+def _valid_projection(value: Any) -> bool:
+    """An incomplete sidecar cannot establish either age or publication mode."""
+    if not isinstance(value, dict) or not isinstance(value.get("data"), dict):
+        return False
+    if "fetched_at" not in value or not isinstance(value["fetched_at"], (str, type(None))):
+        return False
+    return all(
+        isinstance(section, dict) and isinstance(section.get("provisional"), bool)
+        for section in value["data"].values()
+    )
+
+
 def project_catalog_metadata(document: dict[str, Any]) -> dict[str, Any]:
     from .source_completeness import completeness_view
 
+    if not isinstance(document.get("data"), (dict, type(None))) or not isinstance(
+        document.get("fetched_at"), (str, type(None))
+    ):
+        raise TypeError("Invalid catalog document")
     data = document.get("data") or {}
     rows_total = None
     source_id = document.get("source_id")
@@ -127,26 +143,33 @@ def load_catalog_metadata(path: Path) -> dict[str, Any] | None:
             try:
                 index = json.loads(_index_path(path).read_text(encoding="utf-8"))
                 if (
-                    index.get("schema_version") == _SCHEMA_VERSION
+                    isinstance(index, dict)
+                    and index.get("schema_version") == _SCHEMA_VERSION
                     and tuple(index["version"]) == version
-                    and isinstance(index["projection"], dict)
+                    and _valid_projection(index["projection"])
                 ):
                     if _version(path) != version:
                         continue
                     _cache[str(path)] = (version, index["projection"])
                     return deepcopy(index["projection"])
-            except (OSError, ValueError, KeyError, TypeError):
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):
                 pass
             try:
                 document = json.loads(path.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, UnicodeError):
+            except (ValueError, RecursionError):
                 _cache.pop(str(path), None)
                 return None
             if _version(path) != version:
                 continue
             if not isinstance(document, dict):
                 return None
-            projection = project_catalog_metadata(document)
+            try:
+                projection = project_catalog_metadata(document)
+            except (ValueError, TypeError, AttributeError, KeyError, OverflowError, RecursionError):
+                _cache.pop(str(path), None)
+                return None
+            if _version(path) != version:
+                continue
             _cache[str(path)] = (version, projection)
             # Backfill existing publications once; no premium fetch is needed.
             record_catalog_metadata(path, document, expected_file=version)

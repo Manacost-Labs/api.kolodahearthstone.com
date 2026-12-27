@@ -35,7 +35,13 @@ def stable_catalog_metadata(source_id: str, store: Any) -> dict[str, Any] | None
 def public_catalog_metadata(source_id: str) -> dict[str, Any] | None:
     if not source_operationally_enabled(source_id):
         return None
-    projection = load_catalog_metadata(dataset_path(source_id))
+    return resolve_catalog_metadata(source_id, load_catalog_metadata(dataset_path(source_id)))
+
+
+def resolve_catalog_metadata(
+    source_id: str, projection: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Apply the current stable/early policy to an enabled source on every read."""
     if projection is None or not _is_provisional_dataset(projection):
         return projection
     if effective_publication_mode(source_id) == "early":

@@ -3,15 +3,28 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+from .catalog_metadata import load_catalog_metadata
 from .config import source_operationally_enabled, stale_dataset_hours
-from .parser_control import resolve_public_dataset
+from .source_catalog import resolve_catalog_metadata
 from .source_state import SourceState
 from .sources import SOURCES, STATUS_ONLY_SOURCE_IDS
-from .storage import load_dataset, load_status
+from .storage import dataset_path, load_dataset, load_status
+
+
+def _observed_candidate(source_id: str) -> dict[str, Any] | None:
+    path = dataset_path(source_id)
+    metadata = load_catalog_metadata(path)
+    if metadata is not None:
+        return metadata
+    # Distinguish an absent file from malformed content. A working publication
+    # without a sidecar has already been projected and cached by the catalog.
+    if path.exists():
+        raise ValueError("Invalid dataset envelope")
+    return load_dataset(source_id)
 
 
 def _age_hours(fetched_at: str | None) -> float | None:
-    if not fetched_at:
+    if not isinstance(fetched_at, str) or not fetched_at:
         return None
     try:
         ts = datetime.fromisoformat(fetched_at.replace("Z", "+00:00"))
@@ -52,13 +65,13 @@ def find_stale_sources(*, include_ok: bool = True) -> list[dict[str, Any]]:
             candidate = (
                 None
                 if source.id in STATUS_ONLY_SOURCE_IDS
-                else load_dataset(source.id)
+                else _observed_candidate(source.id)
             )
-        except (OSError, UnicodeError, ValueError):
+        except (OSError, UnicodeError, ValueError, RecursionError):
             candidate = None
             corrupt_parts.append("dataset")
         ds = (
-            resolve_public_dataset(source.id, candidate)
+            resolve_catalog_metadata(source.id, candidate)
             if isinstance(candidate, dict)
             else None
         )
