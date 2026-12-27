@@ -123,8 +123,44 @@ async def fetch_hero_index(
 ) -> dict[str, Any]:
     url = _heroes_url(duos=duos, mmr=mmr, time_range=time_range)
     payload = await _fetch_json(url, cache_key=f"bg:heroes:index:{'duos' if duos else 'solo'}:{mmr}:{time_range}")
+    if phoenix.enabled():
+        _check_index_input(payload, duos=duos, mmr=mmr, period=time_range)
     rows = payload.get("data") if isinstance(payload.get("data"), list) else []
-    heroes = [_hero_row(row) for row in rows if isinstance(row, dict) and row.get("hero_dbf_id") is not None]
+    return hero_index_rows(rows, duos=duos, mmr=mmr, time_range=time_range)
+
+
+def _check_index_input(payload: dict[str, Any], *, duos: bool, mmr: str, period: str) -> None:
+    expected = {
+        "mmr_percentile": mmr, "BattlegroundsMMRPercentile": mmr,
+        "time_range": period, "BattlegroundsTimeRange": period,
+        "mode": "duos" if duos else "solo",
+    }
+    for container in (payload, payload.get("metadata"), payload.get("meta")):
+        if not isinstance(container, dict):
+            continue
+        for scope in (container, container.get("filters"), container.get("params")):
+            if isinstance(scope, dict) and any(
+                scope[key] != value for key, value in expected.items() if key in scope
+            ):
+                raise ValueError("Unexpected Battlegrounds hero filters")
+    for row in payload.get("data") or []:
+        if not isinstance(row, dict) or type(row.get("hero_dbf_id")) is not int:
+            raise ValueError("Invalid Battlegrounds hero identity")
+        for field in ("avg_final_placement", "adjusted_avg_final_placement", "pick_rate"):
+            if isinstance(row.get(field), bool):
+                raise ValueError("Invalid Battlegrounds hero statistic")
+
+
+def hero_index_rows(
+    rows: list[dict[str, Any]], *, duos: bool, mmr: str, time_range: str,
+    cards: dict[int, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Use one contract and ordering for a response and a compatible saved slice."""
+    url = _heroes_url(duos=duos, mmr=mmr, time_range=time_range)
+    heroes = [
+        _hero_row(row, cards=cards)
+        for row in rows if isinstance(row, dict) and row.get("hero_dbf_id") is not None
+    ]
     # A hero with too few games in the slice has no placement statistics; a
     # list where no hero has them is not a hero tier list at all.
     if heroes and not any(hero.get("avg_placement") is not None for hero in heroes):
@@ -144,14 +180,23 @@ def _tier_sort(tier: Any) -> int:
     return order.get(str(tier or "").upper(), 99)
 
 
-def _hero_row(row: dict[str, Any], composition_names: dict[int, str] | None = None) -> dict[str, Any]:
+def _hero_row(
+    row: dict[str, Any], composition_names: dict[int, str] | None = None,
+    *, cards: dict[int, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    def label(value: int) -> dict[str, Any]:
+        if cards is None:
+            return _card(value)
+        return card_label(cards.get(value) or {"dbfId": value})
+
     dbf_id = int(row["hero_dbf_id"])
+    hero_card = label(dbf_id)
     best_comp = row.get("best_composition")
     best_comp_id = int(best_comp) if best_comp is not None else None
     return {
-        "hero": _hero_name(dbf_id),
+        "hero": hero_card.get("name") or f"Hero {dbf_id}",
         "dbfId": dbf_id,
-        "id": _card(dbf_id).get("id"),
+        "id": hero_card.get("id"),
         "tier": str(row.get("tier_v2") or "").upper() or None,
         "pick_rate": _pct(row.get("pick_rate")),
         "pick_rate_value": _round(row.get("pick_rate"), 2),
@@ -160,7 +205,7 @@ def _hero_row(row: dict[str, Any], composition_names: dict[int, str] | None = No
         "placement_distribution": [_pct(value) for value in row.get("final_placement_distribution") or []],
         "best_composition_id": best_comp_id,
         "best_composition": composition_names.get(best_comp_id) if composition_names and best_comp_id else None,
-        "key_minions_top3": [_card(int(dbf_id)) for dbf_id in row.get("key_minions_top3") or []],
+        "key_minions_top3": [label(int(item)) for item in row.get("key_minions_top3") or []],
         "anomaly_adjusted": bool(row.get("anomaly_adjusted")),
     }
 
@@ -403,16 +448,6 @@ async def _refresh_bg_hero_details_unlocked(
     fetched_at = datetime.now(UTC).isoformat()
     errors: list[dict[str, Any]] = []
     try:
-        names = await _composition_names()
-    except Exception as exc:  # noqa: BLE001 - optional labels must not block statistics
-        names = {}
-        errors.append(
-            {
-                "stage": "composition_names",
-                "error": f"{type(exc).__name__}: {str(exc)[:240]}",
-            }
-        )
-    try:
         solo_index = await fetch_hero_index(
             duos=False,
             mmr=mmr,
@@ -428,6 +463,18 @@ async def _refresh_bg_hero_details_unlocked(
             exc,
             refreshed_at=fetched_at,
         )
+    # Optional labels must not trigger a request if the required index is unavailable.
+    try:
+        names = await _composition_names()
+    except Exception as exc:  # noqa: BLE001 - optional labels must not block statistics
+        names = {}
+        errors.append(
+            {
+                "stage": "composition_names",
+                "error": type(exc).__name__,
+            }
+        )
+
     index_rows = solo_index["heroes"][: limit or None]
     source_rows = {
         int(row["dbfId"]): {
@@ -786,11 +833,13 @@ def _preserve_bg_hero_details_after_failure(
         else None
     )
     stop = phoenix.batch_stop(exc)
-    fields = phoenix.stop_fields(stop.reason if stop else None)
+    fields = phoenix.slice_stop_fields(
+        stop.reason if stop else None, [phoenix.observed_stop_http(exc)]
+    )
     if stop:
         failure_class = stop.reason
     rows_total = len(cached_details) if serving_cached else 0
-    safe_error = f"{type(exc).__name__}: {str(exc)[:700]}"
+    safe_error = failure_class if stop else f"{type(exc).__name__}: {str(exc)[:700]}"
     save_status(
         SOURCE_ID,
         {

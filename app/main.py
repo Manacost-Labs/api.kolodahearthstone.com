@@ -2551,7 +2551,7 @@ async def api_bg_heroes(
                     f"Battlegrounds heroes for {mmr} ({mode}) are temporarily "
                     "unavailable: HSReplay could not be read and no stored copy exists"
                 ),
-                headers={"Retry-After": str(exc.retry_after)},
+                headers={"Retry-After": str(exc.retry_after), "Cache-Control": "no-store"},
             ) from None
         # The copy is refreshed inside the request, after the revision ETag
         # was computed: a shared ETag could answer a false 304.

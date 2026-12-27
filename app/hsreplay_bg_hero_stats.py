@@ -465,6 +465,20 @@ def identical_mmr_slices(
     return duplicates
 
 
+def hero_index_input(row: dict[str, Any]) -> dict[str, Any]:
+    """Recover the index fields from one normalized hero of a solo slice."""
+    return {
+        **row,
+        "hero_dbf_id": row["dbf_id"],
+        "avg_final_placement": row["avg_placement"],
+        "adjusted_avg_final_placement": row["adjusted_avg_placement"],
+        "final_placement_distribution": row["placement_distribution"],
+        "tier_v2": row["tier"],
+        "best_composition": row["best_composition_id"],
+        "key_minions_top3": row["key_minion_dbf_ids"],
+    }
+
+
 def _valid_saved(snapshot: dict[str, Any]) -> bool:
     rows = snapshot["rows"]
     bad = _count(snapshot["rejected_rows"])
@@ -478,21 +492,7 @@ def _valid_saved(snapshot: dict[str, Any]) -> bool:
         if not isinstance(row["anomaly_adjusted"], bool):
             return False
         # Apply the same range and type checks as the original response.
-        if (
-            parse_row(
-                {
-                    **row,
-                    "hero_dbf_id": row["dbf_id"],
-                    "avg_final_placement": row["avg_placement"],
-                    "adjusted_avg_final_placement": row["adjusted_avg_placement"],
-                    "final_placement_distribution": row["placement_distribution"],
-                    "tier_v2": row["tier"],
-                    "best_composition": row["best_composition_id"],
-                    "key_minions_top3": row["key_minion_dbf_ids"],
-                }
-            )
-            != row
-        ):
+        if parse_row(hero_index_input(row)) != row:
             return False
     return True
 
