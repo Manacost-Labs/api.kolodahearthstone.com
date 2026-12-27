@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
+from . import phoenix_account_pause as account_pause
 from . import provider_usage
 
 MAX_BODY = 32 * 1024 * 1024
@@ -82,7 +83,7 @@ ERROR_CODES = CHALLENGES | frozenset(
         "upstream",
     }
 )
-STOP_REASONS = CHALLENGES | frozenset(
+STOP_REASONS = CHALLENGES | account_pause.HOLD_REASONS | frozenset(
     {
         "access_denied",
         "account_transport",
@@ -97,8 +98,9 @@ STOP_REASONS = CHALLENGES | frozenset(
 
 
 class PhoenixError(RuntimeError):
-    def __init__(self, reason: str, status: int = 0):
+    def __init__(self, reason: str, status: int = 0, *, retry_after: str | None = None):
         self.status_code = status
+        self.delay = account_pause.seconds(retry_after) if retry_after else 0
         self.reason = reason
         # Jobs that read stop_reason directly must honor the same host-wide
         # refusals as jobs that use batch_stop (including the first HTTP 429).
@@ -129,6 +131,9 @@ _BATCH_FAILURES = {
     **{f"phoenix_{value}": "transport" for value in STOP_REASONS},
     **{f"phoenix_{value}": "access_blocked" for value in CHALLENGES},
     "phoenix_access_denied": "access_blocked",
+    "phoenix_account_challenge_pause": "access_blocked",
+    "phoenix_account_rate_pause": "rate_limited",
+    "phoenix_account_service_pause": "upstream_5xx",
     "phoenix_paused": "rate_limited",
     "phoenix_daily_limit": "rate_limited",
     "phoenix_rate_limited": "rate_limited",
@@ -422,6 +427,9 @@ async def replay(
     ):
         # The account stays in hs-data-api. Never silently substitute an anonymous
         # response for a request whose dimensions depend on a subscription.
+        if enabled() and (hold := account_pause.current()):
+            # A local deferral has no provider cost and no observed HTTP status.
+            raise PhoenixError(str(hold["reason"]))
         usage = dict(url=url, source_id=source_id, started=monotonic(), profile="account")
         try:
             try:
@@ -429,8 +437,19 @@ async def replay(
                     url, source_id=source_id
                 )
             except httpx.HTTPStatusError as exc:
-                raise PhoenixError("account_http", exc.response.status_code) from None
+                raise PhoenixError(
+                    "account_http", exc.response.status_code,
+                    retry_after=exc.response.headers.get("retry-after"),
+                ) from None
         except PhoenixError as exc:
+            hold_reason = (
+                "account_challenge_pause" if exc.reason == "challenge_confirmed"
+                else "account_rate_pause" if exc.status_code == 429
+                else "account_service_pause" if exc.status_code in {502, 503, 504}
+                else None
+            )
+            if enabled() and hold_reason:
+                await asyncio.to_thread(account_pause.remember, hold_reason, str(exc.delay))
             provider_usage.record_call(
                 "phoenix", **usage, status=exc.status_code or None, outcome="failed", reason=exc.reason,
             )

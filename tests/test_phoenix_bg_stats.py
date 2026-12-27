@@ -103,8 +103,16 @@ def test_hero_stats_stop_on_account_denial_and_preserve_the_snapshot(
     assert states[-1]["last_refresh_failure_class"] == reason
     assert states[-1]["fetched_at"] == previous["checked_at"]
     saved.assert_not_called()
-    run(heroes.refresh_bg_hero_stats())
+    again = run(heroes.refresh_bg_hero_stats())
+    if status == 429:
+        # A fresh collector process still shares the provider's cooldown.
+        assert len(calls) == 1
+        assert again["serving_cached_dataset"] and not again["published"]
+        now = phoenix.account_pause.time()
+        monkeypatch.setattr(phoenix.account_pause, "time", lambda: now + 31)
+        run(heroes.refresh_bg_hero_stats())
     assert len(calls) == 2
+    saved.assert_not_called()
 
 
 def test_only_successfully_read_hero_slices_are_published(monkeypatch):

@@ -578,7 +578,10 @@ async def _download_response_direct_unproxied(
             if phoenix_transport.enabled() and response.headers.get(
                 "cf-mitigated", ""
             ).lower() == "challenge":
-                raise phoenix_transport.PhoenixError("challenge_confirmed", response.status_code)
+                raise phoenix_transport.PhoenixError(
+                    "challenge_confirmed", response.status_code,
+                    retry_after=response.headers.get("retry-after"),
+                )
             if response.is_redirect:
                 if phoenix_transport.enabled():
                     raise phoenix_transport.PhoenixError("access_denied", response.status_code)

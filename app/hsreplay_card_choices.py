@@ -409,7 +409,7 @@ async def _refresh_unlocked(
 
         async def counted(url: str) -> FetchResult:
             result = await client.fetch(url)
-            if result.outcome != "budget":
+            if result.outcome != "budget" and not result.local_hold:
                 counters["requests"] += 1
                 counters["credits"] += max(0, int(result.credits or 0))
             return result

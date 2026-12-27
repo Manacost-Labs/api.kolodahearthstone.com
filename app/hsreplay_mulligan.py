@@ -543,6 +543,7 @@ class FetchResult:
     credits: int = 0
     detail: str = ""
     stop_reason: str | None = None
+    local_hold: bool = False
 
 
 JsonFetcher = Callable[[str], Awaitable[FetchResult]]
@@ -596,9 +597,11 @@ class ScrapeDoClient:
             self.requests += 1
             return True
 
-    async def _settle(self, cost: int) -> None:
+    async def _settle(self, cost: int, *, local_hold: bool) -> None:
         async with self._lock:
             self._in_flight -= 1
+            if local_hold:
+                self.requests -= 1
             self.credits += max(0, int(cost or 0))
 
     async def fetch(self, url: str) -> FetchResult:
@@ -610,12 +613,14 @@ class ScrapeDoClient:
             if not await self._reserve():
                 return FetchResult("budget")
             cost = 0
+            local_hold = False
             try:
                 result = await (self.call or self._call)(url)
                 cost = result.credits
+                local_hold = result.local_hold
                 return result
             finally:
-                await self._settle(cost)
+                await self._settle(cost, local_hold=local_hold)
 
     async def _call(self, url: str) -> FetchResult:
         from .hsreplay_client import (
@@ -651,6 +656,7 @@ class ScrapeDoClient:
                     status=status,
                     detail=exc.stop_reason or f"phoenix_http_{status}",
                     stop_reason=exc.stop_reason,
+                    local_hold=exc.reason in phoenix.account_pause.HOLD_REASONS,
                 )
             except Exception as exc:
                 return FetchResult("error", detail=type(exc).__name__)
@@ -956,7 +962,7 @@ async def _refresh_unlocked(
 
         async def counted(url: str) -> FetchResult:
             result = await client.fetch(url)
-            if result.outcome != "budget":
+            if result.outcome != "budget" and not result.local_hold:
                 counters["requests"] += 1
                 counters["credits"] += max(0, int(result.credits or 0))
             return result

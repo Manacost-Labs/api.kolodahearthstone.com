@@ -138,3 +138,208 @@ def test_unavailable_first_party_does_not_repeat_the_failure_across_keys(
     asyncio.run(batch())
     get.assert_awaited_once()
     phoenix.provider_usage.record_call.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "http,headers,delay,local_reason,expected",
+    [
+        (
+            403,
+            {"cf-mitigated": "challenge"},
+            1800,
+            "account_challenge_pause",
+            "access_blocked",
+        ),
+        (
+            200,
+            {"cf-mitigated": "challenge", "Retry-After": "3900"},
+            3900,
+            "account_challenge_pause",
+            "access_blocked",
+        ),
+        (429, {"Retry-After": "730"}, 730, "account_rate_pause", "rate_limited"),
+        (429, {}, 30, "account_rate_pause", "rate_limited"),
+        (503, {"Retry-After": "3611"}, 3611, "account_service_pause", "upstream_5xx"),
+        (
+            503,
+            {"Retry-After": "999999999"},
+            86400,
+            "account_service_pause",
+            "upstream_5xx",
+        ),
+    ],
+)
+def test_independent_refreshes_observe_confirmed_account_pause(
+    local,
+    tmp_path,
+    monkeypatch,
+    http,
+    headers,
+    delay,
+    local_reason,
+    expected,
+):
+    from app import phoenix_account_pause as pause
+
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(pause, "time", lambda: now[0])
+    request = httpx.Request("GET", m.ACCOUNT_API)
+    get = AsyncMock(
+        side_effect=[
+            httpx.Response(
+                http, request=request, headers=headers, text="untrusted content"
+            ),
+            httpx.Response(200, request=request, json={"is_premium": True}),
+        ]
+    )
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    with pytest.raises(phoenix.PhoenixError) as first:
+        asyncio.run(phoenix.replay(m.ACCOUNT_API, "fixture"))
+    assert first.value.status_code == http
+    for elapsed in (0, 1, delay - 1):
+        now[0] = 1_800_000_000 + elapsed
+        client.reset_hsreplay_refresh_state()
+        state = pause.current()
+        assert state == {"reason": local_reason, "retry_after": delay - elapsed}
+        with pytest.raises(phoenix.PhoenixError) as held:
+            asyncio.run(
+                phoenix.replay(
+                    "https://hsreplay.net/api/v1/battlegrounds/heroes/", "fixture"
+                )
+            )
+        assert held.value.status_code == 0
+        assert held.value.reason == local_reason
+        assert phoenix.batch_stop(held.value).failure == expected
+        probe = asyncio.run(m.probe_premium(m.ScrapeDoClient(credit_cap=3).fetch))
+        assert probe.get("http_status") is None
+        assert probe["failure_reason_code"] == expected
+    assert get.await_count == 1
+    phoenix.provider_usage.record_call.assert_called_once()
+    phoenix._exchange.assert_not_called()
+    state_text = pause.path().read_text()
+    assert not any(
+        word in state_text
+        for word in ("fixture", "untrusted", "cf-mitigated", "https", "token")
+    )
+    now[0] += 1
+    assert pause.current() is None
+    data = asyncio.run(phoenix.replay(m.ACCOUNT_API, "fixture"))
+    assert data.status_code == 200 and get.await_count == 2
+
+
+@pytest.mark.parametrize("http", [400, 401, 403, 404])
+def test_one_missing_permission_does_not_close_the_entire_account(
+    local, monkeypatch, http
+):
+    from app import phoenix_account_pause as pause
+
+    response = httpx.Response(http, request=httpx.Request("GET", m.ACCOUNT_API))
+    get = AsyncMock(return_value=response)
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    with pytest.raises(phoenix.PhoenixError):
+        asyncio.run(phoenix.replay(m.ACCOUNT_API, "fixture"))
+    assert pause.current() is None
+
+
+def test_cooldown_supports_http_date_and_will_not_be_shortened(local, monkeypatch):
+    from email.utils import formatdate
+
+    from app import phoenix_account_pause as pause
+
+    epoch = 1_800_000_000
+    monkeypatch.setattr(pause, "time", lambda: epoch)
+    pause.remember("account_service_pause", formatdate(epoch + 2400, usegmt=True))
+    pause.remember("account_rate_pause", "45")
+    assert pause.current() == {"reason": "account_service_pause", "retry_after": 2400}
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/tmp/next-socket-from-compose")
+    assert pause.current()["retry_after"] == 2400
+    monkeypatch.delenv("HS_PHOENIX_SOCKET")
+    assert not phoenix.enabled()
+    assert pause.current()["retry_after"] == 2400
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "broken",
+        "null",
+        "[]",
+        '{"until":NaN}',
+        '{"reason":"arbitrary","until":99999999999}',
+        '{"reason":"account_challenge_pause","since":0,"until":99999999999}',
+    ],
+)
+def test_invalid_or_unbounded_pause_files_are_ignored(local, text):
+    from app import phoenix_account_pause as pause
+
+    p = pause.path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+    assert pause.current() is None
+
+
+def test_account_hold_does_not_block_independent_public_pages(local, monkeypatch):
+    from app import phoenix_account_pause as pause
+
+    pause.remember("account_challenge_pause", None)
+    url = "https://hsreplay.net/fixture"
+    read = Mock(return_value=phoenix.Page("{}", 200, url))
+    monkeypatch.setattr(phoenix, "read", read)
+    assert asyncio.run(phoenix.replay(url, "fixture")).status_code == 200
+    read.assert_called_once()
+    assert pause.current()["retry_after"] > 0
+
+
+def test_local_account_hold_leaves_the_budget_available_for_public_data(
+    local, monkeypatch
+):
+    from app import phoenix_account_pause as pause
+
+    pause.remember("account_challenge_pause", None)
+    fetch = m.ScrapeDoClient(credit_cap=1)
+    probe = asyncio.run(m.probe_premium(fetch.fetch))
+    assert probe["failure_reason_code"] == "access_blocked"
+    assert fetch.requests == 0 and not fetch.exhausted()
+    public_url = "https://hsreplay.net/fixture"
+    read = Mock(return_value=phoenix.Page('{"data":[1]}', 200, public_url))
+    monkeypatch.setattr(phoenix, "read", read)
+    response = asyncio.run(fetch.fetch(public_url))
+    assert response.outcome == "ok" and fetch.requests == 1
+    assert fetch.exhausted()
+    phoenix.provider_usage.record_call.assert_not_called()
+
+
+def test_simultaneous_jobs_preserve_the_longest_pause(local, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app import phoenix_account_pause as pause
+
+    monkeypatch.setattr(pause, "time", lambda: 1_800_000_000)
+    delays = [3600, 3900, 30, 600, 900, 6000, 30]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(
+            pool.map(
+                lambda value: pause.remember("account_rate_pause", str(value)), delays
+            )
+        )
+    assert pause.current() == {"reason": "account_rate_pause", "retry_after": 6000}
+
+
+def test_read_only_storage_keeps_the_original_refusal(local, monkeypatch):
+    from app import phoenix_account_pause as pause
+
+    monkeypatch.setattr(pause.os, "replace", Mock(side_effect=OSError("test")))
+    get = AsyncMock(
+        return_value=httpx.Response(
+            403,
+            request=httpx.Request("GET", m.ACCOUNT_API),
+            headers={"cf-mitigated": "challenge"},
+        )
+    )
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    with pytest.raises(phoenix.PhoenixError) as caught:
+        asyncio.run(phoenix.replay(m.ACCOUNT_API, "fixture"))
+    assert caught.value.reason == "challenge_confirmed"
+    assert caught.value.status_code == 403
+    assert pause.current() is None
+    get.assert_awaited_once()
