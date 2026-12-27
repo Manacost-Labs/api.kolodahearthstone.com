@@ -7,10 +7,9 @@ import pytest
 
 from app import hsguru_archetype_analysis as analysis
 from app import phoenix_transport as phoenix
+from tests.test_hsguru_archetype_contract import CHECKED_AT as OBSERVED
+from tests.test_hsguru_archetype_contract import _structured
 
-OBSERVED = "2026-10-10T11:00:00+00:00"
-ROWS = [{"archetype": "Fixture", "format": "standard", "state": "ok",
-         "class_matchups": [{"games": 40}], "card_stats": [{"games": 30}]}]
 TASKS = [{"archetype": f"Fixture {i}", "format": "standard"} for i in range(12)]
 
 
@@ -34,7 +33,11 @@ def local(tmp_path, monkeypatch):
      ("FileNotFoundError", 0, "phoenix_FileNotFoundError", "transport", True)],
 )
 def test_one_stop_for_whole_batch(local, monkeypatch, cached, reason, code, expected, failure, retry):
-    old = {"fetched_at": OBSERVED, "data": {"structured": {"archetypes": ROWS}}} if cached else None
+    old = (
+        {"source_id": analysis.SOURCE_ID, "state": "ok", "fetched_at": OBSERVED,
+         "data": {"structured": _structured()}}
+        if cached else None
+    )
     load = Mock(return_value=old)
     monkeypatch.setattr(analysis, "load_dataset", load)
     fetch = AsyncMock(side_effect=phoenix.PhoenixError(reason, code))

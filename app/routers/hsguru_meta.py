@@ -77,9 +77,12 @@ def _dataset_api_meta(
 
     try:
         loaded_status = load_status(source_id)
-    except (OSError, TypeError, ValueError):
+    except (OSError, TypeError, ValueError, RecursionError):
         loaded_status = None
     status = loaded_status if isinstance(loaded_status, dict) else {}
+    strict = source_id == ANALYSIS_SOURCE_ID and phoenix.enabled()
+    if strict and status.get("source_id") != source_id:
+        status = {}
     status_correlated = bool(
         dataset_fetched_at
         and status.get("fetched_at")
@@ -99,13 +102,25 @@ def _dataset_api_meta(
             or status.get("published") is True
         )
     )
+    expired = timestamp_is_stale(fetched_at, max_age_hours=max_age_hours)
+    if strict:
+        fresh_candidate_published = (
+            fresh_candidate_published
+            and not expired
+            and status.get("published") is True
+            and status.get("state") == "ok"
+            and status.get("last_refresh_state", "ok") == "ok"
+            and status.get("fresh_candidate_published", True) is True
+            and not status.get("failure_reason_code")
+        )
     return ApiMeta(
         source_id=source_id,
         fetched_at=fetched_at,
         stale=(
-            timestamp_is_stale(fetched_at, max_age_hours=max_age_hours)
+            expired
             or cached_after_failure
             or not status_correlated
+            or (strict and not fresh_candidate_published)
         ),
         serving_cached_dataset=serving_cached_dataset,
         cached_after_failure=cached_after_failure,
@@ -395,35 +410,45 @@ def hsguru_archetype_analysis(
     archetype: str = Query(..., min_length=1, max_length=120),
     format_name: Literal["standard", "wild"] = Query(..., alias="format"),
 ) -> dict[str, Any]:
-    dataset = load_dataset(ANALYSIS_SOURCE_ID)
-    if not dataset:
-        raise HTTPException(
-            status_code=503,
-            detail="HSGuru archetype analysis is not available",
+    if phoenix.enabled():
+        from ..hsguru_analysis_publication import lookup
+
+        if not archetype.strip():
+            raise HTTPException(status_code=422, detail="A nonblank archetype is required")
+        found = lookup(format_name, archetype)
+        if found is None:
+            raise HTTPException(status_code=503, detail="HSGuru archetype analysis is unavailable")
+        dataset_fetched_at, selected = found
+    else:
+        dataset = load_dataset(ANALYSIS_SOURCE_ID)
+        if not dataset:
+            raise HTTPException(
+                status_code=503,
+                detail="HSGuru archetype analysis is not available",
+            )
+        structured = ((dataset.get("data") or {}).get("structured") or {})
+        if structured.get("type") != ANALYSIS_SOURCE_ID:
+            raise HTTPException(
+                status_code=503,
+                detail="HSGuru archetype analysis has an invalid schema",
+            )
+        selected = next(
+            (
+                dict(row)
+                for row in structured.get("archetypes") or []
+                if isinstance(row, dict)
+                and row.get("format") == format_name
+                and str(row.get("archetype") or "").casefold() == archetype.casefold()
+            ),
+            None,
         )
-    structured = ((dataset.get("data") or {}).get("structured") or {})
-    if structured.get("type") != ANALYSIS_SOURCE_ID:
-        raise HTTPException(
-            status_code=503,
-            detail="HSGuru archetype analysis has an invalid schema",
-        )
-    selected = next(
-        (
-            dict(row)
-            for row in structured.get("archetypes") or []
-            if isinstance(row, dict)
-            and row.get("format") == format_name
-            and str(row.get("archetype") or "").casefold() == archetype.casefold()
-        ),
-        None,
-    )
+        dataset_fetched_at = dataset.get("fetched_at")
     if selected is None:
         raise HTTPException(
             status_code=404,
             detail="Archetype analysis is not available for the requested filters",
         )
-    fetched_at = selected.get("updated_at") or dataset.get("fetched_at")
-    dataset_fetched_at = dataset.get("fetched_at")
+    fetched_at = selected.get("updated_at") or dataset_fetched_at
     return {
         "data": selected,
         "meta": _dataset_api_meta(

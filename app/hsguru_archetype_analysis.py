@@ -13,6 +13,7 @@ from bs4 import BeautifulSoup, Tag
 
 from . import phoenix_transport as phoenix
 from .firecrawl_backend import scrape_source_with_options
+from .hsguru_analysis_publication import valid_snapshot
 from .publish_gate import validate_candidate_for_publish
 from .resource_locks import ResourceLocked, ResourceLockSet
 from .scrapers.flaresolverr import fetch_via_flaresolverr
@@ -345,9 +346,19 @@ def _active_archetypes() -> list[dict[str, str]]:
     return active
 
 
+def _published_analysis() -> dict:
+    if not phoenix.enabled():
+        return load_dataset(SOURCE_ID) or {}
+    try:
+        data = load_dataset(SOURCE_ID)
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return data if data and valid_snapshot(data, now=_utc_now()) else {}
+
+
 def _previous_analysis(dataset: dict | None = None) -> dict[tuple[str, str], dict[str, Any]]:
     if dataset is None:
-        dataset = load_dataset(SOURCE_ID) or {}
+        dataset = _published_analysis()
     rows = ((dataset.get("data") or {}).get("structured") or {}).get("archetypes") or []
     return {
         (str(row.get("format") or ""), str(row.get("archetype") or "").casefold()): dict(row)
@@ -985,7 +996,7 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
 
     # Reuse one canonical snapshot for rows, negative cache and observation
     # time. A sidecar checkpoint is never an observation of published data.
-    snapshot = load_dataset(SOURCE_ID) or {}
+    snapshot = _published_analysis()
     previous = _previous_analysis(snapshot)
     negative_cache = _previous_negative_cache(snapshot)
     observed_at = snapshot.get("fetched_at") if previous else None
@@ -1713,6 +1724,12 @@ async def _refresh_hsguru_archetype_analysis_unlocked(
                         failure_reason_code="dependency",
                         error_kind="target_matrix",
                     )
+            if phoenix.enabled() and not valid_snapshot(payload, now=_utc_now()):
+                return reject_publication(
+                    reason="invalid_analysis_publication",
+                    failure_reason_code="contract",
+                    error_kind="publication_gate",
+                )
             gate = validate_candidate_for_publish(
                 SOURCE_BY_ID[SOURCE_ID],
                 payload["data"],

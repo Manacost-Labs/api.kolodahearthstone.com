@@ -976,6 +976,11 @@ def _diagnostic_document(source_id: str) -> dict[str, Any] | None:
         return None
     if not isinstance(dataset, dict) or not isinstance(dataset.get("data"), (dict, type(None))):
         raise ValueError("Invalid dataset envelope")
+    if source_id == "hsguru_archetype_analysis" and phoenix_transport.enabled():
+        from .hsguru_analysis_publication import valid_snapshot
+
+        if not valid_snapshot(dataset, now=datetime.now(UTC)):
+            raise ValueError("Invalid HSGuru analysis publication")
     structured = (dataset.get("data") or {}).get("structured")
     if structured is not None and not isinstance(structured, dict):
         raise ValueError("Invalid structured data")
@@ -1377,15 +1382,21 @@ def get_dataset(source_id: str, response: Response, request: Request) -> dict | 
         )
     if source_id in bg_slice_cache.SOURCE_IDS and phoenix_transport.enabled():
         return _bg_slice_document(source_id, request)
-    if source_id == "hsguru_meta_matrix" and phoenix_transport.enabled():
+    if (
+        source_id in {"hsguru_meta_matrix", "hsguru_archetype_analysis"}
+        and phoenix_transport.enabled()
+    ):
+        from .hsguru_analysis_publication import analysis_publication
+        from .hsguru_meta_matrix import matrix_publication
         from .parser_control import resolve_public_dataset
         from .public_cache import PUBLIC_CACHE_CONTROL, _etag_matches, build_etag
-        from .hsguru_meta_matrix import matrix_publication
 
-        current = matrix_publication()
+        matrix = source_id == "hsguru_meta_matrix"
+        current = matrix_publication() if matrix else analysis_publication()
         if current is None:
+            label = "matrix" if matrix else "analysis"
             raise HTTPException(
-                status_code=503, detail="No validated HSGuru matrix is available",
+                status_code=503, detail=f"No validated HSGuru {label} is available",
                 headers=_PUBLICATION_UNAVAILABLE_HEADERS,
             )
         revision, dataset = current
@@ -1395,8 +1406,8 @@ def get_dataset(source_id: str, response: Response, request: Request) -> dict | 
                 status_code=404, detail="Stable dataset is not available yet",
                 headers=_PUBLICATION_UNAVAILABLE_HEADERS,
             )
-        # Joining a new deck catalog updates the document without moving the
-        # observation clock. Bind the ETag to the verified file that was read.
+        # A document can be replaced without moving the observation clock.
+        # Bind conditional responses to the validated file that was read.
         etag = build_etag(
             request.url.path, request.scope.get("query_string") or b"", str(revision)
         )
