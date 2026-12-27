@@ -4,6 +4,7 @@ import asyncio
 import logging
 import math
 import re
+from datetime import UTC, datetime
 from typing import Any
 
 from . import hsreplay_package_access as package_access
@@ -711,9 +712,12 @@ class ArenaPackageRejected(phoenix.PhoenixError):
     failure_reason_code = "contract"
     skip_browser_fallback = True
 
-    def __init__(self, *, public_partial: bool = False, call_id: int | None = None) -> None:
-        super().__init__("arena_public_partial" if public_partial else "content_validation")
-        self.usage_call_id = call_id if public_partial else None
+    def __init__(
+        self, *, public_partial: bool = False, public_winrates: bool = False, call_id: int | None = None
+    ) -> None:
+        reason = "arena_public_partial" if public_partial else "content_validation"
+        super().__init__("arena_public_winrates" if public_winrates else reason)
+        self.usage_call_id = call_id
 
 
 def _complete_packages(
@@ -773,6 +777,7 @@ async def fetch_legendary_groups(
         # retry with different permissions, enrichment or HTML in this run.
         account = await asyncio.to_thread(package_access.confirmed, source_id)
         api_url = LEGENDARIES_API_URL if account else LEGENDARIES_API_URL_FREE
+        started = datetime.now(UTC)
         try:
             with package_access.collect_public_receipt() as receipt:
                 api_payload = await fetch_hsreplay_json(api_url, source_id=source_id)
@@ -830,6 +835,30 @@ async def fetch_legendary_groups(
     # Only enrich missing ALL metrics from a separately verified live card
     # snapshot in the exact same Arena meta period.
     if managed:
+        if not account and source_id == package_access.SOURCE:
+            data = api_payload.get("data") if isinstance(api_payload, dict) else None
+            overall = data.get("ALL") if isinstance(data, dict) else None
+            # The open endpoint currently includes all classes but lacks
+            # pick/offer rates. Process these rows without catalog lookups.
+            if (
+                isinstance(overall, list) and overall and isinstance(overall[0], dict)
+                and "win_rate" in overall[0] and "pick_rate" not in overall[0]
+                and "offer_rate" not in overall[0]
+            ):
+                from . import hsreplay_package_winrates as winrates
+
+                admitted = (
+                    upstream_freshness["status"] == "fresh"
+                    and await asyncio.to_thread(
+                        package_access.open_observed, started.isoformat(), receipt.get("id")
+                    )
+                    and await asyncio.to_thread(
+                        winrates.publish, api_payload,
+                        headers=upstream_freshness["response_headers"], started=started,
+                        observed=datetime.fromisoformat(upstream_freshness["observed_at"]),
+                    )
+                )
+                raise ArenaPackageRejected(public_winrates=admitted, call_id=receipt.get("id"))
         groups, row_retrieval = _complete_packages(
             api_payload, locale, public=not account, fresh=upstream_freshness.get("status") == "fresh",
             call_id=receipt.get("id"),

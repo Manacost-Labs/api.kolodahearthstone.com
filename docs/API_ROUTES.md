@@ -119,6 +119,8 @@ GraphQL pagination возвращает `items` и `pageInfo`. Максимал�
 | GET | `/v1/bg/heroes` | `mode`, `q`, `limit`, `offset` | Deprecated alias BG‑героев |
 | GET | `/v1/bg/minions` | `q`, `tavern_tier`, `limit`, `offset` | Deprecated alias BG‑существ |
 | GET | `/v1/arena/classes` | `source_id`, `limit`, `offset` | Статистика классов Arena |
+| GET | `/v1/arena/legendary-winrates` | `bucket`, `limit`, `offset` | Открытые винрейты легендарных наборов Подземной арены за четыре дня |
+| HEAD | `/v1/arena/legendary-winrates` | `bucket`, `limit`, `offset` | Метаданные той же версии по ETag |
 | GET | `/v1/arena/cards` | `fields`, `class`, `limit`, `offset` | Компактная статистика карт Arena: только выбранные поля |
 
 ## REST v1 — HSGuru

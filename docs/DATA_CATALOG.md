@@ -42,6 +42,7 @@ admin/ops endpoints и правила авторизации находятся 
 | Получить композиции всех BG-героев одним запросом | `GET /v1/battlegrounds/heroes/compositions` |
 | Получить BG-существ и их историю | `GET /v1/battlegrounds/minions` и `/api/db/bg/minions/*` |
 | Получить классы Арены | `GET /v1/arena/classes` |
+| Получить открытые винрейты легендарных наборов | `GET /v1/arena/legendary-winrates` |
 | Получить оценки карт Арены без полного набора | `GET /v1/arena/cards?fields=id,score,tier,cardClass,win_rate` |
 | Получить малые/большие BG-аксессуары | `GET /api/bg/trinkets` |
 | Получить Vicious Syndicate radars | `GET /datasets/vicious_syndicate_radars` |
@@ -798,6 +799,14 @@ GET /v1/arena/classes?source_id=hsreplay_arena_class_pages_firecrawl
 ```
 
 Поля строки: `class`, `win_rate`, `pick_rate`, `pct_7_plus`, `num_drafts`.
+
+[Открытые винрейты легендарных наборов](API.md#открытые-винрейты-легендарных-наборов) можно получить отдельно по каждому классу. Для примера ниже используются первые 50 строк по магу.
+
+```http
+GET /v1/arena/legendary-winrates?bucket=MAGE&limit=50
+```
+
+Отсутствующее значение `win_rate` обозначается `null`, ноль является измеренным значением. Этот маршрут имеет собственное время обновления. Полный набор с частотами выбора и предложения доступен по прежнему адресу `GET /datasets/hsreplay_arena_legendaries`.
 
 Компактные строки карт из `hsreplay_arena_cards_advanced` (другой источник
 выбрать нельзя):

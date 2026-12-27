@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import parse_qs, urlsplit
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request, Response
+from pydantic import BaseModel, Field
 
 from ..config import stale_dataset_hours
 from ..sources import SOURCE_BY_ID
@@ -55,6 +56,51 @@ _ARENA_GAME_TYPES = {
 }
 
 ArenaCardsEnvelope = MetaEnvelope[list[dict[str, Any]], ArenaCardsMeta]
+
+
+class ArenaPackageWinRate(BaseModel):
+    bucket: str
+    package_key_card_id: str
+    package_card_ids: list[str]
+    win_rate: float | None = Field(ge=0, le=100)
+
+
+class ArenaWinRateMeta(ApiMeta):
+    scope: Literal["public_winrates"]
+    game_type: Literal["underground"]
+    time_range: Literal["LAST_4_DAYS"]
+    observed_at: str
+    source_modified_at: str
+    meta_period_id: int
+    groups: int
+    class_buckets: int
+    available_win_rates: int
+
+
+@router.head("/legendary-winrates", include_in_schema=False)
+@router.get(
+    "/legendary-winrates",
+    response_model=MetaEnvelope[list[ArenaPackageWinRate], ArenaWinRateMeta],
+    responses={503: {"description": "No verified public Arena report"}},
+)
+def legendary_winrates(
+    request: Request,
+    bucket: str | None = Query(None, description="Uppercase class code or ALL for overall rows only"),
+    limit: int = Query(500, ge=1, le=2_000),
+    offset: int = Query(0, ge=0, le=24_000),
+) -> Response:
+    """Open Arena win rates for all packages. Never combines them with paid metrics."""
+    from .. import hsreplay_package_winrates as rates
+    from ..public_cache import slice_response
+
+    if bucket is not None and bucket not in rates.BUCKETS:
+        raise HTTPException(status_code=422, detail="Invalid Arena bucket")
+    result = rates.view(bucket=bucket, limit=limit, offset=offset)
+    if result is None:
+        raise HTTPException(
+            status_code=503, detail="Public Arena win rates unavailable", headers={"Cache-Control": "no-store"}
+        )
+    return slice_response(request, result)
 
 
 @router.get(

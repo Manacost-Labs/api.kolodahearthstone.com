@@ -87,7 +87,9 @@ def _cacheable_path(path: str) -> bool:
     ):
         # Snapshot ids cannot represent changes in source age, refresh state or catalog data.
         return False
-    if path.rstrip("/") in {"/v1/hsreplay/card-choices", "/v1/hsreplay/mulligan"}:
+    if path.rstrip("/") in {
+        "/v1/hsreplay/card-choices", "/v1/hsreplay/mulligan", "/v1/arena/legendary-winrates",
+    }:
         # Age crosses a TTL without a write. These handlers use slice_response.
         return False
     if path.startswith("/datasets/") and (
