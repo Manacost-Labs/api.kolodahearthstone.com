@@ -447,3 +447,113 @@ def test_invalid_publication_details_are_not_reusable(damage):
     elif damage == "nonfinite":
         data["slices"][0]["rows"][0]["climbing_speed"] = float("inf")
     assert not matrix.valid_published_matrix(cached, now=datetime.fromisoformat(CACHED_AT))
+
+
+@pytest.fixture
+def matrix_views(isolated_matrix):
+    import json
+    from app import storage
+    from app.routers import hsguru_meta as api
+
+    dataset = matrix.load_dataset(matrix.SOURCE_ID)
+    path = storage.dataset_path(matrix.SOURCE_ID)
+    path.write_text(json.dumps(dataset))
+    assert matrix.phoenix.enabled()
+
+    def meta():
+        return api.hsguru_meta(
+            format_name="standard", rank="all", period="past_day", coin="any_player", min_games=10,
+        )
+
+    def catalog():
+        return api.hsguru_current_archetypes(
+            format_name="all", period=None, q=None, min_games=10, has_decks=None,
+            sort="games", order="desc", limit=20, offset=0,
+        )
+    return path, meta, catalog
+
+
+def test_meta_and_archetypes_recheck_status_without_reloading_rows(matrix_views, monkeypatch):
+    from app import storage
+    from app.routers import hsguru_meta as api
+
+    path, meta, catalog = matrix_views
+    load = Mock(wraps=api.load_dataset)
+    monkeypatch.setattr(api, "load_dataset", load)
+    sid = matrix.SOURCE_ID
+    good = {
+        "source_id": sid, "state": "ok", "last_refresh_state": "ok",
+        "fetched_at": CACHED_AT, "published": True, "fresh_candidate_published": True,
+    }
+    storage.save_status(sid, good)
+    for endpoint in (meta, catalog):
+        status = endpoint()["meta"]
+        assert status["fresh_candidate_published"] and not status["serving_cached_dataset"]
+    storage.save_status(sid, {**good, "fresh_candidate_published": False})
+    assert not meta()["meta"]["fresh_candidate_published"]
+    storage.save_status(sid, {
+        **good, "serving_cached_dataset": True, "last_refresh_state": "fetch_error",
+        "failure_reason_code": "access_blocked",
+    })
+    for endpoint in (meta, catalog):
+        status = endpoint()["meta"]
+        assert status["cached_after_failure"] and status["serving_cached_dataset"]
+        assert not status["fresh_candidate_published"]
+        assert status["fetched_at"] == CACHED_AT
+    storage.save_status(sid, {**good, "source_id": "unrelated"})
+    assert not meta()["meta"]["fresh_candidate_published"]
+    storage.save_status(sid, {**good, "fetched_at": "2026-01-01T00:00:00Z"})
+    assert not catalog()["meta"]["fresh_candidate_published"]
+    storage.status_path(sid).write_text("{")
+    assert not meta()["meta"]["fresh_candidate_published"]
+    assert path.is_file() and load.call_count == 1
+
+
+def test_readers_do_not_reuse_invalidated_generation(matrix_views):
+    import os
+    from fastapi import HTTPException
+
+    path, meta, catalog = matrix_views
+    before = path.stat()
+    rows = meta()["data"]["items"]
+    assert rows[0]["archetype"] == "Mage"
+    rows[0]["archetype"] = "Client modified"
+    assert meta()["data"]["items"][0]["archetype"] == "Mage"
+    new = path.with_suffix(".tmp")
+    new.write_text(path.read_text().replace("Mage", "Test"))
+    os.utime(new, ns=(before.st_atime_ns, before.st_mtime_ns))
+    new.replace(path)
+    assert path.stat().st_size == before.st_size
+    assert path.stat().st_mtime_ns == before.st_mtime_ns
+    assert meta()["data"]["items"][0]["archetype"] == "Test"
+    assert catalog()["data"][0]["archetype"] == "Test"
+    for content in ('{"state":"ok","data":{}}', '{', '[]'):
+        path.write_text(content)
+        for endpoint in (meta, catalog):
+            with pytest.raises(HTTPException) as exc:
+                endpoint()
+            assert exc.value.status_code == 503
+    path.unlink()
+    with pytest.raises(HTTPException) as exc:
+        meta()
+    assert exc.value.status_code == 503
+
+
+def test_concurrent_matrix_readers_share_one_parse(matrix_views, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+    from app.routers import hsguru_meta as api
+
+    _, meta, catalog = matrix_views
+    real = api.load_dataset
+
+    def slow(*args):
+        time.sleep(0.01)
+        return real(*args)
+
+    load = Mock(side_effect=slow)
+    monkeypatch.setattr(api, "load_dataset", load)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(lambda fn: fn()["meta"]["count"], [meta, catalog] * 3))
+    assert results == [1, 2] * 3
+    assert load.call_count == 1

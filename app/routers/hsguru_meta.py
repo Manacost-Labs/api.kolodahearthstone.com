@@ -1,26 +1,89 @@
 from __future__ import annotations
 
+import threading
+from copy import deepcopy
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
 
+from .. import phoenix_transport as phoenix
+from ..config import data_dir
 from ..hsguru_decks import is_patch_period
 from ..hsguru_meta_matrix import (
     CATALOG_PERIODS,
     CURRENT_MIN_GAMES,
+    MATRIX_STALE_GRACE_HOURS,
     MIN_GAMES,
     PERIODS,
     SOURCE_ID,
     matrix_slice_cadence_hours,
+    valid_published_matrix,
 )
 from ..storage import load_dataset
 from .models import ApiMeta, timestamp_is_stale
 
 router = APIRouter(prefix="/v1/hsguru", tags=["v1-hsguru"])
 ANALYSIS_SOURCE_ID = "hsguru_archetype_analysis"
-# The Warsaw slot can be an hour later after DST. Allow the 160-minute
-# collection timeout and five minutes of systemd timer accuracy on top.
-MATRIX_STALE_GRACE_HOURS = 4
+
+_matrix_lock = threading.Lock()
+_matrix_cache: tuple[tuple, dict[str, Any]] | None = None
+
+
+def _matrix_revision() -> tuple:
+    path = data_dir() / "datasets" / f"{SOURCE_ID}.json"
+    s = path.stat()
+    return path, s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
+
+def _published_matrix() -> dict[str, Any] | None:
+    """Share one validated 50 MB snapshot. Never cache status, age, or response objects."""
+    global _matrix_cache
+    if not phoenix.enabled():
+        return load_dataset(SOURCE_ID)
+    with _matrix_lock:
+        try:
+            for _ in range(2):
+                revision = _matrix_revision()
+                if _matrix_cache is not None and _matrix_cache[0] == revision:
+                    return _matrix_cache[1]
+                _matrix_cache = None
+                data = load_dataset(SOURCE_ID)
+                if not valid_published_matrix(data, now=datetime.now(UTC)):
+                    return None
+                if _matrix_revision() == revision:
+                    _matrix_cache = revision, data
+                    return data
+        except (OSError, ValueError, RecursionError):
+            _matrix_cache = None
+    return None
+
+
+def _publication_flags(dataset: dict[str, Any]) -> dict[str, bool]:
+    """The observation may be within its TTL even after a later failed attempt."""
+    if not phoenix.enabled():
+        return {}
+    from ..storage import load_status
+
+    try:
+        status = load_status(SOURCE_ID)
+    except (OSError, ValueError, RecursionError):
+        status = None
+    if (
+        not isinstance(status, dict)
+        or status.get("source_id") != SOURCE_ID
+        or status.get("fetched_at") != dataset.get("fetched_at")
+    ):
+        return {"fresh_candidate_published": False}
+    cached = bool(status.get("serving_cached_dataset") or status.get("cached_after_failure"))
+    return {
+        "serving_cached_dataset": cached,
+        "cached_after_failure": cached,
+        "fresh_candidate_published": (
+            not cached and status.get("state") == "ok" and status.get("last_refresh_state") == "ok"
+            and status.get("published") is True and status.get("fresh_candidate_published") is True
+        ),
+    }
 
 
 class HsguruMetaSliceMeta(ApiMeta):
@@ -103,7 +166,7 @@ def hsguru_meta(
 ) -> dict:
     if min_games not in MIN_GAMES:
         raise HTTPException(status_code=422, detail={"allowed_min_games": MIN_GAMES})
-    dataset = load_dataset(SOURCE_ID)
+    dataset = _published_matrix()
     if not dataset:
         raise HTTPException(status_code=503, detail="HSGuru meta matrix is not available yet")
     structured = ((dataset.get("data") or {}).get("structured") or {})
@@ -171,6 +234,7 @@ def hsguru_meta(
         count=len(items),
         expected_refresh_hours=expected_refresh_hours,
         stale_after_hours=stale_after_hours,
+        **_publication_flags(dataset),
     ).model_dump(exclude_none=True)
     response_meta.update(
         {
@@ -180,7 +244,7 @@ def hsguru_meta(
         }
     )
     if economy:
-        response_meta["scheduled_economy"] = economy
+        response_meta["scheduled_economy"] = deepcopy(economy)
     return {
         "data": {
             "format": format_name,
@@ -189,7 +253,7 @@ def hsguru_meta(
             "coin": coin,
             "min_games": min_games,
             "source_url": selected.get("source_url"),
-            "items": items,
+            "items": deepcopy(items),
         },
         "meta": response_meta,
     }
@@ -218,7 +282,7 @@ def hsguru_current_archetypes(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0, le=10_000),
 ) -> dict[str, Any]:
-    dataset = load_dataset(SOURCE_ID)
+    dataset = _published_matrix()
     if not dataset:
         raise HTTPException(status_code=503, detail="HSGuru meta matrix is not available yet")
     structured = ((dataset.get("data") or {}).get("structured") or {})
@@ -299,6 +363,7 @@ def hsguru_current_archetypes(
         count=total,
         limit=limit,
         offset=offset,
+        **_publication_flags(dataset),
     ).model_dump(exclude_none=True)
     response_meta.update(
         {
@@ -308,9 +373,9 @@ def hsguru_current_archetypes(
         }
     )
     return {
-        "data": rows[offset : offset + limit],
-        "criteria": catalog.get("criteria"),
-        "coverage": catalog.get("coverage"),
+        "data": deepcopy(rows[offset : offset + limit]),
+        "criteria": deepcopy(catalog.get("criteria")),
+        "coverage": deepcopy(catalog.get("coverage")),
         "meta": response_meta,
     }
 
