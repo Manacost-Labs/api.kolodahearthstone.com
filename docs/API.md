@@ -1490,6 +1490,12 @@ GraphQL: `battlegroundMinionStats(minion, mmrPercentile, timeRange, compositionI
 При повреждении он отвечает HTTP 503 с `Cache-Control: no-store`. Изменение
 содержимого при прежней дате меняет `ETag` для полного и для отдельных отчётов.
 
+В статистике героев, искажённых карт и существ при остановке пакета Phoenix
+поле `last_refresh_stop_reason` описывает причину, а `last_refresh_http_status`
+содержит код ответа на фактическую попытку. При локальной паузе код равен
+`null`. В списке срезов код записан только у запроса, который его получил.
+Поле `http_status` у сохранённого документа относится к его публикации.
+
 ## HSReplay Battlegrounds Timewarped Cards
 
 Источник `hsreplay_battlegrounds_timewarped` (pipeline) — статистика

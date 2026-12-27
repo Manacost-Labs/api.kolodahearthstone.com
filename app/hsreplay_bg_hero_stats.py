@@ -402,6 +402,7 @@ async def _read_slice(
         stop = phoenix_transport.batch_stop(exc)
         if stop is not None:
             outcome["stop_reason"] = stop.reason
+            outcome.update(phoenix_transport.observed_stop_http(exc))
         return (
             None,
             0,
@@ -625,15 +626,14 @@ async def _refresh_unlocked(
         "last_refresh_state": str(state),
         "last_refresh_at": finished_at,
     }
-    if stop_reason:
-        status["stop_reason"] = stop_reason
     if failed:
         status["last_refresh_failure_class"] = failed[0]["state"]
         status["last_refresh_error"] = "; ".join(
             f"{row['mmr']}/{row['period']}: {row.get('error') or row['state']}"
             for row in failed
         )[:700]
-    status.update(phoenix_transport.stop_fields(stop_reason))
+    stopped = phoenix_transport.slice_stop_fields(stop_reason, results)
+    status.update(stopped)
     save_status(SOURCE_ID, status)
     return {
         "ok": not failed,
@@ -644,7 +644,8 @@ async def _refresh_unlocked(
         "fetched_at": newest,
         "slices": results,
         "published_slices": published,
-        **({"stop_reason": stop_reason} if stop_reason else {}),
+        "last_refresh_at": finished_at,
+        **stopped,
         "heroes": max(
             (int(item.get("count") or 0) for item in snapshots.values()), default=0
         ),

@@ -465,6 +465,7 @@ async def _refresh_unlocked(
     stop = None
     for slice_ in slices:
         previous = snapshots.get(slice_.key)
+        observed = {}
         if refusal is None:
             try:
                 snapshot, outcome = await _refresh_slice(
@@ -473,6 +474,7 @@ async def _refresh_unlocked(
             except (ScrapeDoBudgetExceeded, phoenix.PhoenixError) as exc:
                 refusal = exc
                 stop = phoenix.batch_stop(exc)
+                observed = phoenix.observed_stop_http(exc)
             else:
                 results.append(outcome)
                 if snapshot is not None:
@@ -484,6 +486,7 @@ async def _refresh_unlocked(
                 "mmr": slice_.mmr,
                 "period": slice_.period,
                 "state": stop.reason if stop else "scrape_do_budget",
+                **observed,
                 "error": stop.reason if stop else _error_text(refusal),
                 "serving_checked_at": (previous or {}).get("checked_at"),
             }
@@ -526,6 +529,7 @@ async def _refresh_unlocked(
     detail = ", ".join(
         f"{row['mmr']}/{row['period']}={row['state']}" for row in results
     )
+    stopped = phoenix.slice_stop_fields(stop.reason if stop else None, results)
     status: dict[str, Any] = {
         "source_id": SOURCE_ID,
         "site": "hsreplay",
@@ -535,7 +539,7 @@ async def _refresh_unlocked(
             SourceState.OK if not free and (not failed or serving_cached) else state
         ),
         "fetched_at": newest,
-        **phoenix.stop_fields(stop.reason if stop else None),
+        **stopped,
         "http_status": 200 if published or snapshots else None,
         "backend": BACKEND,
         "rows_total": sum(int(item.get("count") or 0) for item in snapshots.values()),
@@ -561,7 +565,7 @@ async def _refresh_unlocked(
         "source_id": SOURCE_ID,
         "fetched_at": newest,
         "last_refresh_at": finished_at,
-        **phoenix.stop_fields(stop.reason if stop else None),
+        **stopped,
         "slices": results,
         "published_slices": published,
         "free_slices": [f"{row['mmr']}:{row['period']}" for row in free],

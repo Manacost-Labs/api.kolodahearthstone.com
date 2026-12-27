@@ -12,7 +12,7 @@ import asyncio
 import json
 import os
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -185,7 +185,7 @@ async def _refresh_slice(
     slice_: MinionStatsSlice,
     *,
     fetch: Fetcher,
-    composition_names: Mapping[int, str],
+    composition_names: Callable[[], Awaitable[Mapping[int, str]]],
     fetched_at: str,
     refusal: str | None = None,
 ) -> dict[str, Any]:
@@ -270,7 +270,7 @@ async def _refresh_slice(
             **as_of,
             "minions_total": len(minions),
             "has_positions": int(slice_.positions),
-            "composition_names": dict(composition_names),
+            "composition_names": dict(await composition_names()),
         },
         minions=minions,
         pct_players_remaining=remaining,
@@ -293,6 +293,7 @@ def _slice_failure(
         **result,
         "state": state,
         "error": f"{type(exc).__name__}: {str(exc)[:300]}",
+        **phoenix.observed_stop_http(exc),
         "serving_snapshot_id": _id(previous),
     }
 
@@ -327,11 +328,19 @@ async def _refresh_unlocked(
 ) -> dict[str, Any]:
     fetched_at = _now()
     errors: list[dict[str, Any]] = []
-    composition_names: dict[int, str] = {}
-    try:
-        composition_names = await (names or _composition_names)()
-    except Exception as exc:  # noqa: BLE001 - labels are optional
-        errors.append({"stage": "composition_names", "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
+    labels: dict[int, str] | None = None
+
+    async def composition_names() -> dict[int, str]:
+        # Only a new, accepted snapshot needs labels. Reuse even an empty result.
+        nonlocal labels
+        if labels is None:
+            try:
+                labels = dict(await (names or _composition_names)())
+            except Exception as exc:  # noqa: BLE001 - labels are optional
+                errors.append({"stage": "composition_names", "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
+                labels = {}
+        return labels
+
     init_db()
     conn = get_db_connection()
     try:
@@ -406,6 +415,7 @@ async def _refresh_unlocked(
     previous_dataset = load_dataset(SOURCE_ID) or {}
     status_fetched_at = primary_fetched_at or previous_dataset.get("fetched_at")
     detail = ", ".join(f"{row['mmr_percentile']}/{row['time_range']}={row['state']}" for row in results)
+    stopped = phoenix.slice_stop_fields(stop, results)
     status: dict[str, Any] = {
         "source_id": SOURCE_ID,
         "site": "hsreplay",
@@ -413,7 +423,7 @@ async def _refresh_unlocked(
         "url": PAGE_URL,
         "state": SourceState.OK if not failed or serving_cached else state,
         "fetched_at": status_fetched_at,
-        **phoenix.stop_fields(stop),
+        **stopped,
         "http_status": 200 if good else None,
         "backend": "hsreplay_json_api",
         "rows_total": len(compact),
@@ -440,7 +450,7 @@ async def _refresh_unlocked(
         "source_id": SOURCE_ID,
         "fetched_at": status_fetched_at,
         "last_refresh_at": fetched_at,
-        **phoenix.stop_fields(stop),
+        **stopped,
         "minions": len(compact),
         "slices": results,
         "pruned": pruned,

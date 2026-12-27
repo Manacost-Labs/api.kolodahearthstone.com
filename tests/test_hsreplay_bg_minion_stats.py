@@ -510,3 +510,48 @@ def test_minion_stats_slice_freshness_is_not_inferred_from_the_newest_slice(clie
     result = client.get("/v1/battlegrounds/minions/stats/slices").json()
     assert [r["stale"] for r in result["data"]] == [True, False]
     assert result["meta"]["stale"] is True
+
+
+@pytest.mark.parametrize(("cause", "code"), [
+    ("challenge_confirmed", 403), ("account_challenge_pause", None),
+])
+def test_denied_minion_reads_never_request_composition_labels(isolated, cause, code):
+    from unittest.mock import AsyncMock
+    from app import phoenix_transport as phoenix
+    from app.storage import load_status
+
+    fetch = AsyncMock(side_effect=phoenix.PhoenixError(cause, code or 0))
+    names = AsyncMock(return_value={})
+    result = asyncio.run(stats.refresh_bg_minion_stats(fetch=fetch, names=names))
+    fetch.assert_awaited_once()
+    names.assert_not_awaited()
+    for report in (result, load_status(stats.SOURCE_ID)):
+        assert not report["serving_cached_dataset"]
+        assert not report["fetched_at"]
+        assert report["last_refresh_http_status"] == code
+        assert report["last_refresh_stop_reason"] == report["stop_reason"]
+        assert report["slices"][0].get("http_status") == code
+        assert all(not row.get("http_status") for row in report["slices"][1:])
+
+
+def test_composition_labels_are_lazy_and_shared_even_if_unavailable(isolated):
+    from unittest.mock import AsyncMock
+
+    slices = (SLICE, stats.MinionStatsSlice("TOP_20_PERCENT", "LAST_7_DAYS", False))
+    names = AsyncMock(side_effect=RuntimeError("optional labels down"))
+
+    def collect(data):
+        return asyncio.run(stats.refresh_bg_minion_stats(slices=slices, fetch=_fetcher(data), names=names))
+
+    rejected = collect(_payloads(extra_minions=4, as_of="2026-10-21T00:00:00Z"))
+    assert not rejected["published"]
+    names.assert_not_awaited()
+    payloads = _payloads(as_of="2026-10-22T00:00:00Z")
+    first = collect(payloads)
+    names.assert_awaited_once()
+    assert first["ok"] and len(first["errors"]) == 1
+    assert first["errors"][0]["stage"] == "composition_names"
+    second = collect(payloads)
+    assert all(row["state"] == "unchanged" for row in second["slices"])
+    assert second["errors"] == []
+    names.assert_awaited_once()

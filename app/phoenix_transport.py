@@ -280,6 +280,29 @@ def stop_fields(reason: str | None) -> dict[str, str]:
     }
 
 
+def observed_stop_http(error: BaseException) -> dict[str, int]:
+    """Only the physical request that stopped this batch can have an HTTP code."""
+    if isinstance(error, PhoenixError) and error.stop_reason and not error.local_hold:
+        status = error.status_code
+        if type(status) is int and 100 <= status <= 599:
+            return {"http_status": status}
+    return {}
+
+
+def slice_stop_fields(
+    reason: str | None, rows: Iterable[Mapping[str, object]],
+) -> dict[str, object]:
+    fields = stop_fields(reason)
+    if not fields:
+        return {}
+    observed = next((row["http_status"] for row in rows if "http_status" in row), None)
+    return {
+        **fields,
+        "last_refresh_stop_reason": reason,
+        "last_refresh_http_status": observed,
+    }
+
+
 _T = TypeVar("_T")
 
 

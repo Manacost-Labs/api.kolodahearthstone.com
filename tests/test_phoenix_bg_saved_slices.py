@@ -331,3 +331,45 @@ def test_selected_slice_rejects_invalid_data_and_keeps_healthy_sibling(stored):
     assert [(s["mmr"], s["period"]) for s in remaining.json()["data"]] == [
         (second.mmr, second.period)
     ]
+
+
+@pytest.mark.parametrize(
+    ("cause", "code", "reason"),
+    [
+        ("challenge_confirmed", 403, "phoenix_challenge_confirmed"),
+        ("account_http", 401, "phoenix_access_denied"),
+        ("account_challenge_pause", None, "phoenix_account_challenge_pause"),
+        ("account_http", 429, "phoenix_rate_limited"),
+        ("account_service_pause", None, "phoenix_account_service_pause"),
+    ],
+)
+def test_one_stop_keeps_publication_and_attempt_status_separate(
+    stored, cause, code, reason
+):
+    mod, start, _, path, _ = stored
+    original = path.read_bytes()
+    fetch = AsyncMock(side_effect=phoenix.PhoenixError(cause, code or 0))
+    result = start(fetch, at=LATER)
+    fetch.assert_awaited_once()
+    stored_status = load_status(mod.SOURCE_ID)
+    assert stored_status["http_status"] == 200
+    assert path.read_bytes() == original
+    for report in (result, stored_status):
+        assert report["serving_cached_dataset"]
+        assert report["fetched_at"] == OBSERVED.isoformat()
+        assert report["last_refresh_at"] == LATER.isoformat()
+        assert report["last_refresh_stop_reason"] == reason
+        assert report["last_refresh_http_status"] == code
+        assert report["slices"][0].get("http_status") == code
+        assert report["slices"][1].get("http_status") is None
+
+
+def test_single_denial_after_first_good_slice_is_attributed_to_the_right_read(stored):
+    mod, start, _, _, payload = stored
+    fetch = AsyncMock(side_effect=[payload, phoenix.PhoenixError("account_http", 403)])
+    result = start(fetch, at=LATER)
+    assert fetch.await_count == 2 and result["state"] == "partial"
+    for report in (result, load_status(mod.SOURCE_ID)):
+        assert report["last_refresh_http_status"] == 403
+        assert report["slices"][0].get("http_status") is None
+        assert report["slices"][1].get("http_status") == 403
