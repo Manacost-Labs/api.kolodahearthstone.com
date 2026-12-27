@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
 
+from .bg_hero_values import validated_rows
 from .cards_index import card_label, cards_by_dbfid
 from . import phoenix_transport as phoenix
 from .hsreplay_bg_stats import BG_COMPOSITION_NAMES_API, _composition_names_from_text, _fetch_composition_names
@@ -124,31 +125,10 @@ async def fetch_hero_index(
     url = _heroes_url(duos=duos, mmr=mmr, time_range=time_range)
     payload = await _fetch_json(url, cache_key=f"bg:heroes:index:{'duos' if duos else 'solo'}:{mmr}:{time_range}")
     if phoenix.enabled():
-        _check_index_input(payload, duos=duos, mmr=mmr, period=time_range)
-    rows = payload.get("data") if isinstance(payload.get("data"), list) else []
+        rows = validated_rows(payload, duos=duos, mmr=mmr, period=time_range)
+    else:
+        rows = payload.get("data") if isinstance(payload.get("data"), list) else []
     return hero_index_rows(rows, duos=duos, mmr=mmr, time_range=time_range)
-
-
-def _check_index_input(payload: dict[str, Any], *, duos: bool, mmr: str, period: str) -> None:
-    expected = {
-        "mmr_percentile": mmr, "BattlegroundsMMRPercentile": mmr,
-        "time_range": period, "BattlegroundsTimeRange": period,
-        "mode": "duos" if duos else "solo",
-    }
-    for container in (payload, payload.get("metadata"), payload.get("meta")):
-        if not isinstance(container, dict):
-            continue
-        for scope in (container, container.get("filters"), container.get("params")):
-            if isinstance(scope, dict) and any(
-                scope[key] != value for key, value in expected.items() if key in scope
-            ):
-                raise ValueError("Unexpected Battlegrounds hero filters")
-    for row in payload.get("data") or []:
-        if not isinstance(row, dict) or type(row.get("hero_dbf_id")) is not int:
-            raise ValueError("Invalid Battlegrounds hero identity")
-        for field in ("avg_final_placement", "adjusted_avg_final_placement", "pick_rate"):
-            if isinstance(row.get(field), bool):
-                raise ValueError("Invalid Battlegrounds hero statistic")
 
 
 def hero_index_rows(

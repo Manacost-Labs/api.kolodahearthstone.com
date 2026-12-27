@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 from bs4 import BeautifulSoup
 
+from .bg_hero_values import placement_percentages, validated_rows
 from .cards_index import _load_raw_cards, cards_by_dbfid
 from .config import flaresolverr_url, request_timeout_seconds
 from .hsreplay_auth import hsreplay_cookies_for_fetch
@@ -101,15 +102,6 @@ def _pct(value: float | int | None) -> str | None:
     return f"{float(value):.2f}%"
 
 
-def _distribution_pct(value: float | int | None) -> str | None:
-    if value is None:
-        return None
-    parsed = float(value)
-    if abs(parsed) <= 1.0:
-        parsed *= 100.0
-    return f"{parsed:.2f}%"
-
-
 def _avg_placement(value: Any) -> str | None:
     if value is None:
         return None
@@ -184,17 +176,19 @@ def _json_rows_from_text(text: str) -> list[dict[str, Any]]:
 
 
 def parse_hsreplay_bg_hero_stats_text(text: str) -> dict[int, dict[str, Any]]:
+    return _index_rows(_json_rows_from_text(text))
+
+
+def _index_rows(rows: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
     out: dict[int, dict[str, Any]] = {}
-    for row in _json_rows_from_text(text):
+    for row in rows:
         dbf_id = row.get("hero_dbf_id")
         if dbf_id is None:
             continue
         distribution = row.get("final_placement_distribution") or []
         if not isinstance(distribution, list):
             distribution = []
-        placement_distribution = [
-            pct for value in distribution if (pct := _distribution_pct(value)) is not None
-        ]
+        placement_distribution = [f"{pct:.2f}%" for pct in placement_percentages(distribution)]
         out[int(dbf_id)] = {
             "hero_dbf_id": int(dbf_id),
             "placement_distribution": placement_distribution,
@@ -322,9 +316,14 @@ async def fetch_hsreplay_battlegrounds_heroes(source: Source) -> dict[str, Any]:
             source_id=source.id,
             cache_key="bg:heroes:TOP_50_PERCENT:CURRENT_BATTLEGROUNDS_PATCH",
         )
-        stats_by_dbf = parse_hsreplay_bg_hero_stats_text(
-            json.dumps(stats_payload, ensure_ascii=False)
-        )
+        if phoenix.enabled():
+            stats_by_dbf = _index_rows(validated_rows(
+                stats_payload, duos=False, mmr="TOP_50_PERCENT", period="CURRENT_BATTLEGROUNDS_PATCH",
+            ))
+        else:
+            stats_by_dbf = parse_hsreplay_bg_hero_stats_text(
+                json.dumps(stats_payload, ensure_ascii=False)
+            )
         if len(stats_by_dbf) < 30:
             raise RuntimeError(
                 f"HSReplay Battlegrounds heroes API returned only {len(stats_by_dbf)} rows"
