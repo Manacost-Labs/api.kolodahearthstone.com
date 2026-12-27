@@ -25,6 +25,7 @@ _TIME_SENSITIVE_HSGURU_PATHS = frozenset({
     "/v1/hsguru/matchups/slices",
     "/v1/hsguru/mulligan",
     "/v1/hsguru/mulligan/slices",
+    "/v1/hsguru/mulligan/history",
 })
 # A handler sets this on a degraded body (e.g. optional enrichment failed) so
 # the revision ETag never pins it; the header itself is not sent to clients.

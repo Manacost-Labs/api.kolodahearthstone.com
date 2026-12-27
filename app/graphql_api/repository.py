@@ -886,8 +886,12 @@ class PostgresGraphQLRepository:
             "SELECT * FROM analytics.hsguru_stat_snapshots WHERE id = %(id)s",
             {"id": target["latest_snapshot_id"]},
         )
-        if not snapshot:
-            return None
+        if (
+            not snapshot
+            or snapshot.get("target_id") != target["id"]
+            or snapshot.get("kind") != kind
+        ):
+            raise RepositoryUnavailable("Inconsistent HSGuru statistics publication")
         table, order = (
             ("hsguru_mulligan_cards", "position")
             if kind == "cards"

@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import threading
 from copy import deepcopy
-from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
 
-from .. import config, phoenix_transport as phoenix
+from .. import phoenix_transport as phoenix
 from ..hsguru_decks import is_patch_period
 from ..hsguru_meta_matrix import (
     CATALOG_PERIODS,
@@ -17,46 +15,13 @@ from ..hsguru_meta_matrix import (
     PERIODS,
     SOURCE_ID,
     matrix_slice_cadence_hours,
-    valid_published_matrix,
+    matrix_publication,
 )
 from ..storage import load_dataset
 from .models import ApiMeta, timestamp_is_stale
 
 router = APIRouter(prefix="/v1/hsguru", tags=["v1-hsguru"])
 ANALYSIS_SOURCE_ID = "hsguru_archetype_analysis"
-
-_matrix_lock = threading.Lock()
-_matrix_cache: tuple[tuple, dict[str, Any]] | None = None
-
-
-def _matrix_revision() -> tuple:
-    path = config.data_dir() / "datasets" / f"{SOURCE_ID}.json"
-    s = path.stat()
-    return path, s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
-
-
-def matrix_publication() -> tuple[tuple, dict[str, Any]] | None:
-    """Share one validated snapshot. Never cache status, age, or response objects."""
-    global _matrix_cache
-    if not config.source_operationally_enabled(SOURCE_ID):
-        return None
-    with _matrix_lock:
-        try:
-            for _ in range(2):
-                revision = _matrix_revision()
-                if _matrix_cache is not None and _matrix_cache[0] == revision:
-                    return _matrix_cache
-                _matrix_cache = None
-                data = load_dataset(SOURCE_ID)
-                if not valid_published_matrix(data, now=datetime.now(UTC)):
-                    return None
-                if _matrix_revision() == revision:
-                    _matrix_cache = revision, data
-                    return _matrix_cache
-        except (OSError, ValueError, RecursionError):
-            _matrix_cache = None
-    return None
-
 
 def _published_matrix() -> dict[str, Any] | None:
     if not phoenix.enabled():

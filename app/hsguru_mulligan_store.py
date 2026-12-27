@@ -596,7 +596,7 @@ def subject_targets(
         for row in conn.execute(
             f"""
             SELECT t.kind, t.subject_type, t.format, t.archetype, t.deck_id, t.rank,
-                   t.period, t.coin, t.opponent_class, t.active, t.state,
+                   t.period, t.coin, t.opponent_class, t.active, t.state, t.tier,
                    t.last_success_at, t.last_changed_at, t.last_games,
                    t.latest_snapshot_id
             FROM {TARGETS} AS t

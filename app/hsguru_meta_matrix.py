@@ -6,6 +6,7 @@ import logging
 import math
 import os
 import re
+import threading
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass
@@ -16,7 +17,7 @@ from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urljoin, urlpars
 
 from bs4 import BeautifulSoup
 
-from . import phoenix_transport as phoenix
+from . import config, phoenix_transport as phoenix
 from .config import hsguru_current_patch_period
 from .firecrawl_backend import FirecrawlScrape, scrape_source_with_options
 from .hsguru_auth import hsguru_firecrawl_headers
@@ -455,6 +456,39 @@ def validated_published_slice(item: dict[str, Any] | None, spec: SliceSpec) -> b
         and _checkpoint_matrix_slice_is_valid(item, spec)
         and not item["quality"].get("serving_cached_slice")
     )
+
+
+_matrix_lock = threading.Lock()
+_matrix_cache: tuple[tuple, dict[str, Any]] | None = None
+
+
+def _matrix_revision() -> tuple:
+    path = config.data_dir() / "datasets" / f"{SOURCE_ID}.json"
+    s = path.stat()
+    return path, s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
+
+def matrix_publication() -> tuple[tuple, dict[str, Any]] | None:
+    """Share one validated snapshot. Never cache status, age, or response objects."""
+    global _matrix_cache
+    if not config.source_operationally_enabled(SOURCE_ID):
+        return None
+    with _matrix_lock:
+        try:
+            for _ in range(2):
+                revision = _matrix_revision()
+                if _matrix_cache is not None and _matrix_cache[0] == revision:
+                    return _matrix_cache
+                _matrix_cache = None
+                data = load_dataset(SOURCE_ID)
+                if not valid_published_matrix(data, now=datetime.now(UTC)):
+                    return None
+                if _matrix_revision() == revision:
+                    _matrix_cache = revision, data
+                    return _matrix_cache
+        except (OSError, ValueError, RecursionError):
+            _matrix_cache = None
+    return None
 
 
 def valid_published_matrix(

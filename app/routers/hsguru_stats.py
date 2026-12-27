@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
@@ -69,6 +70,8 @@ def _subject(
             status_code=422, detail="Pass exactly one of archetype or deck_id"
         )
     if archetype is not None:
+        if not archetype.strip():
+            raise HTTPException(status_code=422, detail="archetype cannot be blank")
         if format_name is None:
             raise HTTPException(
                 status_code=422, detail="format is required with archetype"
@@ -77,15 +80,29 @@ def _subject(
     return "deck", None, deck_id
 
 
-def _period(period: str) -> str:
+async def _period(period: str) -> str:
+    period = period.strip()
+    if not period:
+        raise HTTPException(status_code=422, detail="period cannot be blank")
     if period != "current":
         return period
-    resolved = current_period()
+    resolved = await asyncio.to_thread(current_period)
     if not resolved:
         raise HTTPException(
             status_code=503, detail="The current HSGuru period is not known yet"
         )
     return resolved
+
+
+async def _read_stored(read: Any, *args: Any, **kwargs: Any) -> Any:
+    try:
+        return await asyncio.to_thread(read, *args, **kwargs)
+    except (sqlite3.Error, OSError):
+        raise HTTPException(
+            status_code=503,
+            detail="HSGuru statistics are temporarily unavailable",
+            headers={"Cache-Control": "no-store", "Retry-After": "30"},
+        ) from None
 
 
 def _meta(*, fetched_at: str | None, stale: bool, count: int) -> dict[str, Any]:
@@ -108,7 +125,7 @@ def _not_collected() -> HTTPException:
 
 
 async def _statistics(selector: Selector, **filters: int) -> dict[str, Any]:
-    data = await asyncio.to_thread(get_statistics, selector, **filters)
+    data = await _read_stored(get_statistics, selector, **filters)
     if data is None:
         raise _not_collected()
     return {
@@ -141,7 +158,7 @@ async def hsguru_mulligan(
         archetype=name,
         deck_id=deck,
         rank=rank,
-        period=_period(period),
+        period=await _period(period),
         coin=coin,
         opponent_class=opponent_class,
     )
@@ -169,7 +186,7 @@ async def hsguru_class_matchups(
         archetype=name,
         deck_id=deck,
         rank=rank,
-        period=_period(period),
+        period=await _period(period),
         coin=coin,
     )
     return await _statistics(selector)
@@ -200,17 +217,17 @@ async def hsguru_mulligan_history(
         archetype=name,
         deck_id=deck,
         rank=rank,
-        period=_period(period),
+        period=await _period(period),
         coin=coin,
         opponent_class=opponent_class,
     )
-    data = await asyncio.to_thread(get_history, selector, card=card, limit=limit)
+    data = await _read_stored(get_history, selector, card=card, limit=limit)
     if data is None:
         raise _not_collected()
     return {
         "data": data,
         "meta": _meta(
-            fetched_at=data["checked_at"], stale=False, count=len(data["points"])
+            fetched_at=data["checked_at"], stale=data["stale"], count=len(data["points"])
         ),
     }
 
@@ -227,7 +244,9 @@ async def hsguru_mulligan_slices(
         raise HTTPException(
             status_code=422, detail="Pass exactly one of archetype or deck_id"
         )
-    rows = await asyncio.to_thread(
+    if archetype is not None and not archetype.strip():
+        raise HTTPException(status_code=422, detail="archetype cannot be blank")
+    rows = await _read_stored(
         list_slices,
         subject_type="archetype" if archetype is not None else "deck",
         format_name=format_name,
@@ -239,7 +258,7 @@ async def hsguru_mulligan_slices(
     )
     return {
         "data": rows,
-        "meta": _meta(fetched_at=newest, stale=not rows, count=len(rows)),
+        "meta": _meta(fetched_at=newest, stale=all(row["stale"] for row in rows), count=len(rows)),
     }
 
 
@@ -249,7 +268,7 @@ async def hsguru_mulligan_coverage(
 ) -> dict[str, Any]:
     """Collection coverage by subject, kind and tier, plus the recent refresh runs."""
 
-    report = await asyncio.to_thread(coverage_report, runs=runs)
+    report = await _read_stored(coverage_report, runs=runs)
     newest = next(
         (run["finished_at"] for run in report["runs"] if run.get("finished_at")), None
     )

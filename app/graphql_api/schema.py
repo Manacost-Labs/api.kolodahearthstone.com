@@ -514,6 +514,11 @@ async def _hsguru_statistics(
     resolved_period = _normalize_text(period, "period", 64)
     if resolved_period == "current":
         resolved_period = await asyncio.to_thread(current_period)
+        if not resolved_period:
+            raise GraphQLError(
+                "The current HSGuru period is temporarily unavailable",
+                extensions={"code": "SERVICE_UNAVAILABLE"},
+            )
     if not resolved_period:
         raise _validation_error("period is required")
     found = await _call_repository(

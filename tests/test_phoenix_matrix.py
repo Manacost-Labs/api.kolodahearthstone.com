@@ -450,7 +450,7 @@ def test_invalid_publication_details_are_not_reusable(damage):
 
 
 @pytest.fixture
-def matrix_views(isolated_matrix):
+def matrix_views(isolated_matrix, monkeypatch):
     import json
     from app import storage
     from app.routers import hsguru_meta as api
@@ -458,6 +458,9 @@ def matrix_views(isolated_matrix):
     dataset = matrix.load_dataset(matrix.SOURCE_ID)
     path = storage.dataset_path(matrix.SOURCE_ID)
     path.write_text(json.dumps(dataset))
+    # The acquisition fixture supplies a static document. Readers must
+    # exercise the physical replacements in the temporary publication.
+    monkeypatch.setattr(matrix, "load_dataset", storage.load_dataset)
     assert matrix.phoenix.enabled()
 
     def meta():
@@ -475,11 +478,10 @@ def matrix_views(isolated_matrix):
 
 def test_meta_and_archetypes_recheck_status_without_reloading_rows(matrix_views, monkeypatch):
     from app import storage
-    from app.routers import hsguru_meta as api
 
     path, meta, catalog = matrix_views
-    load = Mock(wraps=api.load_dataset)
-    monkeypatch.setattr(api, "load_dataset", load)
+    load = Mock(wraps=matrix.load_dataset)
+    monkeypatch.setattr(matrix, "load_dataset", load)
     sid = matrix.SOURCE_ID
     good = {
         "source_id": sid, "state": "ok", "last_refresh_state": "ok",
@@ -542,17 +544,16 @@ def test_readers_do_not_reuse_invalidated_generation(matrix_views):
 def test_concurrent_matrix_readers_share_one_parse(matrix_views, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     import time
-    from app.routers import hsguru_meta as api
 
     _, meta, catalog = matrix_views
-    real = api.load_dataset
+    real = matrix.load_dataset
 
     def slow(*args):
         time.sleep(0.01)
         return real(*args)
 
     load = Mock(side_effect=slow)
-    monkeypatch.setattr(api, "load_dataset", load)
+    monkeypatch.setattr(matrix, "load_dataset", load)
     with ThreadPoolExecutor(max_workers=6) as pool:
         results = list(pool.map(lambda fn: fn()["meta"]["count"], [meta, catalog] * 3))
     assert results == [1, 2] * 3
@@ -638,3 +639,32 @@ def test_matrix_readers_respect_a_disabled_source(matrix_views, monkeypatch):
         with pytest.raises(HTTPException) as exc:
             endpoint()
         assert exc.value.status_code == 503
+
+
+def test_period_resolution_shares_current_validated_generation(
+    matrix_views, monkeypatch
+):
+    import json
+    from app import hsguru_mulligan as m
+    from app.routers import hsguru_meta as api
+
+    path, meta, catalog = matrix_views
+    data = json.loads(path.read_text())
+    expected = data["data"]["structured"]["current_catalog"]["criteria"]["period"]
+    read = Mock(wraps=matrix.load_dataset)
+    for module in (api, matrix, m):
+        monkeypatch.setattr(module, "load_dataset", read)
+    assert m.current_period() == expected
+    meta()
+    catalog()
+    assert m.current_period() == expected
+    assert read.call_count == 1
+
+    # An intact period string in a structurally broken matrix is not evidence.
+    data["data"]["structured"]["slices"] = []
+    path.write_text(json.dumps(data))
+    assert m.current_period() is None
+    path.write_text("{")
+    assert m.current_period() is None
+    path.unlink()
+    assert m.current_period() is None

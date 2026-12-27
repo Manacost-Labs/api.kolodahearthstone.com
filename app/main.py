@@ -1380,7 +1380,7 @@ def get_dataset(source_id: str, response: Response, request: Request) -> dict | 
     if source_id == "hsguru_meta_matrix" and phoenix_transport.enabled():
         from .parser_control import resolve_public_dataset
         from .public_cache import PUBLIC_CACHE_CONTROL, _etag_matches, build_etag
-        from .routers.hsguru_meta import matrix_publication
+        from .hsguru_meta_matrix import matrix_publication
 
         current = matrix_publication()
         if current is None:

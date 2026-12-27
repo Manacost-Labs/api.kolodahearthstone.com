@@ -1161,3 +1161,157 @@ def test_explicit_nonpositive_page_limit_never_expands_to_a_full_run(isolated):
         result = _refresh(calls=calls, max_pages=limit)
         assert not calls and not result["published"] and result["attempted"] == 0
         assert result["stop_reason"] == "page_budget"
+
+
+def test_existing_read_uses_one_readonly_snapshot(client, monkeypatch):
+    monkeypatch.setattr(
+        mulligan, "init_db", lambda: pytest.fail("schema bootstrap on hot read")
+    )
+
+    def inspect(conn):
+        assert conn.in_transaction
+        assert conn.execute("PRAGMA query_only").fetchone()[0] == 1
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            conn.execute(f"DELETE FROM {store.TARGETS} WHERE id=-100")
+        return conn.execute(f"SELECT count(*) FROM {store.TARGETS}").fetchone()[0]
+
+    assert mulligan._read(inspect) > 0
+    assert (
+        client.get(
+            "/v1/hsguru/mulligan/slices", params={"archetype": "Dragon Warrior"}
+        ).status_code
+        == 200
+    )
+
+
+def test_period_resolution_does_not_block_loop(client, monkeypatch):
+    from app.routers import hsguru_stats
+
+    def resolve():
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        return "black_empire"
+
+    monkeypatch.setattr(hsguru_stats, "current_period", resolve)
+    for name in ("mulligan", "class-matchups", "mulligan/history"):
+        assert client.get(
+            f"/v1/hsguru/{name}", params={"deck_id": 41919872}
+        ).status_code in (200, 404)
+
+
+@pytest.mark.parametrize("days,expected", [(0, False), (120, True), (-1, True)])
+def test_history_and_slice_freshness_follow_the_selected_target(
+    client, monkeypatch, days, expected
+):
+    monkeypatch.setattr(mulligan, "_now", lambda: NOW + timedelta(days=days))
+    params = {
+        "archetype": "Dragon Warrior",
+        "format": "standard",
+        "rank": "legend",
+        "period": "past_week",
+    }
+    for suffix in ("", "/history", "/slices"):
+        url = "/v1/hsguru/mulligan" + suffix
+        response = client.get(url, params=params, headers={"If-None-Match": "*"})
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json()["meta"]["stale"] is expected
+        if suffix == "/slices":
+            assert response.json()["data"]
+            assert all(
+                row["stale"] is expected and "tier" not in row
+                for row in response.json()["data"]
+            )
+
+
+@pytest.mark.parametrize("value", ["   ", "\t"])
+def test_empty_subject_and_period_are_validation_errors(client, value):
+    url = "/v1/hsguru/mulligan"
+    assert (
+        client.get(url, params={"archetype": value, "format": "standard"}).status_code
+        == 422
+    )
+    assert client.get(url + "/slices", params={"archetype": value}).status_code == 422
+    assert (
+        client.get(url, params={"deck_id": 41919872, "period": value}).status_code
+        == 422
+    )
+
+
+def test_mixed_snapshot_is_temporarily_unavailable_not_another_slice(
+    client, monkeypatch
+):
+    original = store.snapshot
+
+    def wrong(conn, snapshot_id):
+        row = original(conn, snapshot_id)
+        return {**row, "target_id": -1}
+
+    monkeypatch.setattr(store, "snapshot", wrong)
+    url = "/v1/hsguru/mulligan"
+    response = client.get(url, params={"deck_id": 41919872})
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert "rows" not in response.json()
+
+
+def test_database_unavailable_is_not_an_absent_slice(client, monkeypatch):
+    def busy(callback):
+        raise sqlite3.OperationalError("locked internal path")
+
+    monkeypatch.setattr(mulligan, "_read", busy)
+    for suffix in ("", "/history", "/slices", "/coverage"):
+        response = client.get(
+            "/v1/hsguru/mulligan" + suffix, params={"deck_id": 41919872}
+        )
+        assert response.status_code == 503
+        assert response.headers["cache-control"] == "no-store"
+        assert "internal" not in response.text
+
+
+@pytest.mark.parametrize("damage", ["target_id", "kind", "missing", "period"])
+def test_graphql_unavailable_data_is_distinct_from_unknown_selector(
+    monkeypatch, damage
+):
+    from unittest.mock import AsyncMock
+    from graphql import GraphQLError
+    from app.graphql_api.repository import PostgresGraphQLRepository
+    from app.graphql_api.schema import _hsguru_statistics
+
+    repository = PostgresGraphQLRepository()
+    target = dict(id=42, latest_snapshot_id=43, kind="cards")
+    snapshot = dict(id=43, target_id=42, kind="cards")
+    if damage == "period":
+        monkeypatch.setattr(mulligan, "current_period", lambda: None)
+    elif damage == "missing":
+        snapshot = None
+    else:
+        snapshot[damage] = -1 if damage == "target_id" else "matchups"
+
+    repository._fetch_one = AsyncMock(side_effect=[target, snapshot])
+    repository._fetch_all = AsyncMock(return_value=[])
+    info = SimpleNamespace(context=SimpleNamespace(repository=repository))
+    with pytest.raises(GraphQLError) as exc:
+        asyncio.run(
+            _hsguru_statistics(
+                info,
+                kind="cards",
+                archetype="Dragon Warrior",
+                deck_id=None,
+                format_name="standard",
+                rank="legend",
+                period="current" if damage == "period" else "past_week",
+                coin="any_player",
+                opponent_class="any",
+            )
+        )
+    assert exc.value.extensions == {"code": "SERVICE_UNAVAILABLE"}
+    repository._fetch_all.assert_not_called()
+
+
+def test_a_never_collected_filter_does_not_create_history(client):
+    response = client.get(
+        "/v1/hsguru/mulligan/history", params={"deck_id": 1616, "period": "past_week"}
+    )
+    assert response.status_code == 404
+    assert response.headers["cache-control"] == "no-store"

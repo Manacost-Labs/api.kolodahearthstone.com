@@ -49,7 +49,7 @@ from lxml import html as lxml_html
 from . import hsguru_mulligan_store as store
 from . import phoenix_transport as phoenix
 from .hsguru_publication import cached_observation
-from .db import get_db_connection, init_db
+from .db import get_db_connection, get_db_path, init_db
 from .hsguru_archetype_analysis import CLASS_KEYS, _count, _header, _number
 from .resource_locks import ResourceLocked, ResourceLockSet
 from .scrape_do_budget import economy_enabled
@@ -1371,9 +1371,15 @@ def estimate_plan(
 
 
 def _read(callback: Callable[[Any], Any]) -> Any:
-    init_db()
-    conn = get_db_connection()
+    """Read the target, snapshot and rows under one WAL snapshot without DDL."""
+    path = get_db_path()
+    if not path.exists():
+        init_db()
+    conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.0)
     try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only=ON")
+        conn.execute("BEGIN")
         return callback(conn)
     finally:
         conn.close()
@@ -1411,7 +1417,15 @@ class Selector:
 def current_period() -> str | None:
     """HSGuru's current window (the expansion) as the meta matrix resolved it."""
 
-    matrix = load_dataset(MATRIX_SOURCE_ID) or {}
+    if phoenix.enabled():
+        from .hsguru_meta_matrix import matrix_publication
+
+        current = matrix_publication()
+        if current is None:
+            return None
+        matrix = current[1]
+    else:
+        matrix = load_dataset(MATRIX_SOURCE_ID) or {}
     return _matrix_current_period(((matrix.get("data") or {}).get("structured")) or {})
 
 
@@ -1420,7 +1434,7 @@ def target_is_stale(target: Mapping[str, Any], now: datetime | None = None) -> b
     if checked is None or not target.get("active"):
         return True
     age_hours = ((now or _now()) - checked).total_seconds() / 3600
-    return age_hours > 2 * ttl_hours(target, economy=economy_enabled())
+    return age_hours < 0 or age_hours > 2 * ttl_hours(target, economy=economy_enabled())
 
 
 def _find(conn: Any, selector: Selector) -> dict[str, Any] | None:
@@ -1451,8 +1465,12 @@ def get_statistics(
         if target is None:
             return None
         snapshot_row = store.snapshot(conn, int(target["latest_snapshot_id"]))
-        if snapshot_row is None:
-            return None
+        if (
+            snapshot_row is None
+            or snapshot_row.get("target_id") != target["id"]
+            or snapshot_row.get("kind") != target["kind"]
+        ):
+            raise sqlite3.DataError("Inconsistent HSGuru statistics publication")
         return target, snapshot_row, store.snapshot_rows(conn, snapshot_row)
 
     found = _read(read)
@@ -1533,6 +1551,7 @@ def get_history(
         **_public_slice(target),
         "checked_at": target.get("last_success_at"),
         "points": points,
+        "stale": target_is_stale(target),
     }
 
 
@@ -1543,7 +1562,7 @@ def list_slices(
     archetype: str | None,
     deck_id: int | None,
 ) -> list[dict[str, Any]]:
-    return _read(
+    rows = _read(
         lambda conn: store.subject_targets(
             conn,
             subject_type=subject_type,
@@ -1552,6 +1571,11 @@ def list_slices(
             deck_id=deck_id,
         )
     )
+    now = _now()
+    for row in rows:
+        row["stale"] = target_is_stale(row, now)
+        row.pop("tier")
+    return rows
 
 
 def coverage_report(*, runs: int = 10) -> dict[str, Any]:
