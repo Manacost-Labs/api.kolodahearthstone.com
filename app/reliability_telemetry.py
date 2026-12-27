@@ -268,7 +268,9 @@ def classify_failure_reason(status: Mapping[str, object]) -> str:
     proxy_status = _bounded_http_status(
         status.get("last_refresh_proxy_status") or status.get("proxy_status")
     )
-    http_status = _bounded_http_status(status.get("http_status"))
+    http_status = _bounded_http_status(
+        status.get("last_refresh_http_status", status.get("http_status"))
+    )
 
     if "regression" in signal or "metric count dropped" in signal:
         return "regression"

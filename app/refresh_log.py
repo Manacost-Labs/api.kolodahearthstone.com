@@ -546,20 +546,21 @@ def complete_source_trace(
     started_monotonic: float,
     trace_id: str | None = None,
 ) -> None:
+    cached = status.get("serving_cached_dataset") is True
     log_action(
         "source.complete",
         level="info" if status.get("state") == SourceState.OK else "error",
         source_id=source_id,
         trace_id=trace_id or _current_trace_id.get(),
         state=status.get("state"),
-        backend=status.get("backend"),
+        backend=status.get("last_refresh_backend" if cached else "backend"),
         duration_ms=(time.monotonic() - started_monotonic) * 1000,
         error_type=status.get("error"),
         detail=status.get("detail"),
         tier=tier,
-        http_status=status.get("http_status"),
-        url=status.get("final_url"),
-        bytes_out=status.get("content_length"),
+        http_status=status.get("last_refresh_http_status" if cached else "http_status"),
+        url=None if cached else status.get("final_url"),
+        bytes_out=None if cached else status.get("content_length"),
     )
 
 

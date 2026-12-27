@@ -2436,6 +2436,128 @@ class StandardCardsPublicationApiTest(unittest.TestCase):
             self.assertNotIn("last_refresh_state", status)
             self.assertNotIn("last_refresh_error", status)
 
+    def test_denial_describes_the_attempt_without_replacing_publication_metadata(
+        self,
+    ) -> None:
+        from app import fetcher, storage
+        from app.dataset_publication_store import (
+            validate_and_publish_standard_cards_candidate,
+        )
+        from app.phoenix_transport import PhoenixError
+        from app.reliability_telemetry import (
+            classify_failure_reason,
+            classify_terminal_status,
+        )
+
+        with (
+            TemporaryDirectory() as directory,
+            patch.dict(os.environ, {"HS_API_DATA_DIR": directory}),
+        ):
+            store = DatasetPublicationStore(Path(directory))
+            source = SOURCE_BY_ID[STANDARD_CARDS_SOURCE_ID]
+            old = _dataset(
+                fetched_at=datetime.now(UTC) - timedelta(hours=5),
+                count=1180,
+                backend="hsreplay_cards_api",
+            )
+            old.update(
+                http_status=200,
+                used_residential_proxy=False,
+                transport_backend="proxyless_curl_cffi",
+            )
+            published = validate_and_publish_standard_cards_candidate(
+                source, old, store=store
+            )
+            self.assertTrue(published.accepted)
+            for reason, status, expected_code in (
+                ("challenge_confirmed", 403, 403),
+                ("paused", 429, None),
+            ):
+                with self.subTest(reason=reason):
+                    checked = datetime.now(UTC).isoformat()
+                    exc = PhoenixError(reason, status)
+                    reply = fetcher._record_phoenix_failure(source, checked, exc)
+                    self.assertEqual(reply["state"], "ok")
+                    self.assertEqual(reply["http_status"], 200)
+                    self.assertEqual(reply["backend"], old["backend"])
+                    self.assertEqual(
+                        reply["transport_backend"], old["transport_backend"]
+                    )
+                    self.assertEqual(reply["fetched_at"], old["fetched_at"])
+                    self.assertEqual(reply["content_length"], 1234)
+                    self.assertEqual(reply["rows_total"], 1180)
+                    self.assertEqual(reply["quality"]["cards"], 1180)
+                    self.assertTrue(reply["serving_cached_dataset"])
+                    self.assertTrue(reply["cached_after_failure"])
+                    self.assertFalse(reply["fresh_candidate_published"])
+                    self.assertIsNone(reply.get("error"))
+                    self.assertIsNone(reply.get("stop_reason"))
+                    self.assertEqual(reply["last_refresh_at"], checked)
+                    self.assertEqual(reply["last_refresh_state"], "fetch_error")
+                    self.assertEqual(
+                        reply["last_refresh_stop_reason"], f"phoenix_{reason}"
+                    )
+                    self.assertEqual(reply["last_refresh_backend"], "phoenix")
+                    self.assertEqual(reply["last_refresh_transport_backend"], "phoenix")
+                    self.assertEqual(reply["last_refresh_http_status"], expected_code)
+                    self.assertEqual(
+                        reply["last_refresh_failure_reason_code"],
+                        reply["failure_reason_code"],
+                    )
+                    self.assertEqual(classify_terminal_status(reply), "lkg_served")
+                    self.assertEqual(
+                        classify_failure_reason(reply), reply["failure_reason_code"]
+                    )
+                    self.assertEqual(storage.load_status(source.id), reply)
+                    self.assertEqual(
+                        store.current_dataset_version(source.id),
+                        published.dataset_version,
+                    )
+                    self.assertEqual(store.read_published_unbounded(source.id), old)
+                    self.assertTrue(store.read_published(source.id).stale)
+
+    def test_reconciled_lkg_does_not_invent_http_or_copy_failed_quality(self) -> None:
+        from app.dataset_publication_store import (
+            validate_and_publish_standard_cards_candidate,
+        )
+
+        with (
+            TemporaryDirectory() as directory,
+            patch.dict(os.environ, {"HS_API_DATA_DIR": directory}),
+        ):
+            store = DatasetPublicationStore(Path(directory))
+            source = SOURCE_BY_ID[STANDARD_CARDS_SOURCE_ID]
+            old = _dataset(
+                fetched_at=datetime.now(UTC) - timedelta(minutes=5), count=600
+            )
+            published = validate_and_publish_standard_cards_candidate(
+                source, old, store=store
+            )
+            self.assertTrue(published.accepted)
+            reply = store.reconcile_current_publication(
+                source.id,
+                candidate_dataset_version=None,
+                expected_dataset_version=None,
+                status={
+                    "state": "quality_error",
+                    "backend": "phoenix",
+                    "source_id": source.id,
+                    "fetched_at": datetime.now(UTC).isoformat(),
+                    "http_status": 403,
+                    "quality": {"rows_total": 3},
+                    "rows_total": 3,
+                    "retrieval_complete": False,
+                    "detail": "Rejected partial candidate",
+                },
+            ).status
+            self.assertIsNone(reply.get("http_status"))
+            self.assertEqual(reply["last_refresh_http_status"], 403)
+            self.assertEqual(reply["last_refresh_quality"], {"rows_total": 3})
+            self.assertEqual(reply["rows_total"], 600)
+            self.assertEqual(reply["quality"]["cards"], 600)
+            self.assertNotEqual(reply.get("retrieval_complete"), False)
+            self.assertEqual(reply["last_refresh_error"], "Rejected partial candidate")
+
     def test_delayed_accepted_reconciliation_preserves_newer_rejection_provenance(
         self,
     ) -> None:

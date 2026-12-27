@@ -125,6 +125,34 @@ def test_public_page_keeps_one_route(source, mode, local, monkeypatch):
     assert status["stop_reason"] == "phoenix_paused"
 
 
+@pytest.mark.parametrize(
+    "bad_clock", [None, "", "garbage", "2999-01-01T00:00:00+00:00", "2026-01-01"]
+)
+def test_cache_never_inherits_a_failed_attempt_time(local, monkeypatch, bad_clock):
+    publication = {
+        "backend": "hsreplay_cards_api",
+        "http_status": 200,
+        "fetched_at": bad_clock,
+        "data": {"structured": {"type": "streamer_decks", "rows": [{}]}},
+    }
+    monkeypatch.setattr(
+        parser_control, "load_resolved_public_dataset", lambda _: publication
+    )
+    monkeypatch.setattr(
+        fetcher,
+        "validate_existing_publication_for_serving",
+        lambda *a, **kw: publish_gate.PublishGateResult(True, "", {}),
+    )
+    monkeypatch.setattr(fetcher, "quality_metrics", lambda *a: {})
+    status = _fetch()
+    assert status.get("serving_cached_dataset") is True
+    assert status["fetched_at"] is None and status["last_refresh_at"]
+    assert status["last_refresh_http_status"] is None
+    assert status["last_refresh_backend"] == "phoenix"
+    assert status["http_status"] == 200
+    _exclusive_failure(local)
+
+
 def test_recovery_keeps_publication_and_distinct_attempt_time(local, monkeypatch):
     publication = {
         "backend": "scrape_do",

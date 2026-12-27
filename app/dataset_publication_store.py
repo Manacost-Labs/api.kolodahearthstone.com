@@ -226,6 +226,84 @@ def _dataset_age_hours(
     return age_hours
 
 
+def _attach_served_snapshot(
+    payload: dict[str, Any],
+    dataset: Mapping[str, Any],
+    attempt: Mapping[str, Any] | None,
+) -> None:
+    """Keep the saved publication and the last request in distinct fields."""
+    from .scrapers.quality import quality_metrics
+    from .sources import SOURCE_BY_ID
+
+    for key in (
+        "http_status",
+        "backend",
+        "transport_backend",
+        "used_residential_proxy",
+        "content_length",
+    ):
+        payload[key] = dataset.get(key)
+    for key in (
+        "stop_reason",
+        "error",
+        "quality",
+        "failure_class",
+        "rows_total",
+        "quality_score",
+        "metric_availability_score",
+        "retrieval_completeness_score",
+        "retrieval_complete",
+    ):
+        payload.pop(key, None)
+    if attempt is not None:
+        payload["cached_after_failure"] = True
+        payload["fresh_candidate_published"] = False
+        observed = attempt.get("http_status")
+        payload["last_refresh_http_status"] = (
+            observed if type(observed) is int and 100 <= observed <= 599 else None
+        )
+        for key in (
+            "backend",
+            "transport_backend",
+            "stop_reason",
+            "failure_class",
+            "failure_reason_code",
+            "quality",
+        ):
+            if attempt.get(key) is not None:
+                payload[f"last_refresh_{key}"] = attempt[key]
+    else:
+        # A writer with an older generation has no authority over the winner.
+        payload.pop("failure_reason_code", None)
+        payload.pop("detail", None)
+
+    try:
+        quality = quality_metrics(
+            SOURCE_BY_ID[STANDARD_CARDS_SOURCE_ID], dataset["data"]
+        )
+    except (
+        ValueError,
+        TypeError,
+        LookupError,
+        ArithmeticError,
+        AttributeError,
+        RuntimeError,
+    ) as exc:
+        # Failure to project optional diagnostics must not hide a valid snapshot.
+        payload["cached_quality_error"] = type(exc).__name__
+        return
+    payload["quality"] = quality
+    for key in (
+        "rows_total",
+        "quality_score",
+        "metric_availability_score",
+        "retrieval_completeness_score",
+        "retrieval_complete",
+    ):
+        if key in quality:
+            payload[key] = quality[key]
+
+
 def _durable_write_json(path: Path, payload: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
@@ -1171,6 +1249,8 @@ class DatasetPublicationStore:
                 ):
                     payload.pop(key, None)
 
+            if not preserved_winner_status and (refresh_failed or superseded):
+                _attach_served_snapshot(payload, dataset, status if refresh_failed else None)
             if not preserved_winner_status and refresh_failed:
                 payload.update(
                     {

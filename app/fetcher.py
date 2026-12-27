@@ -281,9 +281,7 @@ def _terminal_ai_reason_code(status: dict[str, Any]) -> str:
         or status.get("failure_class")
         or ""
     ).casefold()
-    raw_http_status = status.get("last_refresh_http_status") or status.get(
-        "http_status"
-    )
+    raw_http_status = status.get("last_refresh_http_status", status.get("http_status"))
     try:
         http_status = int(raw_http_status)
     except (TypeError, ValueError):
@@ -889,7 +887,7 @@ def _status_payload(
     source: Source,
     state: str,
     *,
-    fetched_at: str,
+    fetched_at: str | None,
     http_status: int | None = None,
     final_url: str | None = None,
     error: str | None = None,
@@ -1095,7 +1093,19 @@ def _preserve_cached_ok_status(source: Source, failed_status: dict[str, Any]) ->
         )
         return None
 
-    cached_at = str(dataset.get("fetched_at") or failed_status.get("fetched_at") or now_iso())
+    # The current attempt says nothing about when the prior snapshot was read.
+    cached_at = dataset.get("fetched_at")
+    age_hours = None
+    try:
+        if not isinstance(cached_at, str):
+            raise TypeError("missing timestamp")
+        stamp = datetime.fromisoformat(cached_at.replace("Z", "+00:00"))
+        now = datetime.now(UTC)
+        if stamp.tzinfo is None or stamp > now:
+            raise ValueError("invalid timestamp")
+        age_hours = round((now - stamp).total_seconds() / 3600, 2)
+    except (TypeError, ValueError, OverflowError):
+        cached_at = None
     transport_backend = _sanitize_transport_backend(dataset.get("transport_backend"))
     cached_proxy_usage = dataset.get("used_residential_proxy")
     used_residential_proxy = (
@@ -1157,8 +1167,10 @@ def _preserve_cached_ok_status(source: Source, failed_status: dict[str, Any]) ->
         status["last_refresh_stop_reason"] = failed_status["stop_reason"]
     if failed_status.get("empty_window_verified") is True:
         status["last_refresh_empty_window_verified"] = True
-    if isinstance(failed_status.get("http_status"), int):
-        status["last_refresh_http_status"] = failed_status["http_status"]
+    http_status = failed_status.get("http_status")
+    status["last_refresh_http_status"] = (
+        http_status if type(http_status) is int and 100 <= http_status <= 599 else None
+    )
     if failed_status.get("backend"):
         status["last_refresh_backend"] = failed_status["backend"]
     if failed_status.get("transport_backend"):
@@ -1170,6 +1182,7 @@ def _preserve_cached_ok_status(source: Source, failed_status: dict[str, Any]) ->
     failure_reason = str(failed_status.get("failure_reason_code") or "").strip()
     if failure_reason in FAILURE_REASONS:
         status["failure_reason_code"] = failure_reason
+        status["last_refresh_failure_reason_code"] = failure_reason
     upstream_state = failed_status.get("upstream_state")
     if upstream_state in {"upstream_publication_pending", "upstream_processing"}:
         status["upstream_state"] = upstream_state
@@ -1189,16 +1202,8 @@ def _preserve_cached_ok_status(source: Source, failed_status: dict[str, Any]) ->
         evidence = failed_status.get(evidence_key)
         if isinstance(evidence, dict):
             status[f"last_refresh_{evidence_key}"] = dict(evidence)
-    try:
-        cached_dt = datetime.fromisoformat(cached_at.replace("Z", "+00:00"))
-        if cached_dt.tzinfo is None:
-            cached_dt = cached_dt.replace(tzinfo=UTC)
-        status["cached_dataset_age_hours"] = round(
-            max(0.0, (datetime.now(UTC) - cached_dt).total_seconds() / 3600),
-            2,
-        )
-    except ValueError:
-        pass
+    if age_hours is not None:
+        status["cached_dataset_age_hours"] = age_hours
     save_status(source.id, status)
     log_action(
         "dataset.preserve_previous_good",
