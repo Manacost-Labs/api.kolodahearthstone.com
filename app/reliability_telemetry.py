@@ -12,6 +12,7 @@ import math
 import sqlite3
 import threading
 from collections.abc import Iterable, Mapping
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
@@ -159,10 +160,23 @@ def canonical_scrape_cohort_hash() -> str | None:
 
 
 def reliability_cache_revision(*, path: Path | None = None) -> str:
-    """Return a cheap revision that changes for SQLite or WAL writes."""
+    """Track committed attempts even when SQLite reuses pages within one tick."""
 
     resolved_path = path or telemetry_db_path()
     fingerprints: list[str] = []
+    # The attempt log is append-only. MAX(rowid) reads its last key without
+    # scanning the history and includes committed, uncheckpointed WAL rows.
+    # This must not call _connect(), which can create an empty store.
+    try:
+        uri = f"{resolved_path.absolute().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.05)) as db:
+            last = db.execute("SELECT MAX(rowid) FROM source_attempts").fetchone()[0]
+        if last is not None:
+            fingerprints.append(f"attempt:{last}")
+    except (OSError, sqlite3.Error):
+        # Missing, busy or older stores still have a best-effort file revision.
+        pass
+    # Keep file identities too, for replacements and in-place AI review updates.
     for candidate in (
         resolved_path,
         Path(f"{resolved_path}-wal"),
@@ -171,7 +185,9 @@ def reliability_cache_revision(*, path: Path | None = None) -> str:
             stat = candidate.stat()
         except OSError:
             continue
-        fingerprints.append(f"{candidate.name}:{stat.st_mtime_ns}:{stat.st_size}")
+        fingerprints.append(
+            f"{candidate.name}:{stat.st_ino}:{stat.st_mtime_ns}:{stat.st_ctime_ns}:{stat.st_size}"
+        )
     return "|".join(fingerprints) or "not-collected"
 
 

@@ -2544,3 +2544,52 @@ def test_serial_browser_phase_keeps_completed_results_after_one_source_raises() 
         "serial-source-2",
     ]
     assert [result["state"] for result in results] == ["ok", "fetch_error", "ok"]
+
+
+@pytest.mark.parametrize("open_reader", [False, True])
+def test_cache_revision_distinguishes_appends_with_identical_file_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_reader: bool
+) -> None:
+    now = datetime(2026, 8, 11, 12, 0, tzinfo=UTC)
+    path = tmp_path / "report #1?.sqlite3"
+    assert record_terminal_results("a", [_status("source")], finished_at=now, path=path) == 1
+    reader = sqlite3.connect(path) if open_reader else None
+    try:
+        if reader is not None:
+            reader.execute("BEGIN")
+            assert reader.execute("SELECT COUNT(*) FROM source_attempts").fetchone() == (1,)
+        # Reproduce two commits during a single filesystem clock tick. Also
+        # freeze the WAL metadata so a growing sidecar cannot mask the bug.
+        stat = Path.stat
+        files = {path, Path(f"{path}-wal")}
+        frozen = {f: stat(f) if f.exists() else None for f in files}
+
+        def same_metadata(p: Path, *args, **kwargs):
+            if p not in frozen:
+                return stat(p, *args, **kwargs)
+            if frozen[p] is None:
+                raise FileNotFoundError(p)
+            return frozen[p]
+
+        monkeypatch.setattr(Path, "stat", same_metadata)
+        first = reliability_cache_revision(path=path)
+        assert first == reliability_cache_revision(path=path)
+        assert record_terminal_results("b", [_status("source")], finished_at=now, path=path) == 1
+        second = reliability_cache_revision(path=path)
+        assert second != first
+        assert second == reliability_cache_revision(path=path)
+        if reader is not None:
+            assert reader.execute("SELECT COUNT(*) FROM source_attempts").fetchone() == (1,)
+    finally:
+        if reader is not None:
+            reader.close()
+
+
+def test_cache_revision_neither_initializes_nor_repairs_missing_telemetry(tmp_path: Path) -> None:
+    path = tmp_path / "absent" / "report.sqlite3"
+    assert reliability_cache_revision(path=path) == "not-collected"
+    assert not path.parent.exists()
+    path.parent.mkdir()
+    path.write_bytes(b"not a database")
+    assert reliability_cache_revision(path=path) != "not-collected"
+    assert path.read_bytes() == b"not a database"
