@@ -88,6 +88,7 @@ STOP_REASONS = CHALLENGES | account_pause.LOCAL_REASONS | frozenset(
     {
         "access_denied",
         "account_transport",
+        "health_unavailable",
         "paused",
         "daily_limit",
         "browser_error",
@@ -99,7 +100,7 @@ STOP_REASONS = CHALLENGES | account_pause.LOCAL_REASONS | frozenset(
 
 
 _LOCAL_HOLDS = account_pause.LOCAL_REASONS | {
-    "paused", "daily_limit", "overloaded", "batch_paused"
+    "paused", "daily_limit", "overloaded", "batch_paused", "health_unavailable"
 }
 _ACCESS_PAUSES = CHALLENGES | {"access_denied"}
 
@@ -178,6 +179,7 @@ _BATCH_FAILURES = {
     "phoenix_account_challenge_pause": "access_blocked",
     "phoenix_account_busy": "unavailable",
     "phoenix_account_gate_unavailable": "unavailable",
+    "phoenix_health_unavailable": "unavailable",
     "phoenix_account_rate_pause": "rate_limited",
     "phoenix_account_service_pause": "upstream_5xx",
     "phoenix_paused": "rate_limited",
@@ -302,7 +304,10 @@ def _exchange(options: dict) -> dict:
     if len(wire) > 16384:
         raise PhoenixError("request_too_large")
     with socket.socket(socket.AF_UNIX) as sock:
-        sock.settimeout(options["timeout_ms"] / 1000 + 2)
+        # The health handler allows three seconds for a browser readiness check.
+        sock.settimeout(
+            4.0 if options == {"health": True} else options["timeout_ms"] / 1000 + 2
+        )
         sock.connect(os.environ["HS_PHOENIX_SOCKET"])
         sock.sendall(wire)
         with sock.makefile("rb") as stream, gzip.GzipFile(fileobj=stream) as gz:
@@ -354,6 +359,59 @@ def _remember_pause(host: str, delay: object, reason: str) -> str | None:
     return str(delay)
 
 
+def known_public_hold(url: str) -> PhoenixError | None:
+    """Read the process-local copy of a public site's cooldown, without I/O."""
+    if not supports(url):
+        return None
+    host = (urlsplit(url).hostname or "").removeprefix("www.")
+    if pending := _paused(host):
+        cause, remaining = pending
+        return PhoenixError("paused", pause_reason=cause, retry_after=remaining)
+    return None
+
+
+def shared_public_hold(url: str) -> PhoenixError | None:
+    """Consult only the private health socket before a separate page collector."""
+    if not supports(url):
+        return None
+    if pending := known_public_hold(url):
+        return pending
+    host = (urlsplit(url).hostname or "").removeprefix("www.")
+    try:
+        snapshot = _exchange({"health": True})
+    except (OSError, EOFError, ValueError, PhoenixError, KeyError):
+        return PhoenixError("health_unavailable")
+    if (
+        not isinstance(snapshot, dict)
+        or snapshot.get("status") != 200
+        or type(snapshot.get("version")) is not int
+        or snapshot["version"] != 1
+        or not isinstance(waits := snapshot.get("retry_after"), dict)
+    ):
+        return PhoenixError("health_unavailable")
+    if host not in waits:
+        if "limit" in snapshot:
+            limit = snapshot["limit"]
+            counts = snapshot.get("requests")
+            if type(limit) is not int or not isinstance(counts, dict):
+                return PhoenixError("health_unavailable")
+            used = counts.get(host, 0)
+            if type(used) is not int or used < 0:
+                return PhoenixError("health_unavailable")
+            if used >= limit:
+                return PhoenixError("daily_limit")
+        # A concurrent worker may have observed a stop while health was in flight.
+        return known_public_hold(url)
+    delay = waits[host]
+    if type(delay) is not int or not 1 <= delay <= 86400:
+        return PhoenixError("health_unavailable")
+    causes = snapshot.get("pause_cause")
+    hint = causes.get(host) if isinstance(causes, dict) else None
+    reason = _pause_reason(429, "paused", hint)
+    _remember_pause(host, delay, reason)
+    return known_public_hold(url)
+
+
 def read(
     url: str, *, kind: str, timeout_ms: int | None = None, full_page: bool = False
 ) -> Page:
@@ -364,19 +422,21 @@ def read(
     host = urlsplit(url).hostname.removeprefix("www.")
     if host == "hsreplay.net" and requires_account(url):
         raise PhoenixError("account_required")
-    if paused := _paused(host):
-        cause, remaining = paused
-        raise PhoenixError("paused", pause_reason=cause, retry_after=remaining)
+    if pending := known_public_hold(url):
+        raise pending
     started = time.monotonic()
-    options = dict(
-        url=url,
-        kind=kind,
-        full_page=full_page,
-        timeout_ms=max(1000, min(90000, timeout_ms or 45000)),
-    )
-    usage = dict(
-        url=url, started=started, profile=kind, render=kind in {"screenshot", "html"}
-    )
+    options = {
+        "url": url,
+        "kind": kind,
+        "full_page": full_page,
+        "timeout_ms": max(1000, min(90000, timeout_ms or 45000)),
+    }
+    usage = {
+        "url": url,
+        "started": started,
+        "profile": kind,
+        "render": kind in {"screenshot", "html"},
+    }
     try:
         try:
             result = _exchange(options)

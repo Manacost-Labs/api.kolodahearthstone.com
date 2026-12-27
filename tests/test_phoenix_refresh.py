@@ -491,3 +491,252 @@ def test_public_package_processing_preserves_the_pending_state_without_html(
     assert status["failure_reason_code"] == "unavailable"
     assert status.get("http_status") is None
     assert "private" not in repr(status)
+
+
+MATCHUPS = [
+    SOURCE_BY_ID[key]
+    for key in (
+        "hsguru_matchups_legend",
+        "hsguru_matchups_wild_legend",
+        "hsguru_matchups_diamond_4to1",
+    )
+]
+
+
+@pytest.fixture
+def matchup_flow(local, monkeypatch):
+    monkeypatch.setattr(
+        fetcher,
+        "_configured_parsesunix_mode",
+        lambda key: "parsesunix" if "matchups" in key else "legacy",
+    )
+    monkeypatch.setattr(fetcher, "fetch_direct_enabled", lambda: False)
+    start = AsyncMock(side_effect=AssertionError("unexpected browser startup"))
+    session = Mock(side_effect=AssertionError("unexpected external browser"))
+    delay = AsyncMock()
+    monkeypatch.setattr(fetcher.PatchrightPool, "get", start)
+    monkeypatch.setattr(fetcher, "FlareSolverrSession", session)
+    monkeypatch.setattr(fetcher, "_browser_inter_source_delay", delay)
+    yield delay
+    start.assert_not_awaited()
+    session.assert_not_called()
+    local.legacy.assert_not_awaited()
+    local.paid.assert_not_called()
+    local.shadow.assert_not_awaited()
+    local.store.assert_not_called()
+    phoenix.provider_usage.record_call.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "cause,stop,failure",
+    [
+        ("challenge_confirmed", "phoenix_browser_access_pause", "access_blocked"),
+        ("access_denied", "phoenix_browser_access_pause", "access_blocked"),
+        ("unavailable", "phoenix_browser_service_pause", "upstream_5xx"),
+        ("rate_limited", "phoenix_paused", "rate_limited"),
+    ],
+)
+def test_matchup_batch_uses_shared_hold_before_allocating_clients(
+    local, matchup_flow, cause, stop, failure
+):
+    local.exchange.return_value = {
+        "version": 1,
+        "status": 200,
+        "retry_after": {"hsguru.com": 1300},
+        "pause_cause": {"hsguru.com": cause},
+    }
+    results = _serial(MATCHUPS)
+    assert [r["source_id"] for r in results] == [s.id for s in MATCHUPS]
+    assert all(
+        r["stop_reason"] == stop and r["failure_reason_code"] == failure
+        for r in results
+    )
+    assert all(r.get("http_status") is None for r in results)
+    local.exchange.assert_called_once_with({"health": True})
+    matchup_flow.assert_not_awaited()
+    assert local.save.call_count == 3
+
+
+def test_matchups_and_meta_share_one_local_hold_with_unchanged_dates(
+    local, matchup_flow, monkeypatch
+):
+    before = {
+        "fetched_at": PRIOR,
+        "backend": "parsesunix",
+        "data": {"structured": {"type": "matchups", "rows": [{}]}},
+    }
+    monkeypatch.setattr(
+        parser_control, "load_resolved_public_dataset", lambda _: before
+    )
+    monkeypatch.setattr(
+        fetcher,
+        "validate_existing_publication_for_serving",
+        lambda *a, **kw: publish_gate.PublishGateResult(True, "", {}),
+    )
+    monkeypatch.setattr(fetcher, "quality_metrics", lambda *a: {})
+    phoenix._remember_pause("hsguru.com", 400, "phoenix_browser_access_pause")
+    results = _serial([META, *MATCHUPS, STREAM])
+    assert len(results) == 5
+    assert all(
+        s["fetched_at"] == PRIOR and s["serving_cached_dataset"] for s in results
+    )
+    assert all(
+        s["last_refresh_stop_reason"] == "phoenix_browser_access_pause" for s in results
+    )
+    assert all(s.get("last_refresh_http_status") is None for s in results)
+    local.exchange.assert_not_called()
+    matchup_flow.assert_not_awaited()
+
+
+def test_single_matchup_checks_the_hold_outside_of_the_batch(local, matchup_flow):
+    local.exchange.return_value = {
+        "version": 1,
+        "status": 200,
+        "retry_after": {"hsguru.com": 90},
+        "pause_cause": {"hsguru.com": "challenge_detected"},
+    }
+    status = _fetch(MATCHUPS[0])
+    assert status["failure_reason_code"] == "access_blocked"
+    assert status.get("http_status") is None
+    local.exchange.assert_called_once_with({"health": True})
+
+
+def test_matchup_with_no_hold_keeps_explicit_transport(local, monkeypatch):
+    monkeypatch.setattr(fetcher, "_configured_parsesunix_mode", lambda _: "parsesunix")
+    local.exchange.return_value = {
+        "version": 1,
+        "status": 200,
+        "retry_after": {"hsreplay.net": 202},
+        "pause_cause": {"hsreplay.net": "challenge_confirmed"},
+    }
+    local.legacy.side_effect = fetcher.ParsesUnixExecutionError("fixture")
+    _fetch(MATCHUPS[0])
+    local.exchange.assert_called_once_with({"health": True})
+    local.legacy.assert_awaited_once()
+    local.paid.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"status": 503},
+        {"status": 200, "version": 2, "retry_after": {}},
+        {"status": 200, "version": 1, "retry_after": "private text"},
+        {"status": 200, "version": 1, "retry_after": {"hsguru.com": True}},
+        {"status": 200, "version": 1, "retry_after": {"hsguru.com": 86401}},
+        OSError("private text"),
+    ],
+)
+def test_bad_health_does_not_send_requests_or_fake_a_site_denial(
+    local, matchup_flow, bad
+):
+    if isinstance(bad, Exception):
+        local.exchange.side_effect = bad
+    else:
+        local.exchange.return_value = bad
+    result = _fetch(MATCHUPS[1])
+    local.exchange.assert_called_once_with({"health": True})
+    assert result["failure_reason_code"] in {"transport", "unavailable"}
+    assert result.get("http_status") is None
+    assert "private" not in repr(result)
+    assert "access_denied" not in repr(result)
+
+
+def test_health_unavailable_is_a_local_failure_not_an_http_result(local):
+    local.exchange.side_effect = TimeoutError()
+    held = phoenix.shared_public_hold(MATCHUPS[0].fetch_url)
+    assert held.local_hold and not held.status_code
+    assert held.stop_reason == "phoenix_health_unavailable"
+    assert phoenix.batch_stop(held).failure == "unavailable"
+    assert phoenix.known_public_hold(MATCHUPS[0].fetch_url) is None
+
+
+def test_expired_site_hold_rechecks_health_and_never_uses_another_hosts_delay(
+    local, monkeypatch
+):
+    ticks = [1.0]
+    monkeypatch.setattr(phoenix, "monotonic", lambda: ticks[0])
+    url = MATCHUPS[0].fetch_url
+    local.exchange.side_effect = [
+        {
+            "version": 1,
+            "status": 200,
+            "retry_after": {"hsguru.com": 11},
+            "pause_cause": {"hsguru.com": "access_denied"},
+        },
+        {"version": 1, "status": 200, "retry_after": {"hsreplay.net": 300}},
+    ]
+    error = phoenix.shared_public_hold(url)
+    assert error.local_hold and error.delay == 11
+    assert phoenix.known_public_hold("https://hsreplay.net/arena/") is None
+    ticks[0] += 10.1
+    assert phoenix.known_public_hold("https://hsguru.com/meta").delay == 1
+    ticks[0] += 1
+    assert phoenix.shared_public_hold(url) is None
+    assert local.exchange.call_count == 2
+
+
+def test_disabled_phoenix_does_not_change_the_selected_transport(local, monkeypatch):
+    monkeypatch.delenv("HS_PHOENIX_SOCKET")
+    monkeypatch.setattr(fetcher, "_configured_parsesunix_mode", lambda _: "parsesunix")
+    local.legacy.side_effect = fetcher.ParsesUnixExecutionError("fixture")
+    _fetch(MATCHUPS[0])
+    local.legacy.assert_awaited_once()
+    local.exchange.assert_not_called()
+
+
+def test_explicit_browser_sources_still_keep_delay_across_sites(local, monkeypatch):
+    foreign = SOURCE_BY_ID["heartharena_tierlist"]
+    phoenix._remember_pause("hsguru.com", 91, "phoenix_browser_access_pause")
+    delay = AsyncMock()
+    monkeypatch.setattr(fetcher, "_browser_inter_source_delay", delay)
+    monkeypatch.setattr(
+        fetcher, "fetch_source", AsyncMock(return_value={"state": "ok"})
+    )
+    _serial([MATCHUPS[0], foreign], pool=False, resolver=False)
+    delay.assert_awaited_once()
+    local.exchange.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("result", "expected", "failure"),
+    [
+        (
+            {
+                "status": 200,
+                "version": 1,
+                "retry_after": {},
+                "limit": 20,
+                "requests": {"hsguru.com": 20},
+            },
+            "phoenix_daily_limit",
+            "rate_limited",
+        ),
+        ({"status": 503}, "phoenix_health_unavailable", "unavailable"),
+        (TimeoutError(), "phoenix_health_unavailable", "unavailable"),
+    ],
+)
+def test_local_health_failure_survives_preparation_without_a_second_probe(
+    local, matchup_flow, result, expected, failure
+):
+    local.exchange.side_effect = [
+        result,
+        {"status": 200, "version": 1, "retry_after": {}},
+    ]
+    (status,) = _serial([MATCHUPS[0]])
+    assert status["stop_reason"] == expected
+    assert status["failure_reason_code"] == failure
+    assert status.get("http_status") is None
+    local.exchange.assert_called_once_with({"health": True})
+
+
+def test_socket_hold_is_scoped_to_its_path_and_only_known_public_hosts(
+    local, monkeypatch
+):
+    phoenix._remember_pause("hsguru.com", 45, "phoenix_browser_access_pause")
+    assert phoenix.known_public_hold(MATCHUPS[0].fetch_url)
+    assert phoenix.known_public_hold("https://example.com/") is None
+    assert phoenix.shared_public_hold("https://example.com/") is None
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/tmp/other-socket")
+    assert phoenix.known_public_hold(MATCHUPS[0].fetch_url) is None
+    local.exchange.assert_not_called()

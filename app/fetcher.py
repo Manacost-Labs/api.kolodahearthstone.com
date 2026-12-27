@@ -1516,6 +1516,19 @@ def _firecrawl_primary_enabled(source_id: str, parsesunix_mode: str) -> bool:
     )
 
 
+async def _hsguru_page_hold(source: Source) -> phoenix_transport.PhoenixError | None:
+    """Apply the same public cooldown before a separately configured browser."""
+    if (
+        source.site != "hsguru"
+        or not phoenix_transport.supports(source.fetch_url)
+        or is_direct_only_candidate_confirmation()
+    ):
+        return None
+    if source.id in _PARSESUNIX_FREE_BROWSER_PRIMARY_SOURCE_IDS:
+        return await asyncio.to_thread(phoenix_transport.shared_public_hold, source.fetch_url)
+    return phoenix_transport.known_public_hold(source.fetch_url)
+
+
 def _phoenix_primary_page(source: Source, mode: str | None = None) -> bool:
     """Use the same decision while preparing a browser phase and fetching it."""
     if not phoenix_transport.supports(source.fetch_url) or is_direct_only_candidate_confirmation():
@@ -2971,6 +2984,7 @@ async def _fetch_source_with_active_lifecycle(
     preferred_backend: str,
     source_tier: str,
     trace_id: str,
+    preflight_hold: phoenix_transport.PhoenixError | None = None,
 ) -> dict[str, Any]:
     from .dataset_publication_store import (
         STANDARD_CARDS_SOURCE_ID,
@@ -2994,6 +3008,8 @@ async def _fetch_source_with_active_lifecycle(
             )
         return status
 
+    if hold := preflight_hold or await _hsguru_page_hold(source):
+        return _finish(_record_phoenix_failure(source, fetched_at, hold))
     parsesunix_mode = _configured_parsesunix_mode(source.id)
     phoenix_page = _phoenix_primary_page(source, parsesunix_mode)
     if phoenix_page or _firecrawl_primary_enabled(source.id, parsesunix_mode):
@@ -4031,6 +4047,8 @@ async def _fetch_source_with_captured_policy(
     client: httpx.AsyncClient | None,
     source: Source,
     retry_on_auth_failure: bool = True,
+    *,
+    preflight_hold: phoenix_transport.PhoenixError | None = None,
 ) -> dict[str, Any]:
     """Own every per-fetch ContextVar/trace token for the whole lifecycle."""
 
@@ -4083,6 +4101,7 @@ async def _fetch_source_with_captured_policy(
             preferred_backend=preferred_backend,
             source_tier=source_tier,
             trace_id=trace_id,
+            preflight_hold=preflight_hold,
         )
     finally:
         if trace_tokens is not None:
@@ -4108,6 +4127,8 @@ async def fetch_source(
     client: httpx.AsyncClient | None,
     source: Source,
     retry_on_auth_failure: bool = True,
+    *,
+    preflight_hold: phoenix_transport.PhoenixError | None = None,
 ) -> dict[str, Any]:
     # A single fetch validates and publishes against one immutable policy
     # context. If an admin switches Early -> Stable before the write, the save
@@ -4116,6 +4137,10 @@ async def fetch_source(
         from .hsguru_post_patch import source_for_active_post_patch
 
         source = source_for_active_post_patch(source)
+        if preflight_hold is not None:
+            return await _fetch_source_with_captured_policy(
+                client, source, retry_on_auth_failure=False, preflight_hold=preflight_hold
+            )
         return await _fetch_source_with_captured_policy(
             client,
             source,
@@ -4458,6 +4483,7 @@ async def _run_tier_serial_browser(
     try:
         for index, source in enumerate(sources):
             delay_after = apply_delay and index + 1 < len(sources)
+            held = None
             try:
                 if (
                     circuit.is_open
@@ -4486,7 +4512,10 @@ async def _run_tier_serial_browser(
                 # A local socket read must not depend on a different browser
                 # service. Initialize optional clients lazily, inside the
                 # per-source exception boundary, even in a mixed phase.
-                local_page = _phoenix_primary_page(source)
+                # Check before allocating either client. The source lifecycle
+                # rechecks after setup so a concurrent refusal is not lost.
+                held = await _hsguru_page_hold(source)
+                local_page = held is not None or _phoenix_primary_page(source)
                 if use_patchright and not local_page and not pool_started:
                     await PatchrightPool.get()
                     pool_started = True
@@ -4501,7 +4530,10 @@ async def _run_tier_serial_browser(
                         await candidate_session.__aenter__()
                         fs_session = candidate_session
                         set_active_flaresolverr_session(fs_session)
-                status = await fetch_source(client, source)
+                if held is not None:
+                    status = await fetch_source(client, source, preflight_hold=held)
+                else:
+                    status = await fetch_source(client, source)
             except ProxyPaymentRequiredError as exc:
                 circuit.open(exc)
                 logger.error(
@@ -4525,7 +4557,13 @@ async def _run_tier_serial_browser(
                 if rotator_error is not None:
                     circuit.open(rotator_error)
             results.append(_attach_proxy_egress(status, proxy_info))
-            if delay_after:
+            if delay_after and not (
+                held is not None
+                and held.reason == "paused"
+                and source.site == sources[index + 1].site == "hsguru"
+                and phoenix_transport.known_public_hold(source.fetch_url)
+                and phoenix_transport.known_public_hold(sources[index + 1].fetch_url)
+            ):
                 await _browser_inter_source_delay()
     finally:
         if fs_session is not None:
