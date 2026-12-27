@@ -8,7 +8,8 @@ from typing import Any
 from urllib.parse import urlencode
 
 from .cards_index import card_label, cards_by_dbfid
-from .hsreplay_bg_stats import BG_COMPOSITION_NAMES_API, _composition_names_from_text
+from . import phoenix_transport as phoenix
+from .hsreplay_bg_stats import BG_COMPOSITION_NAMES_API, _composition_names_from_text, _fetch_composition_names
 from .hsreplay_client import fetch_hsreplay_json, fetch_text_via_flaresolverr
 from .proxy_errors import ProxyPaymentRequiredError
 from .resource_locks import ResourceLocked, ResourceLockSet
@@ -104,6 +105,8 @@ def _as_of(payload: dict[str, Any]) -> str | None:
 
 
 async def _composition_names(source_id: str = SOURCE_ID) -> dict[int, str]:
+    if phoenix.enabled():
+        return await _fetch_composition_names(source_id)
     text = await fetch_text_via_flaresolverr(BG_COMPOSITION_NAMES_API, source_id=source_id)
     return _composition_names_from_text(text)
 
@@ -454,10 +457,17 @@ async def _refresh_bg_hero_details_unlocked(
                     time_range=time_range,
                 )
             except Exception as exc:
+                if phoenix.batch_stop(exc):
+                    raise
                 errors.append({"dbfId": dbf_id, "error": f"{type(exc).__name__}: {str(exc)[:240]}"})
                 return None
 
-    details = [item for item in await asyncio.gather(*[_one(int(row["dbfId"])) for row in index_rows]) if item]
+    try:
+        fetched = await phoenix.gather_pages(_one(int(row["dbfId"])) for row in index_rows)
+    except phoenix.PhoenixError as exc:
+        # A stopped batch is not eligible for partial publication.
+        return _preserve_bg_hero_details_after_failure(exc, refreshed_at=fetched_at)
+    details = [item for item in fetched if item]
     heroes_by_dbf = {int(item["hero"]["dbfId"]): item for item in details}
     heroes = []
     for row in solo_index["heroes"]:
@@ -773,8 +783,12 @@ def _preserve_bg_hero_details_after_failure(
     published_at = (
         str(cached_dataset["fetched_at"])
         if serving_cached
-        else refreshed_at
+        else None
     )
+    stop = phoenix.batch_stop(exc)
+    fields = phoenix.stop_fields(stop.reason if stop else None)
+    if stop:
+        failure_class = stop.reason
     rows_total = len(cached_details) if serving_cached else 0
     safe_error = f"{type(exc).__name__}: {str(exc)[:700]}"
     save_status(
@@ -802,6 +816,7 @@ def _preserve_bg_hero_details_after_failure(
             "last_refresh_at": refreshed_at,
             "last_refresh_failure_class": failure_class,
             "last_refresh_error": safe_error,
+            **fields,
         },
     )
     return {
@@ -810,7 +825,9 @@ def _preserve_bg_hero_details_after_failure(
         "published": False,
         "serving_cached_dataset": serving_cached,
         "source_id": SOURCE_ID,
-        "fetched_at": refreshed_at,
+        "fetched_at": published_at,
+        "last_refresh_at": refreshed_at,
+        **fields,
         "heroes": len(cached_heroes) if serving_cached else 0,
         "details": rows_total,
         "duos_heroes": (

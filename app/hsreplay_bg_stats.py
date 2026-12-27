@@ -12,6 +12,7 @@ from .completeness import (
     build_hsreplay_bg_upstream_freshness,
     row_retrieval_evidence,
 )
+from . import phoenix_transport as phoenix
 from .firecrawl_backend import scrape_source
 from .hsreplay_client import (
     fetch_hsreplay_json,
@@ -293,7 +294,11 @@ def _minion_stats(row: dict[str, Any]) -> dict[str, Any] | None:
 async def fetch_battlegrounds_minions(source_id: str) -> dict[str, Any]:
     url = _query_url("battlegrounds_minion_list")
     cache_key = f"bg:minions:{BG_MMR}:{BG_TIME_RANGE}"
-    firecrawl_page: dict[str, Any] = {}
+    firecrawl_page = {} if phoenix.supports(url) else await _optional_minion_page(source_id)
+    return await _fetch_minion_stats(url, source_id, cache_key, firecrawl_page)
+
+
+async def _optional_minion_page(source_id: str) -> dict[str, Any]:
     try:
         scraped = await scrape_source(
             Source(
@@ -315,6 +320,12 @@ async def fetch_battlegrounds_minions(source_id: str) -> dict[str, Any]:
         raise
     except Exception as exc:
         firecrawl_page = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:180]}"}
+    return firecrawl_page
+
+
+async def _fetch_minion_stats(
+    url: str, source_id: str, cache_key: str, firecrawl_page: dict[str, Any],
+) -> dict[str, Any]:
     payload = await fetch_hsreplay_json(
         url,
         source_id=source_id,
@@ -371,6 +382,10 @@ def _composition_names_from_text(text: str) -> dict[int, str]:
         raw = json.loads(raw_text or "[]")
     except json.JSONDecodeError:
         return {}
+    return _composition_names_from_rows(raw)
+
+
+def _composition_names_from_rows(raw: Any) -> dict[int, str]:
     out: dict[int, str] = {}
     if isinstance(raw, list):
         for item in raw:
@@ -391,6 +406,11 @@ def _composition_names_from_text(text: str) -> dict[int, str]:
 
 
 async def _fetch_composition_names(source_id: str) -> dict[int, str]:
+    if phoenix.supports(BG_COMPOSITION_NAMES_API):
+        payload = await fetch_hsreplay_json(
+            BG_COMPOSITION_NAMES_API, source_id=source_id, cache_key="bg:composition_names",
+        )
+        return _composition_names_from_rows(payload.get("data"))
     text = await fetch_text_via_flaresolverr(BG_COMPOSITION_NAMES_API, source_id=source_id)
     return _composition_names_from_text(text)
 

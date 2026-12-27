@@ -36,6 +36,7 @@ from urllib.parse import urlencode
 
 from .cards_index import cards_by_dbfid, cards_by_id
 from .resource_locks import ResourceLocked, ResourceLockSet
+from . import phoenix_transport as phoenix
 from .scrape_do_budget import ScrapeDoBudgetExceeded
 from .source_state import SourceState
 from .storage import dataset_path, load_dataset, save_dataset, save_status
@@ -335,6 +336,8 @@ async def _read_candidate(
     except ScrapeDoBudgetExceeded:
         raise
     except Exception as exc:  # noqa: BLE001 - one slice must not abort the others
+        if phoenix.batch_stop(exc):
+            raise
         return None, _failure_state(exc), _error_text(exc)
     reasons = check_slice(rows, bad=bad, premium=premium, previous_count=previous_count)
     if reasons:
@@ -426,16 +429,18 @@ async def _refresh_unlocked(
     snapshots = _stored_slices(load_dataset(SOURCE_ID))
     results: list[dict[str, Any]] = []
     published: list[str] = []
-    budget_refusal: ScrapeDoBudgetExceeded | None = None
+    refusal: ScrapeDoBudgetExceeded | phoenix.PhoenixError | None = None
+    stop = None
     for slice_ in slices:
         previous = snapshots.get(slice_.key)
-        if budget_refusal is None:
+        if refusal is None:
             try:
                 snapshot, outcome = await _refresh_slice(
                     fetch, slice_, previous, now or _now()
                 )
-            except ScrapeDoBudgetExceeded as exc:
-                budget_refusal = exc
+            except (ScrapeDoBudgetExceeded, phoenix.PhoenixError) as exc:
+                refusal = exc
+                stop = phoenix.batch_stop(exc)
             else:
                 results.append(outcome)
                 if snapshot is not None:
@@ -446,8 +451,8 @@ async def _refresh_unlocked(
             {
                 "mmr": slice_.mmr,
                 "period": slice_.period,
-                "state": "scrape_do_budget",
-                "error": _error_text(budget_refusal),
+                "state": stop.reason if stop else "scrape_do_budget",
+                "error": stop.reason if stop else _error_text(refusal),
                 "serving_checked_at": (previous or {}).get("checked_at"),
             }
         )
@@ -504,7 +509,8 @@ async def _refresh_unlocked(
         "state": str(
             SourceState.OK if not free and (not failed or serving_cached) else state
         ),
-        "fetched_at": newest or finished_at,
+        "fetched_at": newest,
+        **phoenix.stop_fields(stop.reason if stop else None),
         "http_status": 200 if published or snapshots else None,
         "backend": BACKEND,
         "rows_total": sum(int(item.get("count") or 0) for item in snapshots.values()),
@@ -529,6 +535,8 @@ async def _refresh_unlocked(
         "serving_cached_dataset": serving_cached,
         "source_id": SOURCE_ID,
         "fetched_at": newest,
+        "last_refresh_at": finished_at,
+        **phoenix.stop_fields(stop.reason if stop else None),
         "slices": results,
         "published_slices": published,
         "free_slices": [f"{row['mmr']}:{row['period']}" for row in free],

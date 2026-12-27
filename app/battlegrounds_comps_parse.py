@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .cards_index import card_from_id, card_label, cards_by_dbfid, cards_by_id
+from . import phoenix_transport as phoenix
 from .firecrawl_backend import scrape_source
 from .hsreplay_client import fetch_hsreplay_html, fetch_hsreplay_markdown, jina_url
 from .parsing_normalize import strip_markdown_links
@@ -563,6 +564,8 @@ async def parse_hsreplay_comp_detail(url: str, *, source_id: str) -> dict[str, A
             _write_bg_comp_detail_cache(url, markdown)
             return {"main_cards": main_cards, "additional_cards": additional_cards}
         except Exception as exc:
+            if phoenix.batch_stop(exc):
+                raise
             last_error = exc
     if last_error:
         import logging
@@ -703,6 +706,8 @@ async def fetch_battlegrounds_comps_firecrawl(
                 budget_refusal = budget_refusal or exc
                 return comp
             except Exception as exc:
+                if phoenix.batch_stop(exc):
+                    raise
                 errors.append(f"{url}: {type(exc).__name__}: {str(exc)[:160]}")
                 return comp
         listing_tier = _tier_letter(comp.get("tier"))
@@ -718,7 +723,7 @@ async def fetch_battlegrounds_comps_firecrawl(
         merged["minions"] = [c.get("name") for c in merged["main_cards"] + merged["additional_cards"] if c.get("name")]
         return merged
 
-    comps = await asyncio.gather(*[enrich(comp) for comp in comps[:detail_limit]])
+    comps = await phoenix.gather_pages(enrich(comp) for comp in comps[:detail_limit])
     if budget_refusal is not None:
         raise budget_refusal
     with_cards = sum(1 for c in comps if c.get("main_cards") or c.get("additional_cards"))
@@ -729,7 +734,7 @@ async def fetch_battlegrounds_comps_firecrawl(
         "source": {
             "key": "hsreplay",
             "url": HSREPLAY_COMPS_URL,
-            "backend": "firecrawl",
+            "backend": getattr(scraped, "backend", "firecrawl"),
             "listing_final_url": scraped.final_url,
             "comps_with_cards": with_cards,
             "comps_total": len(comps),
@@ -754,7 +759,7 @@ async def fetch_battlegrounds_comps(
         if len(firecrawl_result.get("comps") or []) >= 3:
             return firecrawl_result
         errors.append("firecrawl: listing returned fewer than three live comps")
-    except ScrapeDoBudgetExceeded:
+    except (ScrapeDoBudgetExceeded, phoenix.PhoenixError):
         raise
     except Exception as exc:
         errors.append(f"firecrawl: {type(exc).__name__}: {str(exc)[:180]}")
@@ -764,12 +769,16 @@ async def fetch_battlegrounds_comps(
         )
         comps = parse_hsreplay_markdown(markdown, detail_limit=detail_limit)
     except Exception as exc:
+        if phoenix.batch_stop(exc):
+            raise
         errors.append(f"markdown: {type(exc).__name__}: {str(exc)[:180]}")
     if len(comps) < 3:
         try:
             html, backend = await fetch_hsreplay_html(HSREPLAY_COMPS_URL, source_id=source_id)
             comps = _comps_from_html(html)
         except Exception as exc:
+            if phoenix.batch_stop(exc):
+                raise
             errors.append(f"html: {type(exc).__name__}: {str(exc)[:180]}")
     if not comps:
         headers = _find_comp_headers(markdown)
@@ -806,8 +815,8 @@ async def fetch_battlegrounds_comps(
         }
 
     sem = asyncio.Semaphore(4)
-    enriched = await asyncio.gather(
-        *[_enrich_comp_cards(c, source_id=source_id, sem=sem) for c in comps[:detail_limit]]
+    enriched = await phoenix.gather_pages(
+        _enrich_comp_cards(c, source_id=source_id, sem=sem) for c in comps[:detail_limit]
     )
     comps = list(enriched)
 

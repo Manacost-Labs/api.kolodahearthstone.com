@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
 
+from . import phoenix_transport as phoenix
 from . import bg_minion_stats_store as store
 from .bg_minion_stats_formulas import (
     ALL_COMPOSITIONS,
@@ -186,6 +187,7 @@ async def _refresh_slice(
     fetch: Fetcher,
     composition_names: Mapping[int, str],
     fetched_at: str,
+    refusal: str | None = None,
 ) -> dict[str, Any]:
     result: dict[str, Any] = {
         "mmr_percentile": slice_.mmr_percentile,
@@ -193,6 +195,12 @@ async def _refresh_slice(
         "positions": slice_.positions,
     }
     previous = store.latest_snapshot(conn, slice_.mmr_percentile, slice_.time_range)
+    if refusal is not None:
+        return {
+            **result,
+            "state": refusal, "error": refusal,
+            "serving_snapshot_id": _id(previous),
+        }
     queries = [name for name in QUERIES if slice_.positions or name != "positions"]
     payloads: dict[str, dict[str, Any]] = {}
     try:
@@ -225,6 +233,8 @@ async def _refresh_slice(
     except (MinionStatsPayloadError, ValueError, TypeError, KeyError) as exc:
         return _slice_failure(result, "schema_rejected", exc, previous)
     except Exception as exc:  # noqa: BLE001 - one slice must not abort the others
+        if stop := phoenix.batch_stop(exc):
+            return _slice_failure(result, stop.reason, exc, previous)
         return _slice_failure(result, str(SourceState.FETCH_ERROR), exc, previous)
     del payloads
     errors = slice_quality_errors(
@@ -326,6 +336,7 @@ async def _refresh_unlocked(
     conn = get_db_connection()
     try:
         results = []
+        stop = None
         for slice_ in slices:
             results.append(
                 await _refresh_slice(
@@ -334,8 +345,11 @@ async def _refresh_unlocked(
                     fetch=fetch,
                     composition_names=composition_names,
                     fetched_at=fetched_at,
+                    refusal=stop,
                 )
             )
+            if stop is None and phoenix.stop_fields(results[-1]["state"]):
+                stop = results[-1]["state"]
         pruned = store.prune_details(conn, retention_days=retention_days())
         current = {
             (row["mmr_percentile"], row["time_range"]): row for row in store.latest_snapshots(conn)
@@ -390,7 +404,7 @@ async def _refresh_unlocked(
             },
         )
     previous_dataset = load_dataset(SOURCE_ID) or {}
-    status_fetched_at = primary_fetched_at or previous_dataset.get("fetched_at") or fetched_at
+    status_fetched_at = primary_fetched_at or previous_dataset.get("fetched_at")
     detail = ", ".join(f"{row['mmr_percentile']}/{row['time_range']}={row['state']}" for row in results)
     status: dict[str, Any] = {
         "source_id": SOURCE_ID,
@@ -399,6 +413,7 @@ async def _refresh_unlocked(
         "url": PAGE_URL,
         "state": SourceState.OK if not failed or serving_cached else state,
         "fetched_at": status_fetched_at,
+        **phoenix.stop_fields(stop),
         "http_status": 200 if good else None,
         "backend": "hsreplay_json_api",
         "rows_total": len(compact),
@@ -423,7 +438,9 @@ async def _refresh_unlocked(
         "published": bool(good),
         "serving_cached_dataset": serving_cached,
         "source_id": SOURCE_ID,
-        "fetched_at": fetched_at,
+        "fetched_at": status_fetched_at,
+        "last_refresh_at": fetched_at,
+        **phoenix.stop_fields(stop),
         "minions": len(compact),
         "slices": results,
         "pruned": pruned,

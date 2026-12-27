@@ -374,14 +374,20 @@ def requires_account(url: str) -> bool:
         for key, values in query.items()
         if key.lower().replace("_", "") == "gametype"
     )
+    # Only the existing subscriber client may request filtered BG analytics.
+    bg_analytics = parts.path.startswith(
+        ("/analytics/query/battlegrounds_", "/api/v1/analytics/query/battlegrounds_")
+    ) and "BattlegroundsMMRPercentile" in query
     return (
         wild_pool
-        # These hero lists carry subscriber-specific MMR and time filters.
+        or bg_analytics
+        # These lists carry subscriber-specific MMR and time filters.
         # An anonymous response can silently contain the default slice.
         or parts.path.rstrip("/") in {
             "/api/v1/account",
             "/api/v1/battlegrounds/heroes",
             "/api/v1/battlegrounds/duos/heroes",
+            "/api/v1/battlegrounds/timewarped",
         }
         or any(
             rank not in ("BRONZE_THROUGH_GOLD", "BRONZE", "SILVER", "GOLD")
