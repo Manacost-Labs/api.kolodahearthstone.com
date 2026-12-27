@@ -198,6 +198,21 @@ class ConvergenceStore:
                     now_epoch,
                 ),
             )
+            if decision.action == "pause_provider" and normalized_reason == "access_blocked":
+                # A cohort shares one fetch. An earlier sibling timeout must
+                # not leave a retry queued once another sibling reports a denial.
+                connection.execute(
+                    """
+                    UPDATE convergence_chains
+                    SET state = 'paused', action = 'pause_provider', reason_class = ?,
+                        paid_fetch_allowed = 0, delays_seconds_json = '[]',
+                        next_attempt_at = NULL, last_outcome = ?, last_reason_code = ?,
+                        updated_at = MAX(updated_at, ?)
+                    WHERE chain_id = ? AND state IN ('waiting', 'upstream_pending')
+                      AND lease_owner IS NULL AND attempt_index = 0
+                    """,
+                    (decision.reason_class, normalized_outcome, normalized_reason, now_epoch, chain_id),
+                )
             for source_id in selected:
                 connection.execute(
                     """

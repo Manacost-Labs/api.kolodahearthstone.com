@@ -11,7 +11,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal, cast
 
-from .convergence_policy import SOURCE_TO_RECOVERY_COHORT, decide_recovery
+from . import phoenix_transport
+from .convergence_policy import (
+    SOURCE_TO_RECOVERY_COHORT,
+    decide_recovery,
+    pauses_access_denials,
+)
 from .convergence_store import ConvergenceStore
 
 PlannerMode = Literal["off", "shadow"]
@@ -183,6 +188,7 @@ def plan_once(
             outcome=outcome,
             reason_code=reason_code,
             upstream_pending=upstream_pending,
+            pause_access=pauses_access_denials(cohort_id, phoenix_enabled=phoenix_transport.enabled()),
         )
         if decision.action == "complete":
             skipped += 1

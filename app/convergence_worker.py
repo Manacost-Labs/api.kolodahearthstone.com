@@ -12,7 +12,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, cast
 
-from .convergence_policy import decide_recovery
+from . import phoenix_transport
+from .convergence_policy import decide_recovery, pauses_access_denials
 from .convergence_store import ConvergenceClaim, ConvergenceStore
 
 WorkerMode = Literal["off", "active"]
@@ -108,6 +109,8 @@ def _source_id(result: Mapping[str, object]) -> str:
 def _classify_execution(
     claim: ConvergenceClaim,
     execution: RecoveryExecution,
+    *,
+    pause_access: bool = False,
 ) -> tuple[str, str, bool]:
     expected = set(claim.chain.source_ids)
     observed_ids = [_source_id(result) for result in execution.results]
@@ -138,6 +141,10 @@ def _classify_execution(
 
     if all(outcome == "fresh_published" for outcome, _reason, _pending in normalized):
         return "fresh_published", "none", True
+    if pause_access:
+        for outcome, reason, _pending in normalized:
+            if outcome != "fresh_published" and reason.lower() == "access_blocked":
+                return outcome, "access_blocked", True
     if any(pending for _outcome, _reason, pending in normalized):
         return "skipped", "unavailable", True
     outcome, reason_code, _pending = max(
@@ -181,20 +188,29 @@ async def run_once(
     if claim is None:
         return WorkerSummary(mode="active", claimed=False)
 
-    try:
-        execution = await executor(claim)
-        outcome, reason_code, execution_succeeded = _classify_execution(
-            claim,
-            execution,
-        )
-    except Exception:  # noqa: BLE001 - boundary fails closed into local recovery
+    pause_access = pauses_access_denials(
+        claim.chain.cohort_id, phoenix_enabled=phoenix_transport.enabled()
+    )
+    if pause_access and claim.chain.last_reason_code == "access_blocked":
+        # A previous release may have queued this before the policy changed.
+        # Record one local skip, never enqueue an external parser run.
         execution = RecoveryExecution(parser_run_id=None, results=())
-        outcome, reason_code, execution_succeeded = "failed", "dependency", False
+        outcome, reason_code, execution_succeeded = "skipped", "access_blocked", True
+    else:
+        try:
+            execution = await executor(claim)
+            outcome, reason_code, execution_succeeded = _classify_execution(
+                claim, execution, pause_access=pause_access
+            )
+        except Exception:  # noqa: BLE001 - boundary fails closed into local recovery
+            execution = RecoveryExecution(parser_run_id=None, results=())
+            outcome, reason_code, execution_succeeded = "failed", "dependency", False
 
     decision = decide_recovery(
         outcome=outcome,
         reason_code=reason_code,
         upstream_pending=outcome == "skipped" and reason_code == "unavailable",
+        pause_access=pause_access,
     )
     # The injected time is a frozen clock for reproducible runs. Real jobs
     # can take minutes. Their retry interval starts when execution ends.

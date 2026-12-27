@@ -37,6 +37,7 @@ RecoveryReasonClass = Literal[
     "publication_failure",
     "scheduler_gap",
     "auth_or_quota",
+    "access_blocked",
     "local_failure",
     "deterministic_failure",
     "unknown",
@@ -95,11 +96,18 @@ _DETERMINISTIC_REASONS = frozenset({"parse_error", "ai_quarantine"})
 _UPSTREAM_REASONS = frozenset({"unavailable", "upstream_4xx"})
 
 
+def pauses_access_denials(cohort_id: str, *, phoenix_enabled: bool) -> bool:
+    """Only pause the optional retry chain. Primary schedules stay independent."""
+    cohort = RECOVERY_COHORT_BY_ID.get(cohort_id)
+    return bool(phoenix_enabled and cohort and cohort.provider in {"hsguru", "hsreplay"})
+
+
 def decide_recovery(
     *,
     outcome: str,
     reason_code: str = "unknown",
     upstream_pending: bool = False,
+    pause_access: bool = False,
 ) -> RecoveryDecision:
     """Return a bounded action without performing any network or storage I/O."""
 
@@ -108,6 +116,8 @@ def decide_recovery(
 
     if normalized_outcome == "fresh_published":
         return RecoveryDecision("complete", "fresh", (), False)
+    if pause_access and normalized_reason == "access_blocked":
+        return RecoveryDecision("pause_provider", "access_blocked", (), False)
     if normalized_outcome == "missing":
         return RecoveryDecision(
             "retry_scheduler",

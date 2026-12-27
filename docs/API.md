@@ -495,6 +495,13 @@ curl -s "https://api.kolodahearthstone.com/v1/hsguru/archetypes?period=black_emp
 очередь трёх отчётов о матчапах также проверяет общую паузу HSGuru перед
 запуском браузера.
 
+При активном Phoenix результат `access_blocked` для HSGuru или HSReplay
+переводит повторное задание в `pause_provider`. Повтор, поставленный прежней
+версией, завершается локально с `skipped`, без запуска парсера. Новые
+плановые проверки продолжаются. Когда каждый источник группы получает
+свежую штатную публикацию, цепочка восстановления закрывается. Для временных
+ошибок транспорта интервалы отсчитываются от завершения попытки.
+
 | Endpoint | Что возвращает |
 | --- | --- |
 | `GET /v1/hsguru/matchups` | Матрица одного среза: `archetypes[]` (`archetype`, `class`, `games`, `winrate`, `popularity_pct`) по убыванию игр и `matchups[]` (`archetype`, `opponent`, `winrate`, `games`); `total_games`, `checked_at`, `changed_at`, `stale`, `source_url`. `meta.available` — форматы, ранги, периоды, монетка, пресеты порогов, `default_period`, `current_period` |
