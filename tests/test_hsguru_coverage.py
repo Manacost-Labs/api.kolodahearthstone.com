@@ -738,3 +738,75 @@ def test_graphql_fields_read_the_imported_dataset(published, monkeypatch) -> Non
         .json()
     )
     assert invalid["errors"][0]["extensions"]["code"] == "VALIDATION_ERROR"
+
+
+@pytest.mark.parametrize(
+    "runner,source_id",
+    [
+        (brawl.refresh_hsguru_brawl, brawl.SOURCE_ID),
+        (esports.refresh_hsguru_esports_points, esports.POINTS_SOURCE_ID),
+    ],
+)
+@pytest.mark.parametrize("old", [None, "2026-10-24T00:00:00+00:00"])
+@pytest.mark.parametrize(
+    "reason,code,stop,kind",
+    [
+        ("access_denied", 403, "phoenix_access_denied", "access_blocked"),
+        ("paused", 429, "phoenix_paused", "rate_limited"),
+        ("upstream", 429, "phoenix_rate_limited", "rate_limited"),
+        ("overloaded", 503, "phoenix_overloaded", "unavailable"),
+    ],
+)
+def test_phoenix_page_refusal_keeps_snapshot_and_stops_queue(
+    isolated, monkeypatch, runner, source_id, old, reason, code, stop, kind
+):
+    from app.phoenix_transport import PhoenixError
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    previous = {"fetched_at": old, "data": {"structured": {"marker": "test"}}}
+    if old:
+        save_dataset(source_id, previous)
+    calls = []
+
+    async def offline(url, validate, render):
+        calls.append(url)
+        raise PhoenixError(reason, code)
+
+    result = asyncio.run(runner(fetcher=offline))
+    status = load_status(source_id)
+    assert len(calls) == 1
+    assert not result["published"] and not result["ok"]
+    assert result["fetched_at"] == status["fetched_at"] == old
+    assert result["stop_reason"] == status["stop_reason"] == stop
+    assert status["failure_reason_code"] == kind
+    assert status["serving_cached_dataset"] == bool(old)
+    assert status["last_refresh_at"] and status["last_refresh_at"] != old
+    assert result["acquisition"]["pages_failed"] == 1
+    assert load_dataset(source_id) == (previous if old else None)
+
+
+def test_mid_batch_pause_does_not_replace_complete_brawl_with_one_page(
+    isolated, monkeypatch
+):
+    from app.phoenix_transport import PhoenixError
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    prior = {
+        "fetched_at": "2026-10-24T00:00:00+00:00",
+        "data": {"structured": {"marker": "good"}},
+    }
+    save_dataset(brawl.SOURCE_ID, prior)
+    normal = RoutedFetcher(_brawl_route)
+    calls = []
+
+    async def partial(url, validate, render):
+        calls.append(url)
+        if len(calls) == 1:
+            return await normal(url, validate, render)
+        raise PhoenixError("paused", 429)
+
+    result = asyncio.run(brawl.refresh_hsguru_brawl(fetcher=partial))
+    assert len(calls) == 2 and result["acquisition"]["pages_ok"] == 1
+    assert not result["published"]
+    assert result["stop_reason"] == "phoenix_paused"
+    assert load_dataset(brawl.SOURCE_ID) == prior

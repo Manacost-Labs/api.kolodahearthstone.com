@@ -96,7 +96,17 @@ class PhoenixError(RuntimeError):
     def __init__(self, reason: str, status: int = 0):
         self.status_code = status
         self.reason = reason
+        # Jobs that read stop_reason directly must honor the same host-wide
+        # refusals as jobs that use batch_stop (including the first HTTP 429).
         self.stop_reason = f"phoenix_{reason}" if reason in STOP_REASONS else None
+        if status in {401, 403} or reason == "access_denied":
+            self.stop_reason = "phoenix_access_denied"
+        elif status == 429 and reason not in {"paused", "daily_limit"}:
+            self.stop_reason = "phoenix_rate_limited"
+        elif reason == "overloaded":
+            self.stop_reason = "phoenix_overloaded"
+        elif status == 503 and reason == "upstream":
+            self.stop_reason = "phoenix_upstream_unavailable"
         super().__init__(f"Phoenix {reason} (HTTP {status})")
 
 
@@ -107,21 +117,39 @@ class BatchStop:
     retryable: bool
 
 
+_BATCH_FAILURES = {
+    **{f"phoenix_{value}": "transport" for value in STOP_REASONS},
+    "phoenix_access_denied": "access_blocked",
+    "phoenix_paused": "rate_limited",
+    "phoenix_daily_limit": "rate_limited",
+    "phoenix_rate_limited": "rate_limited",
+    "phoenix_overloaded": "unavailable",
+    "phoenix_upstream_unavailable": "upstream_5xx",
+    "phoenix_request_limit": "rate_limited",
+}
+
+
 def batch_stop(exc: BaseException) -> BatchStop | None:
     """Distinguish a host-wide refusal from an individual page or schema error."""
-    if not isinstance(exc, PhoenixError):
+    if not isinstance(exc, PhoenixError) or not exc.stop_reason:
         return None
-    if exc.reason == "access_denied" or exc.status_code in {401, 403}:
-        return BatchStop("phoenix_access_denied", "access_blocked", False)
-    if exc.status_code == 429 or exc.reason in {"paused", "daily_limit"}:
-        return BatchStop(
-            exc.stop_reason or "phoenix_rate_limited", "rate_limited", False
-        )
-    if exc.reason == "overloaded":
-        return BatchStop("phoenix_overloaded", "unavailable", True)
-    if exc.stop_reason:
-        return BatchStop(exc.stop_reason, "transport", True)
-    return None
+    failure = _BATCH_FAILURES[exc.stop_reason]
+    return BatchStop(
+        exc.stop_reason, failure, failure in {"transport", "unavailable", "upstream_5xx"}
+    )
+
+
+def stop_fields(reason: str | None) -> dict[str, str]:
+    """Only bounded protocol codes belong in persisted source statuses."""
+    if reason == "premium_session":
+        # A missing or unverified account is not proof of an HTTP denial.
+        return {"stop_reason": reason}
+    if not reason or reason not in _BATCH_FAILURES:
+        return {}
+    return {
+        "stop_reason": reason,
+        "failure_reason_code": _BATCH_FAILURES[reason],
+    }
 
 
 _T = TypeVar("_T")

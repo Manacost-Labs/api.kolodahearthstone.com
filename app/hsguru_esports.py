@@ -767,8 +767,10 @@ def _publish(
     finished_at = datetime.now(UTC).isoformat()
     acquisition = reader.summary()
     structured["acquisition"] = acquisition
-    published = _publishable(source_id, structured)
+    stop = phoenix.stop_fields(reader.stop_reason)
+    published = not stop and _publishable(source_id, structured)
     previous = load_dataset(source_id) or {}
+    observed_at = structured["fetched_at"] if published else previous.get("fetched_at")
     if published:
         save_dataset(
             source_id,
@@ -801,9 +803,7 @@ def _publish(
             "category": "esports",
             "url": url,
             "state": str(state),
-            "fetched_at": structured["fetched_at"]
-            if published
-            else previous.get("fetched_at") or finished_at,
+            "fetched_at": observed_at,
             "http_status": 200 if published else None,
             "backend": phoenix.backend(),
             "rows_total": rows,
@@ -815,6 +815,7 @@ def _publish(
             "serving_cached_dataset": not published and bool(previous),
             "last_refresh_state": str(state),
             "last_refresh_at": finished_at,
+            **stop,
         },
     )
     return {
@@ -822,7 +823,8 @@ def _publish(
         "state": str(state),
         "published": published,
         "source_id": source_id,
-        "fetched_at": structured["fetched_at"],
+        "fetched_at": observed_at,
+        **stop,
         "rows": rows,
         "missing": missing[:50],
         "acquisition": acquisition,

@@ -512,3 +512,35 @@ def test_an_older_source_date_cannot_replace_choices(isolated, base, monkeypatch
     result = _refresh(base, FakeHsReplay(), now=NOW + timedelta(days=15))
     assert result["failed"] and not result["published"]
     assert {r["id"]: r["last_success_at"] for r in _rows(store.TARGETS)} == previous
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_choice_refusal_stops_at_one_target_without_false_premium_label(
+    isolated, base, monkeypatch, status
+):
+    from app import phoenix_transport as phoenix
+    from app.storage import load_status
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    calls = []
+
+    async def offline(url, *args, **kwargs):
+        calls.append(url)
+        if url == ACCOUNT_API:
+            raise phoenix.PhoenixError("account_http", 403)
+        raise phoenix.PhoenixError("upstream", status)
+
+    monkeypatch.setattr(phoenix, "replay", offline)
+    result = _refresh(base, None)
+    assert result["requests"] == len(calls) == 2 and result["attempted"] == 1
+    assert "BRONZE_THROUGH_GOLD" in calls[1]
+    expected = "phoenix_access_denied" if status == 403 else "phoenix_rate_limited"
+    assert (
+        result["stop_reason"]
+        == load_status(choices.SOURCE_ID)["stop_reason"]
+        == expected
+    )
+    assert result["premium_session"]["state"] == "denied"
+    assert not result["published"] and not result["ok"]
+    rows = _rows(store.TARGETS)
+    assert not any(row["state"] == "premium_denied" for row in rows)

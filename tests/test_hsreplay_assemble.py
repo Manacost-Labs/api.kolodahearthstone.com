@@ -1687,3 +1687,36 @@ def test_an_older_source_date_cannot_replace_assemble(isolated, base):
         saved["as_of"] == good_payload(base)["as_of"]
         and saved["checked_at"] == NOW.isoformat()
     )
+
+
+@pytest.mark.parametrize(
+    "reason,code,stop",
+    [
+        ("paused", 429, "phoenix_paused"),
+        ("upstream", 429, "phoenix_rate_limited"),
+        ("access_denied", 403, "phoenix_access_denied"),
+        ("overloaded", 503, "phoenix_overloaded"),
+    ],
+)
+def test_assemble_refusal_preserves_both_formats_and_stops(
+    isolated, base, monkeypatch, reason, code, stop
+):
+    from app import phoenix_transport as phoenix
+
+    first = _refresh(base, FakeHsReplay(base))
+    previous = load_dataset(ha.SOURCE_ID)
+    assert first["published"]
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    calls = []
+
+    async def offline(url, *args, **kwargs):
+        calls.append(url)
+        raise phoenix.PhoenixError(reason, code)
+
+    monkeypatch.setattr(phoenix, "replay", offline)
+    result = _refresh(base, None, now=NOW + timedelta(days=2))
+    assert len(calls) == result["requests"] == 1
+    assert not result["published"] and not result["ok"]
+    assert result["stop_reason"] == load_status(ha.SOURCE_ID)["stop_reason"] == stop
+    assert result["fetched_at"] == first["fetched_at"]
+    assert previous == load_dataset(ha.SOURCE_ID)

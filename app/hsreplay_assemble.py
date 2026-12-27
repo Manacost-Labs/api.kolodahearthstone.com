@@ -443,6 +443,9 @@ async def _refresh_unlocked(
         format_state[format_name] = entry
         if candidate is None:
             failures[format_name] = error
+            if result.stop_reason:
+                stop_reason = result.stop_reason
+                break
             if result.outcome == "account":
                 stop_reason = "scrape_do_account"
                 break
@@ -526,6 +529,7 @@ async def _refresh_unlocked(
     }
     if failures:
         status["last_refresh_failure_class"] = str(SourceState.FETCH_ERROR)
+    status.update(phoenix.stop_fields(stop_reason))
     save_status(SOURCE_ID, status)
     return {
         "ok": not failures,

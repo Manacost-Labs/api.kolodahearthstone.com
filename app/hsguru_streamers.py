@@ -951,6 +951,7 @@ async def _refresh_unlocked(
     }
     if failed_parts:
         status["last_refresh_failure_class"] = str(SourceState.FETCH_ERROR)
+    status.update(phoenix.stop_fields(summary["stop_reason"]))
     save_status(SOURCE_ID, status)
     return {
         "ok": not failed_parts,

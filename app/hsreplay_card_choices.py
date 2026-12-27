@@ -503,12 +503,14 @@ async def _refresh_unlocked(
                         counts["no_data"] += 1
                     counts["changed" if changed else "unchanged"] += 1
                     return
-            if result.outcome == "account":
+            if result.stop_reason or result.outcome == "account":
                 async with lock:
-                    stop_reason = "scrape_do_account"
+                    stop_reason = result.stop_reason or "scrape_do_account"
             counts["processing" if result.outcome == "processing" else "failed"] += 1
             failures = int(target.get("consecutive_failures") or 0)
-            if result.outcome == "denied":
+            if result.outcome == "denied" and (
+                not phoenix.enabled() or target["rank"] != FREE_RANK
+            ):
                 retry = clock() + timedelta(hours=PREMIUM_DENIED_RETRY_HOURS)
                 state, count_failure = "premium_denied", False
             elif result.outcome == "unsupported":
@@ -557,7 +559,7 @@ async def _refresh_unlocked(
         elif not succeeded and (stop_reason or counts["processing"]):
             # No completed slice. Keep the prior dataset and its observation time.
             state = SourceState.PARTIAL
-        elif counts["failed"] or restricted:
+        elif counts["failed"] or restricted or stop_reason:
             state = SourceState.PARTIAL
         else:
             state = SourceState.OK
@@ -646,6 +648,7 @@ async def _refresh_unlocked(
     }
     if counts["failed"] or restricted:
         status["last_refresh_failure_class"] = str(SourceState.FETCH_ERROR)
+    status.update(phoenix.stop_fields(stop_reason))
     save_status(SOURCE_ID, status)
     return {
         "ok": state == SourceState.OK,

@@ -604,6 +604,7 @@ async def _refresh_unlocked(
             f"{row['mmr']}/{row['period']}: {row.get('error') or row['state']}"
             for row in failed
         )[:700]
+    status.update(phoenix_transport.stop_fields(stop_reason))
     save_status(SOURCE_ID, status)
     return {
         "ok": not failed,

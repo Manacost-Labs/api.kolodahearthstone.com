@@ -225,8 +225,10 @@ async def refresh_hsguru_brawl(*, fetcher: PageFetcher | None = None) -> dict[st
     structured["acquisition"] = acquisition
     # The all-ranks table is what consumers read first; without it the run is
     # not a usable Brawl snapshot and the last one keeps being served.
-    published = base is not None and bool(base.get("rows"))
+    stop = phoenix.stop_fields(reader.stop_reason)
+    published = not stop and base is not None and bool(base.get("rows"))
     previous = load_dataset(SOURCE_ID) or {}
+    observed_at = structured["fetched_at"] if published else previous.get("fetched_at")
     if published:
         save_dataset(
             SOURCE_ID,
@@ -277,9 +279,7 @@ async def refresh_hsguru_brawl(*, fetcher: PageFetcher | None = None) -> dict[st
             "category": "brawl",
             "url": meta_url("all", "any_player", ANY_OPPONENT),
             "state": str(status_state),
-            "fetched_at": structured["fetched_at"]
-            if published
-            else previous.get("fetched_at") or finished_at,
+            "fetched_at": observed_at,
             "http_status": 200 if published else None,
             "backend": phoenix.backend(),
             "rows_total": archetypes,
@@ -293,6 +293,7 @@ async def refresh_hsguru_brawl(*, fetcher: PageFetcher | None = None) -> dict[st
             "last_refresh_at": finished_at,
             "missing_slices": missing,
             **failure,
+            **stop,
         },
     )
     return {
@@ -300,7 +301,8 @@ async def refresh_hsguru_brawl(*, fetcher: PageFetcher | None = None) -> dict[st
         "state": str(state),
         "published": published,
         "source_id": SOURCE_ID,
-        "fetched_at": structured["fetched_at"],
+        "fetched_at": observed_at,
+        **stop,
         "meta_slices": len(structured["meta"]),
         "archetypes": archetypes,
         "decks": decks,

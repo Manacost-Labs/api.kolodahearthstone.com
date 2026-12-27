@@ -419,3 +419,34 @@ def test_skip_pending_streamer_reads_after_domain_refusal(monkeypatch):
     results = asyncio.run(concurrent_reads())
     assert [r.stop_reason for r in results] == ["phoenix_access_denied"] * 2
     assert sent == [True]
+
+
+@pytest.mark.parametrize(
+    "status,reason,code,kind,retry",
+    [
+        (429, "upstream", "phoenix_rate_limited", "rate_limited", False),
+        (503, "upstream", "phoenix_upstream_unavailable", "upstream_5xx", True),
+        (503, "overloaded", "phoenix_overloaded", "unavailable", True),
+        (403, "account_http", "phoenix_access_denied", "access_blocked", False),
+    ],
+)
+def test_direct_and_batched_refusals_have_the_same_reason(
+    status, reason, code, kind, retry
+):
+    fault = phoenix.PhoenixError(reason, status)
+    assert fault.stop_reason == code
+    assert phoenix.batch_stop(fault) == phoenix.BatchStop(code, kind, retry)
+    assert phoenix.stop_fields(code) == {
+        "stop_reason": code,
+        "failure_reason_code": kind,
+    }
+
+
+def test_persist_only_known_stop_labels():
+    assert phoenix.stop_fields("phoenix_user_supplied") == {}
+    assert phoenix.stop_fields(None) == {}
+    assert phoenix.stop_fields("premium_session") == {"stop_reason": "premium_session"}
+    assert phoenix.stop_fields("phoenix_request_limit") == {
+        "stop_reason": "phoenix_request_limit",
+        "failure_reason_code": "rate_limited",
+    }

@@ -837,3 +837,96 @@ def test_204_preserves_history_without_serving_old_groups_as_a_fresh_slice(isola
     targets = [r for r in _rows(store.TARGETS) if r["state"] == "no_data"]
     assert targets and all(t["latest_snapshot_id"] is None for t in targets)
     assert any(r["id"] == previous for r in _rows(store.SNAPSHOTS))
+
+
+def test_phoenix_deck_pool_pause_stops_without_reading_old_targets(
+    isolated, monkeypatch
+):
+    from app import phoenix_transport as phoenix
+    from app.storage import load_dataset, load_status
+
+    prior = _refresh(FakeHsReplay())
+    published = load_dataset(mulligan.SOURCE_ID)
+    assert prior["published"]
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    calls = []
+
+    async def offline(url, *args, **kwargs):
+        calls.append(url)
+        if url == mulligan.ACCOUNT_API:
+            return phoenix.Page('{"is_premium": true}', 200, url)
+        raise phoenix.PhoenixError("paused", 429)
+
+    monkeypatch.setattr(phoenix, "replay", offline)
+    result = _refresh(None, now=NOW + timedelta(days=3))
+    assert result["requests"] == len(calls) == 2 and result["attempted"] == 0
+    assert calls[1].startswith(mulligan.DECK_LIST_API)
+    assert not result["published"] and not result["ok"]
+    assert (
+        result["stop_reason"]
+        == load_status(mulligan.SOURCE_ID)["stop_reason"]
+        == "phoenix_paused"
+    )
+    assert load_dataset(mulligan.SOURCE_ID) == published
+
+
+def test_phoenix_mulligan_refusal_stops_at_first_target(isolated, monkeypatch):
+    from app import phoenix_transport as phoenix
+    from app.storage import load_status
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    calls = []
+
+    async def offline(url, *args, **kwargs):
+        import json
+
+        calls.append(url)
+        if url == mulligan.ACCOUNT_API:
+            raise phoenix.PhoenixError("account_http", 403)
+        if url.startswith(mulligan.DECK_LIST_API):
+            return phoenix.Page(json.dumps(DECK_LIST), 200, url)
+        raise phoenix.PhoenixError("upstream", 429)
+
+    monkeypatch.setattr(phoenix, "replay", offline)
+    result = _refresh(None)
+    assert result["requests"] == len(calls) == 3 and result["attempted"] == 1
+    assert (
+        result["stop_reason"]
+        == load_status(mulligan.SOURCE_ID)["stop_reason"]
+        == "phoenix_rate_limited"
+    )
+    assert not result["published"] and not result["ok"]
+
+
+@pytest.mark.parametrize(
+    "enabled_wild,expected_state,expected_deck_calls",
+    [(False, "ok", 4), (True, "partial", 8)],
+)
+def test_phoenix_skips_disabled_formats_but_reports_a_failed_enabled_pool(
+    isolated, monkeypatch, enabled_wild, expected_state, expected_deck_calls
+):
+    from dataclasses import replace
+    from app.storage import load_status
+
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    settings = replace(ONE_DECK, wild_popular_decks=int(enabled_wild))
+
+    class WildUnavailable(FakeHsReplay):
+        async def __call__(self, url):
+            if url.startswith(mulligan.DECK_LIST_API) and "WILD" in url.upper():
+                self.calls.append(url)
+                return FetchResult("error")
+            return await super().__call__(url)
+
+    fake = WildUnavailable()
+    result = _refresh(fake, settings=settings)
+    assert result["state"] == expected_state
+    assert result["published"] and result["changed"] == 36
+    assert result["attempted"] == 36
+    assert load_status(mulligan.SOURCE_ID)["last_refresh_state"] == expected_state
+    assert (
+        sum(url.startswith(mulligan.DECK_LIST_API) for url in fake.calls)
+        == expected_deck_calls
+    )
+    assert len(result["deck_pools"]["failed"]) == (4 if enabled_wild else 0)
+    assert len(result["deck_pools"]["skipped"]) == (0 if enabled_wild else 4)

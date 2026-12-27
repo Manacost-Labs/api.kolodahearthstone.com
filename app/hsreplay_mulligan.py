@@ -541,6 +541,7 @@ class FetchResult:
     status: int | None = None
     credits: int = 0
     detail: str = ""
+    stop_reason: str | None = None
 
 
 JsonFetcher = Callable[[str], Awaitable[FetchResult]]
@@ -645,7 +646,10 @@ class ScrapeDoClient:
                     else "error"
                 )
                 return FetchResult(
-                    outcome, status=status, detail=f"phoenix_http_{status}"
+                    outcome,
+                    status=status,
+                    detail=exc.stop_reason or f"phoenix_http_{status}",
+                    stop_reason=exc.stop_reason,
                 )
             except Exception as exc:
                 return FetchResult("error", detail=type(exc).__name__)
@@ -805,9 +809,20 @@ async def _refresh_deck_pools(
 
     names = _archetype_names()
     report: dict[str, Any] = {"listed": {}, "failed": {}, "skipped": []}
+    disabled = {
+        name
+        for name in FORMATS
+        if not (
+            getattr(settings, f"{name}_popular_decks")
+            or getattr(settings, f"{name}_winrate_decks")
+        )
+    }
     due: list[tuple[str, str]] = []
     for format_name in FORMATS:
         for rank in RANKS:
+            if phoenix.enabled() and format_name in disabled:
+                report["skipped"].append(f"{format_name}:{rank}")
+                continue
             listed_at = _parse_time(
                 store.deck_pool_listed_at(conn, format_name=format_name, rank=rank)
             )
@@ -824,6 +839,8 @@ async def _refresh_deck_pools(
     async def one(format_name: str, rank: str) -> None:
         key = f"{format_name}:{rank}"
         result = await fetch(deck_list_url(format_name, rank))
+        if result.stop_reason:
+            report["stop_reason"] = result.stop_reason
         if result.outcome != "ok":
             report["failed"][key] = result.outcome
             return
@@ -845,7 +862,10 @@ async def _refresh_deck_pools(
             report["failed"][key] = f"contract: {exc}"
             return
         if not decks:
-            report["failed"][key] = "empty"
+            if format_name in disabled:
+                report["skipped"].append(key)
+            else:
+                report["failed"][key] = "empty"
             return
         report["listed"][key] = store.replace_deck_pool(
             conn,
@@ -855,7 +875,15 @@ async def _refresh_deck_pools(
             listed_at=now.isoformat(),
         )
 
-    await asyncio.gather(*(one(format_name, rank) for format_name, rank in due))
+    if phoenix.enabled():
+        # A gather reserves work for every rank before the first answer.
+        for format_name, rank in due:
+            if report.get("stop_reason"):
+                report["skipped"].append(f"{format_name}:{rank}")
+                continue
+            await one(format_name, rank)
+    else:
+        await asyncio.gather(*(one(format_name, rank) for format_name, rank in due))
     return report
 
 
@@ -896,7 +924,6 @@ async def _refresh_unlocked(
                 counters["credits"] += max(0, int(result.credits or 0))
             return result
 
-        stop_reason: str | None = None
         premium = await probe_premium(counted)
         previous = premium_session_from_run(store.latest_finished_run(conn))
         if premium["state"] == "unknown" and previous["state"] in PREMIUM_BAD_STATES:
@@ -928,6 +955,7 @@ async def _refresh_unlocked(
             now=started,
             premium_ok=not premium_blocked(),
         )
+        stop_reason: str | None = pools.get("stop_reason")
         premium_denials += sum(
             1 for outcome in pools["failed"].values() if outcome == "denied"
         )
@@ -1022,9 +1050,9 @@ async def _refresh_unlocked(
                         counts["no_data"] += 1
                     counts["changed" if changed else "unchanged"] += 1
                     return
-            if result.outcome == "account":
+            if result.stop_reason or result.outcome == "account":
                 async with lock:
-                    stop_reason = "scrape_do_account"
+                    stop_reason = result.stop_reason or "scrape_do_account"
             # HSReplay still computing is an upstream readiness state, not a failure.
             counts["processing" if result.outcome == "processing" else "failed"] += 1
             failures = int(target.get("consecutive_failures") or 0)
@@ -1095,6 +1123,8 @@ async def _refresh_unlocked(
 
         workers = phoenix.job_concurrency(settings.concurrency)
         await asyncio.gather(*(worker() for _ in range(workers)))
+        if phoenix.enabled() and premium_blocked() and stop_reason is None:
+            stop_reason = "premium_session"
         if premium["state"] in PREMIUM_BAD_STATES and not alerted:
             await _alert_premium(str(premium["detail"]))
         pruned = store.prune(conn, now=started, snapshot_days=settings.snapshot_days)
@@ -1105,7 +1135,7 @@ async def _refresh_unlocked(
         elif not succeeded and (stop_reason or counts["processing"] or pools["failed"]):
             # No completed slice. Keep the prior dataset and its observation time.
             state = SourceState.PARTIAL
-        elif counts["failed"] or premium_blocked():
+        elif counts["failed"] or premium_blocked() or stop_reason or pools["failed"]:
             state = SourceState.PARTIAL
         else:
             state = SourceState.OK
@@ -1195,6 +1225,7 @@ async def _refresh_unlocked(
         status["last_refresh_failure_class"] = str(
             SourceState.HTTP_ERROR if premium_blocked() else SourceState.FETCH_ERROR
         )
+    status.update(phoenix.stop_fields(stop_reason))
     save_status(SOURCE_ID, status)
     return {
         "ok": state == SourceState.OK,
