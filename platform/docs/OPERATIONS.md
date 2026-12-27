@@ -255,6 +255,11 @@ and the exchange step of `api-uploads-offload`. Keep every holder short:
 - `index-media-assets.php` never enters `uploads/.s3-storage` and reuses the
   indexed size/mtime of offloaded links; only unseen links are stat()ed
   (at most 2000 per run).
+- Two small catalogue backup tables have no primary key. Shadow synchronization
+  replaces their rows using transactional delete and insert so duplicate rows
+  retain their multiplicity. Requesting an exclusive table lock here can fail
+  during the daily backup and roll back every analytics change in the batch.
+  Check the last successful shadow sync before comparing REST and GraphQL.
 - The PostgreSQL 17 media indexer merges the completed scan by `relative_path`
   inside one transaction. It retains metadata for known offloaded links and
   leaves unchanged rows untouched. `indexed_at` records when this version of

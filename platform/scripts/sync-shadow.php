@@ -225,21 +225,13 @@ BEGIN
                AND namespace.nspname = target_schema
                AND relation.relname = table_record.table_name;
 
-            IF primary_keys IS NULL OR cardinality(primary_keys) = 0 THEN
-                EXECUTE format('TRUNCATE TABLE %I.%I', target_schema, table_record.table_name);
-                EXECUTE format(
-                    'INSERT INTO %I.%I (%s) SELECT %s FROM %I.%I',
-                    target_schema, table_record.table_name, column_list, column_list,
-                    source_schema, table_record.table_name
-                );
-                CONTINUE;
-            END IF;
-
-            -- MariaDB periodically deletes and recreates these rows, so the
-            -- same natural relationship can legitimately receive a new id.
-            -- A primary-key upsert would then collide with the natural unique
-            -- index. Replace the small authoritative snapshot atomically.
-            IF format('%s.%s', target_schema, table_record.table_name) = ANY(authoritative_replace_tables) THEN
+            -- Replace the two small keyless backups as multisets. A transactional
+            -- DELETE preserves concurrent readers (including pg_dump) so they
+            -- cannot veto the analytics merge in this same transaction.
+            -- MariaDB also recreates some keyed relationships with a new id.
+            -- An upsert for those would collide with the natural unique index.
+            IF primary_keys IS NULL OR cardinality(primary_keys) = 0
+                OR format('%s.%s', target_schema, table_record.table_name) = ANY(authoritative_replace_tables) THEN
                 EXECUTE format('DELETE FROM %I.%I', target_schema, table_record.table_name);
                 EXECUTE format(
                     'INSERT INTO %I.%I (%s) SELECT %s FROM %I.%I',

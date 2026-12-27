@@ -94,6 +94,32 @@ class CatalogMerge(unittest.TestCase):
                          psql('SELECT * FROM catalog.battlegrounds_heroes ORDER BY 1'))
         self.assertEqual(before, psql("SELECT xmin FROM catalog.battlegrounds_heroes WHERE card_id = 'A'"))
 
+    def test_keyless_catalog_keeps_backup_readers_compatible(self):
+        psql("CREATE TABLE catalog.backup_sample (name text, note jsonb);"
+             "INSERT INTO catalog.backup_sample VALUES ('old', 'null')")
+        # Duplicates are part of the source snapshot when there is no key.
+        stage('backup_sample', 'name, note', "'new', '{}'", "'new', '{}'", "'another', NULL")
+        locks = psql(f"""BEGIN;
+            SET LOCAL session_replication_role = replica;
+            {MERGE}
+            SELECT count(*) FROM pg_locks WHERE pid=pg_backend_pid()
+              AND relation='catalog.backup_sample'::regclass
+              AND mode='AccessExclusiveLock';
+            COMMIT;""")
+        self.assertEqual('0', locks)
+        self.assertEqual('another|1\nnew|2', psql(
+            'SELECT name, count(*) FROM catalog.backup_sample GROUP BY name ORDER BY name'))
+        psql('DELETE FROM catalog_stage.backup_sample')
+        merge()
+        self.assertEqual('0', psql('SELECT count(*) FROM catalog.backup_sample'))
+
+    def test_a_failed_insert_keeps_the_previous_keyless_snapshot(self):
+        psql("CREATE TABLE catalog.backup_sample (value integer CHECK (value > 0));"
+             "INSERT INTO catalog.backup_sample VALUES (42)")
+        stage('backup_sample', 'value', '41', '-1')
+        self.assertIn('check constraint', merge(fail=True))
+        self.assertEqual('42', psql('SELECT value FROM catalog.backup_sample'))
+
     def test_card_history_keeps_versions_that_left_the_source(self):
         psql("INSERT INTO catalog.catalog_card_versions VALUES (1, 'A'), (2, 'A')")
         stage('catalog_card_versions', 'id, card_id', "2, 'A'", "3, 'A'", "4, 'B'")
