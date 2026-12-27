@@ -1084,6 +1084,102 @@ def public_baseline(isolated, monkeypatch):
     return _full_state()
 
 
+def _stagger_public_targets(start, *, delay=20, backoff=False):
+    """Put two successful targets just after the refresh's initial cutoff."""
+    from app.db import get_db_connection
+
+    db = get_db_connection()
+    try:
+        for t in store.active_targets(db):
+            if t["premium"] or t["period"] == "current_patch":
+                continue
+            ttl = timedelta(hours=mulligan.ttl_hours(t))
+            success = start + timedelta(seconds=delay) - ttl
+            db.execute(
+                f"UPDATE {store.TARGETS} SET last_success_at=?,next_attempt_after=? WHERE id=?",
+                (success.isoformat(), (start + timedelta(seconds=1)).isoformat() if backoff else None,
+                 t["id"]),
+            )
+        db.commit()
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("with_classes", [False, True])
+@pytest.mark.parametrize(
+    "elapsed,cap,backoff,expected",
+    [(18, None, False, 1), (20, None, False, 3), (81, None, False, 3),
+     (81, 3, False, 1), (81, 4, False, 2), (81, None, True, 1)],
+)
+def test_one_final_pass_over_public_ttls(
+    isolated, monkeypatch, with_classes, elapsed, cap, backoff, expected,
+):
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    assert _refresh(_rich_bronze_gold() if with_classes else FakeHsReplay())["published"]
+    start = NOW + timedelta(days=14)
+    _stagger_public_targets(start, backoff=backoff)
+    prior = _full_state()
+    public = _only_public(_public_result())
+    clock = [start]
+    monkeypatch.setattr(mulligan, "_now", lambda: clock[0])
+
+    async def advancing(url):
+        response = await public(url)
+        if url.startswith(mulligan.MULLIGAN_API):
+            clock[0] += timedelta(seconds=elapsed)
+        return response
+
+    result = _refresh(advancing, now=None, max_requests=cap)
+    calls = public.mulligan_calls()
+    assert len(calls) == len(set(calls)) == expected
+    assert all(not mulligan.phoenix.requires_account(url) for url in calls)
+    assert public.calls.count(mulligan.ACCOUNT_API) == 1
+    assert result["requests"] == expected + 2
+    assert result["attempted"] == (0 if with_classes else expected)
+    assert result["public_aggregates"]["attempted"] == (expected if with_classes else 0)
+    if with_classes:
+        assert _full_state() == prior
+    assert result["targets_due_after_run"] >= 0
+
+
+def test_a_denied_public_request_cannot_trigger_a_second_pass(public_baseline, monkeypatch):
+    start = NOW + timedelta(days=14)
+    _stagger_public_targets(start)
+    before = _full_state()
+    clock = [start]
+    public = _only_public(FetchResult("denied", status=403, stop_reason="phoenix_access_denied"))
+    monkeypatch.setattr(mulligan, "_now", lambda: clock[0])
+
+    async def advancing(url):
+        response = await public(url)
+        if url.startswith(mulligan.MULLIGAN_API):
+            clock[0] += timedelta(seconds=81)
+        return response
+
+    assert _refresh(advancing, now=None)["stop_reason"] == "phoenix_access_denied"
+    assert len(public.mulligan_calls()) == 1 and _full_state() == before
+
+
+def test_already_due_parent_can_cross_the_separate_public_ttl(public_baseline, monkeypatch):
+    prior = NOW + timedelta(days=14)
+    assert _refresh(_only_public(_public_result()), now=prior)["public_aggregates"]["changed"] == 3
+    clock = [prior + timedelta(hours=144) - timedelta(seconds=10)]
+    monkeypatch.setattr(mulligan, "_now", lambda: clock[0])
+    public = _only_public(_public_result(when="2026-11-08T01:00:00Z"))
+
+    async def advancing(url):
+        result = await public(url)
+        if url.startswith(mulligan.MULLIGAN_API):
+            clock[0] += timedelta(seconds=20)
+        return result
+
+    report = _refresh(advancing, now=None)
+    assert len(public.mulligan_calls()) == 2
+    assert report["public_aggregates"]["attempted"] == 2
+    assert report["skipped_premium"] == 36
+    assert report["targets_due"] == 36 and _full_state() == public_baseline
+
+
 def test_public_guide_can_update_all_without_replacing_matchups(public_baseline):
     from app.storage import load_dataset
 

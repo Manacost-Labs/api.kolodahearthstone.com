@@ -930,6 +930,37 @@ async def _refresh_deck_pools(
     return report
 
 
+def _new_public_work(
+    conn: Any,
+    active: list[dict[str, Any]],
+    initial: list[dict[str, Any]],
+    supplements: list[dict[str, Any]],
+    aggregates: public.Aggregates,
+    cutoff: datetime,
+) -> list[tuple[dict[str, Any], bool, bool]]:
+    """One final TTL check. A full snapshot and its public total have distinct clocks."""
+    original = {t["id"] for t in initial}
+    queued = {t["id"] for t in supplements}
+    work = []
+    for target in due_targets(active, cutoff):
+        if (not public.eligible(target) or target["state"] != "ok"
+                or target.get("next_attempt_after") or target["id"] in queued):
+            continue
+        pending = target["id"] in original
+        item = aggregates.entries.get(str(target["id"]), {})
+        if item.get("retry_at") or (pending and not item.get("checked_at")):
+            continue
+        separate = store.has_opponent_groups(conn, target["latest_snapshot_id"])
+        if separate:
+            if not aggregates.due(target, cutoff):
+                continue
+        elif pending:
+            continue
+        if not phoenix.requires_account(mulligan_api_url(target)):
+            work.append((target, separate, pending))
+    return work
+
+
 async def _refresh_unlocked(
     *,
     settings: Settings,
@@ -1221,6 +1252,24 @@ async def _refresh_unlocked(
                 stop_reason = "deadline"
                 break
             await handle(target, aggregate=True)
+        # A long run can cross the TTL of nearby public targets. Recheck once
+        # without sleeping or making a second account request. A refusal, an
+        # explicit retry delay or an exhausted budget always wins.
+        if (now is None and phoenix.enabled() and not client.include_opponent_groups
+                and stop_reason is None and not client.exhausted()):
+            for target, separate, pending in _new_public_work(
+                conn, active, due, supplements, aggregates, clock()
+            ):
+                if stop_reason is not None or client.exhausted():
+                    break
+                if loop.time() >= deadline:
+                    stop_reason = "deadline"
+                    break
+                if not pending:
+                    due.append(target)
+                    if separate:
+                        counts["skipped_premium"] += 1
+                await handle(target, aggregate=separate)
         if phoenix.enabled() and premium_blocked() and stop_reason is None:
             stop_reason = "premium_session"
         if premium["state"] in PREMIUM_BAD_STATES and not alerted:
