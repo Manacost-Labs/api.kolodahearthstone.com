@@ -7,9 +7,11 @@ import gzip
 import json
 import os
 import socket
+import threading
 import time
 from collections.abc import Awaitable, Iterable, Mapping
 from dataclasses import dataclass
+from time import monotonic
 from typing import TypeVar
 from urllib.parse import parse_qs, urlsplit
 
@@ -63,7 +65,8 @@ def supports(url: str) -> bool:
 
 # Only protocol values belong in metrics. Never store an arbitrary remote
 # error message or include URLs in a stop reason.
-ERROR_CODES = frozenset(
+CHALLENGES = frozenset({"challenge_confirmed", "challenge_timeout", "challenge_detected"})
+ERROR_CODES = CHALLENGES | frozenset(
     {
         "access_denied",
         "browser_error",
@@ -79,7 +82,7 @@ ERROR_CODES = frozenset(
         "upstream",
     }
 )
-STOP_REASONS = frozenset(
+STOP_REASONS = CHALLENGES | frozenset(
     {
         "access_denied",
         "paused",
@@ -99,7 +102,9 @@ class PhoenixError(RuntimeError):
         # Jobs that read stop_reason directly must honor the same host-wide
         # refusals as jobs that use batch_stop (including the first HTTP 429).
         self.stop_reason = f"phoenix_{reason}" if reason in STOP_REASONS else None
-        if status in {401, 403} or reason == "access_denied":
+        if reason in CHALLENGES:
+            self.stop_reason = f"phoenix_{reason}"
+        elif status in {401, 403} or reason == "access_denied":
             self.stop_reason = "phoenix_access_denied"
         elif status == 429 and reason not in {"paused", "daily_limit"}:
             self.stop_reason = "phoenix_rate_limited"
@@ -119,6 +124,7 @@ class BatchStop:
 
 _BATCH_FAILURES = {
     **{f"phoenix_{value}": "transport" for value in STOP_REASONS},
+    **{f"phoenix_{value}": "access_blocked" for value in CHALLENGES},
     "phoenix_access_denied": "access_blocked",
     "phoenix_paused": "rate_limited",
     "phoenix_daily_limit": "rate_limited",
@@ -242,6 +248,38 @@ def _exchange(options: dict) -> dict:
     return data
 
 
+# A socket refusal already pauses the shared browser. Avoid sending every
+# subsequent page in a long batch across the socket and into the usage DB.
+# One bounded entry per domain. First-party account reads do not use this.
+_pauses: dict[str, tuple[str, float]] = {}
+_pause_lock = threading.Lock()
+
+
+def _paused(host: str) -> bool:
+    with _pause_lock:
+        entry = _pauses.get(host)
+        if not entry:
+            return False
+        path, deadline = entry
+        if deadline <= monotonic():
+            _pauses.pop(host)
+            return False
+        return path == os.environ.get("HS_PHOENIX_SOCKET")
+
+
+def _remember_pause(host: str, delay: object) -> None:
+    if type(delay) is not int or not 1 <= delay <= 86400:
+        return
+    path = os.environ.get("HS_PHOENIX_SOCKET")
+    if not path:
+        return
+    until = monotonic() + delay
+    with _pause_lock:
+        old = _pauses.get(host)
+        if old is None or old[0] != path or old[1] < until:
+            _pauses[host] = path, until
+
+
 def read(
     url: str, *, kind: str, timeout_ms: int | None = None, full_page: bool = False
 ) -> Page:
@@ -249,8 +287,11 @@ def read(
         raise PhoenixError("unsupported_origin")
     # The generic HTML/screenshot paths bypass replay(). Refuse locally
     # without consuming the browser quota or forwarding account data.
-    if urlsplit(url).hostname.removeprefix("www.") == "hsreplay.net" and requires_account(url):
+    host = urlsplit(url).hostname.removeprefix("www.")
+    if host == "hsreplay.net" and requires_account(url):
         raise PhoenixError("account_required")
+    if _paused(host):
+        raise PhoenixError("paused", 429)
     started = time.monotonic()
     options = dict(
         url=url,
@@ -269,6 +310,13 @@ def read(
         status = result["status"]
         if result.get("error") or not 200 <= status < 300:
             error = result.get("error")
+            if status in {401, 403, 429, 503}:
+                _remember_pause(host, result.get("retry_after"))
+            if status == 403 and isinstance(error, str) and error in CHALLENGES:
+                # The protocol v1 status is a stop signal, not HTTP evidence.
+                seen = result.get("upstream_status")
+                observed = seen if type(seen) is int and 100 <= seen <= 599 else 0
+                raise PhoenixError(error, observed)
             if status in {401, 403}:
                 reason = "access_denied"
             elif isinstance(error, str) and error in ERROR_CODES:
@@ -288,7 +336,7 @@ def read(
     except PhoenixError as exc:
         provider_usage.record_call(
             "phoenix",
-            status=exc.status_code,
+            status=exc.status_code or None,
             **usage,
             outcome="failed",
             reason=exc.reason,

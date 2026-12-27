@@ -989,7 +989,7 @@ async def _fetch_phoenix_json_body(url: str, source_id: str) -> str:
         try:
             page = await phoenix_transport.replay(url, source_id)
         except phoenix_transport.PhoenixError as exc:
-            if exc.status_code == 202:
+            if exc.status_code == 202 and not exc.stop_reason:
                 raise _HsReplayQueryStillProcessing(None) from None
             if phoenix_transport.batch_stop(exc) is not None:
                 with state.lock:
