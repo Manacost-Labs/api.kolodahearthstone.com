@@ -446,8 +446,18 @@ def _capture_failure_type(exc: Exception) -> str:
     return "ScreenshotCaptureError"
 
 
+class CaptureTransportError(RuntimeError):
+    """Only sanitized transport evidence may reach pipeline telemetry."""
+
+    def __init__(self, message: str, error: phoenix.PhoenixError) -> None:
+        super().__init__(message)
+        self.fields = _failed_refresh_fields(error)
+
+
 def _sanitized_capture_exception(exc: Exception, error_code: str) -> Exception:
     message = f"live screenshot capture failed (code={error_code})"
+    if isinstance(exc, phoenix.PhoenixError):
+        return CaptureTransportError(message, exc)
     if isinstance(exc, ValueError):
         return ValueError(message)
     return RuntimeError(message)

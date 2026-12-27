@@ -2716,30 +2716,55 @@ def api_patch_detail(
     return payload
 
 
-@app.get("/api/bg/compositions/screenshot/latest")
-def bg_compositions_latest_screenshot() -> dict:
+@app.get("/api/bg/compositions/screenshot/latest", response_model=dict)
+@app.head("/api/bg/compositions/screenshot/latest", include_in_schema=False)
+def bg_compositions_latest_screenshot(request: Request) -> Response:
     from .hsreplay_bg_screenshots import (
         latest_compositions_screenshot,
         public_compositions_screenshot,
     )
+    from .public_cache import slice_response
 
     payload = latest_compositions_screenshot()
     if payload is None:
-        raise HTTPException(status_code=404, detail="No Battlegrounds compositions screenshot captured yet")
-    return public_compositions_screenshot(payload)
+        raise HTTPException(
+            status_code=404,
+            detail="No Battlegrounds compositions screenshot captured yet",
+            headers={"Cache-Control": "no-store"},
+        )
+    return slice_response(request, public_compositions_screenshot(payload))
 
 
 @app.get("/api/bg/compositions/screenshot/latest/image")
-def bg_compositions_latest_screenshot_image() -> FileResponse:
+@app.head("/api/bg/compositions/screenshot/latest/image", include_in_schema=False)
+def bg_compositions_latest_screenshot_image(request: Request) -> Response:
+    import hashlib
+
     from .hsreplay_bg_screenshots import latest_compositions_screenshot
+    from .public_cache import _etag_matches, build_etag
 
     payload = latest_compositions_screenshot()
     if payload is None or not payload.get("image_path"):
-        raise HTTPException(status_code=404, detail="No Battlegrounds compositions screenshot image captured yet")
+        raise HTTPException(
+            status_code=404,
+            detail="No Battlegrounds compositions screenshot image captured yet",
+            headers={"Cache-Control": "no-store"},
+        )
     path = Path(str(payload["image_path"]))
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="Screenshot image file is missing")
-    return FileResponse(path)
+    try:
+        with path.open("rb") as image:
+            revision = hashlib.file_digest(image, "sha256").hexdigest()
+    except OSError:
+        raise HTTPException(
+            status_code=404,
+            detail="Screenshot image file is missing",
+            headers={"Cache-Control": "no-store"},
+        ) from None
+    etag = build_etag(request.url.path, request.scope.get("query_string") or b"", revision)
+    headers = {"Cache-Control": "no-cache", "ETag": etag}
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    return FileResponse(path, headers=headers)
 
 
 @app.get("/api/db/archetypes/{archetype_id}")

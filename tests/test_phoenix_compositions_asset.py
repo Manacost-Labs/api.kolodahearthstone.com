@@ -260,3 +260,83 @@ def test_corrupt_primary_and_metadata_history_return_unavailable_instead_of_cras
         (local / f"{name}.json").write_text("null")
     assert shots.latest_compositions_screenshot() is None
     assert not shots.compositions_screenshot_asset_quality_report()["ok"]
+
+
+def test_cli_preserves_reason_when_there_is_no_image(local, monkeypatch):
+    from app import cli, reliability_telemetry
+
+    recorder = Mock()
+    monkeypatch.setattr(reliability_telemetry, "record_terminal_results", recorder)
+    mock = AsyncMock(side_effect=phoenix.PhoenixError("challenge_confirmed", 403))
+    monkeypatch.setattr(shots, "scrape_source_with_options", mock)
+    with pytest.raises(RuntimeError, match="phoenix_challenge_confirmed"):
+        cli._run_pipeline_command_with_telemetry(
+            SOURCE,
+            lambda: asyncio.run(
+                shots.capture_compositions_screenshot(allow_cached_on_failure=True)
+            ),
+        )
+    terminal = recorder.call_args.args[1][0]
+    assert terminal["failure_reason_code"] == "access_blocked"
+    assert terminal["last_refresh_http_status"] == 403
+    assert reliability_telemetry.classify_terminal_status(terminal) == "failed"
+    assert mock.await_count == 1
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize("kind", ["metadata", "image"])
+def test_etag_tracks_the_selected_asset_even_if_all_dataset_dates_are_equal(
+    local, monkeypatch, method, kind
+):
+    from io import BytesIO
+
+    from PIL import Image
+    from starlette.testclient import TestClient
+
+    from app import public_cache
+    from app.main import app
+
+    monkeypatch.setattr(public_cache, "_latest_dataset_timestamp", lambda: "unchanged")
+    client = TestClient(app)
+    original = cache(local)
+    path = "/api/bg/compositions/screenshot/latest" + (
+        "/image" if kind == "image" else ""
+    )
+    initial = client.get(path)
+    assert initial.status_code == 200 and initial.headers["etag"]
+    old = {"If-None-Match": initial.headers["etag"]}
+    if kind == "image":
+        with Image.open(BytesIO(initial.content)) as im:
+            im.transpose(Image.Transpose.FLIP_LEFT_RIGHT).save(original["image_path"])
+    else:
+        storage.save_status(
+            SOURCE,
+            {
+                "source_id": SOURCE,
+                "fetched_at": DATE,
+                "serving_cached_dataset": True,
+                "last_refresh_state": "fetch_error",
+            },
+        )
+    changed = client.request(method, path, headers=old)
+    assert (
+        changed.status_code == 200 and changed.headers["etag"] != old["If-None-Match"]
+    )
+    assert changed.headers["cache-control"] == "no-cache"
+    if method == "HEAD":
+        assert not changed.content
+    elif kind == "metadata":
+        assert changed.json()["serving_cached_asset"] is True
+    else:
+        assert changed.content != initial.content
+        partial = client.get(path, headers={"Range": "bytes=0-31"})
+        assert partial.status_code == 206 and partial.content == changed.content[:32]
+    current = {"If-None-Match": changed.headers["etag"]}
+    same = client.request(method, path, headers=current)
+    assert same.status_code == 304 and not same.content
+    assert same.headers["etag"] == current["If-None-Match"]
+    for p in local.glob("*.json"):
+        p.write_text("null")
+    missing = client.request(method, path, headers=current)
+    assert missing.status_code == 404 and missing.headers["cache-control"] == "no-store"
+    assert "etag" not in missing.headers

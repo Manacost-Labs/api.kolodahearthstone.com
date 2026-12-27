@@ -109,12 +109,16 @@ def _run_pipeline_command_with_telemetry(
         if (
             not diagnostic
             and source_id == "hsreplay_battlegrounds_compositions_screenshot"
-            and screenshot_contract_failure
         ):
-            terminal.update(
-                state=SourceState.QUALITY_ERROR,
-                failure_reason_code="contract",
-            )
+            from .hsreplay_bg_screenshots import CaptureTransportError
+
+            if isinstance(exc, CaptureTransportError):
+                terminal.update(exc.fields)
+            if screenshot_contract_failure or terminal["failure_reason_code"] == "contract":
+                terminal.update(
+                    state=SourceState.QUALITY_ERROR,
+                    failure_reason_code="contract",
+                )
         record(terminal)
         raise
 
@@ -872,7 +876,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     bg_compositions_screenshot = sub.add_parser(
         "capture-bg-compositions-screenshot",
-        help="Capture a Firecrawl screenshot of HSReplay Battlegrounds compositions.",
+        help="Capture a validated screenshot of HSReplay Battlegrounds compositions.",
     )
     bg_compositions_screenshot.add_argument("--scheduled", action="store_true")
     bg_compositions_screenshot.add_argument("--schedule-id")

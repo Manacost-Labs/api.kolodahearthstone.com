@@ -65,8 +65,8 @@ Authorization: Bearer khs_v1_<token-id>_<secret>
 | `GET` | `/api/bg/heroes/{dbfId}/best-composition` | Лучший состав героя и топ составов. |
 | `GET` | `/api/patches` | SQLite-backed база патчей Hearthstone с привязкой к hs-manacost.ru и wiki. |
 | `GET` | `/api/patches/{version}` | Детали одного патча по wiki-версии или версии hs-manacost.ru. |
-| `GET` | `/api/bg/compositions/screenshot/latest` | Метаданные последнего проверенного снимка композиций полей сражений. |
-| `GET` | `/api/bg/compositions/screenshot/latest/image` | Файл последнего screenshot BG compositions. |
+| `GET`, `HEAD` | `/api/bg/compositions/screenshot/latest` | Метаданные последнего проверенного снимка композиций полей сражений. |
+| `GET`, `HEAD` | `/api/bg/compositions/screenshot/latest/image` | Файл последнего screenshot BG compositions. |
 | `GET` | `/api/db/archetypes` | SQL-backed список последних HSReplay archetype snapshots. |
 | `GET` | `/api/db/archetypes/{id}` | Детали архетипа: summary, mulligan, matchups, decks, history. |
 | `GET` | `/api/db/archetypes/{id}/mulligan` | Mulligan guide архетипа. |
@@ -2028,6 +2028,10 @@ curl -s "https://api.kolodahearthstone.com/api/patches/35.6.2?include_content=fa
 `serving_cached_asset` сообщает о выдаче прежней версии после неудачи или
 о восстановлении из истории при повреждении указателя. Дата отсутствующего
 или недатированного снимка не заменяется временем попытки.
+
+У метаданных и изображения отдельные `ETag`. Условные запросы `GET` и `HEAD`
+возвращают 304 только после проверки выбранной публикации. Если нет ни
+одной пригодной копии, оба маршрута возвращают 404 с `Cache-Control: no-store`.
 
 ```bash
 curl -s "https://api.kolodahearthstone.com/api/bg/compositions/screenshot/latest" | jq .

@@ -68,6 +68,12 @@ def _no_store_path(path: str) -> bool:
 
 
 def _cacheable_path(path: str) -> bool:
+    if path.rstrip("/") in {
+        "/api/bg/compositions/screenshot/latest",
+        "/api/bg/compositions/screenshot/latest/image",
+    }:
+        # A binary asset can change without any dataset timestamp changing.
+        return False
     if path.rstrip("/") in {"/v1/hsreplay/card-choices", "/v1/hsreplay/mulligan"}:
         # Age crosses a TTL without a write. These handlers use slice_response.
         return False
