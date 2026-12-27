@@ -1909,3 +1909,130 @@ def test_assemble_refusal_with_only_an_unrelated_format_is_not_a_warm_start(
     assert result["fetched_at"] is None
     assert _hsreplay_refresh_exit(ha.SOURCE_ID, result, scheduled=True) == 1
     assert load_dataset(ha.SOURCE_ID) == previous
+
+
+@pytest.mark.parametrize("reason", ["paused", "overloaded", "daily_limit", "batch_paused"])
+def test_assemble_local_deferral_does_not_count_an_attempt(
+    isolated, base, monkeypatch, reason,
+):
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    _refresh(base, FakeHsReplay(base))
+    old = load_status(ha.SOURCE_ID)["formats"]["standard"]
+    saved = load_dataset(ha.SOURCE_ID)
+    called = []
+
+    async def held(url, *args, **kwargs):
+        called.append(url)
+        raise ha.phoenix.PhoenixError(reason)
+
+    monkeypatch.setattr(ha.phoenix, "replay", held)
+    result = _refresh(base, None, now=NOW + timedelta(days=2))
+    assert len(called) == 1
+    assert result["attempted"] == result["requests"] == 0
+    assert result["stop_reason"] and result["serving_cached_dataset"]
+    assert result["formats"] == {"standard": "deferred"}
+    assert not result["ok"] and not ha.phoenix.nothing_due(ha.SOURCE_ID, result)
+    assert not result["last_refresh_http_status"] and not result["published"]
+    status = load_status(ha.SOURCE_ID)
+    assert status["formats"]["standard"]["last_attempt_at"] == old["last_attempt_at"]
+    assert status["formats"]["standard"]["last_http_status"] is None
+    assert status["formats"]["standard"]["last_success_at"] == old["last_success_at"]
+    assert status["stop_reason"] == result["stop_reason"]
+    assert load_dataset(ha.SOURCE_ID) == saved
+
+
+@pytest.mark.parametrize("outcome", ["fresh", "paused", "denied", "budget", "invalid"])
+def test_assemble_skips_the_card_index_if_no_candidate_needs_validation(
+    isolated, base, monkeypatch, outcome,
+):
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    assert _refresh(base, FakeHsReplay(base))["published"]
+    calls = []
+
+    async def controlled(url, *args, **kwargs):
+        calls.append(url)
+        if outcome == "paused":
+            raise ha.phoenix.PhoenixError("paused", 429)
+        if outcome == "invalid":
+            return ha.phoenix.Page("{}", 200, url)
+        raise ha.phoenix.PhoenixError("access_denied", 403)
+
+    monkeypatch.setattr(ha.phoenix, "replay", controlled)
+    monkeypatch.setattr(ha.pools, "load_card_base", lambda: pytest.fail("unnecessary index"))
+    hours = 2 if outcome == "fresh" else 24
+    result = _refresh(
+        None, None, now=NOW + timedelta(hours=hours),
+        max_requests=0 if outcome == "budget" else None,
+    )
+    expected = 0 if outcome in {"fresh", "paused", "budget"} else len(calls)
+    assert result["requests"] == result["attempted"] == expected
+    assert bool(result["ok"]) is (outcome == "fresh")
+    assert not result["published"]
+
+
+@pytest.mark.parametrize("bad", [
+    "future", "naive", "date", "missing", "unknown", "bad_zone",
+    "wrong_game", "wrong_range", "mixed_case",
+])
+def test_assemble_invalid_metadata_never_advances_the_copy(isolated, base, monkeypatch, bad):
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    payload = good_payload(base)
+    if bad == "wrong_game":
+        payload["selected_params"] = {"game_type": "RANKED_WILD"}
+    elif bad == "wrong_range":
+        payload["metadata"] = {"selected_params": {"time_range": "LAST_30_DAYS"}}
+    elif bad == "mixed_case":
+        payload["series"]["selected_params"] = {
+            "GameType": "RANKED_STANDARD", "gameTypeFilter": "RANKED_WILD",
+        }
+    elif bad == "missing":
+        del payload["as_of"]
+    else:
+        payload["as_of"] = {
+            "future": (NOW + timedelta(microseconds=1)).isoformat(),
+            "naive": "2026-11-18T21:00:00",
+            "date": "2026-11-18",
+            "unknown": "soon",
+            "bad_zone": "9999-12-31T23:59:59-05:00",
+        }[bad]
+    result = _refresh(
+        base,
+        FakeHsReplay(base, RANKED_STANDARD=FetchResult("ok", status=200, payload=payload)),
+        settings=ha.Settings(formats=("standard",)),
+    )
+    assert not result["published"] and not result["ok"]
+    assert result["failure_reason_code"] == "contract"
+    assert result["attempted"] == result["requests"] == 1
+    assert not load_dataset(ha.SOURCE_ID)
+
+
+def test_assemble_two_changed_formats_load_the_catalog_once(isolated, base, monkeypatch):
+    calls = []
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    monkeypatch.setattr(ha.pools, "load_card_base", lambda: calls.append(1) or base)
+    result = _refresh(None, FakeHsReplay(base))
+    assert result["published"] and result["ok"] and calls == [1]
+    assert result["attempted"] == result["requests"] == 2
+
+
+def test_assemble_unavailable_index_after_reply_preserves_the_prior_copy(
+    isolated, base, monkeypatch,
+):
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/nonexistent/fixture")
+    assert _refresh(base, FakeHsReplay(base))["published"]
+    saved = load_dataset(ha.SOURCE_ID)
+
+    def offline():
+        raise OSError("private path from index loader")
+
+    monkeypatch.setattr(ha.pools, "load_card_base", offline)
+    result = _refresh(None, FakeHsReplay(base), now=NOW + timedelta(days=2))
+    assert not result["published"] and result["serving_cached_dataset"]
+    assert result["attempted"] == result["requests"] == 1
+    assert result["stop_reason"] == "card_index_unavailable"
+    assert result["failure_reason_code"] == "unavailable"
+    status = load_status(ha.SOURCE_ID)
+    assert status["failure_reason_code"] == "unavailable"
+    assert status["stop_reason"] == result["stop_reason"]
+    assert "private path" not in repr((status, result))
+    assert load_dataset(ha.SOURCE_ID) == saved

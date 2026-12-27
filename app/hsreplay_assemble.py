@@ -24,6 +24,7 @@ stays and the status says why (``fetch_error``).
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -182,7 +183,11 @@ def _check_filters(payload: Any, format_name: str) -> None:
     """Legacy answers may omit the filters. An explicit mismatch is never valid."""
     if not isinstance(payload, dict):
         raise PayloadRejected("assemble payload is not an object")
-    expected = {"GameType": FORMATS[format_name], "TimeRange": TIME_RANGE}
+    expected = {
+        "gametype": FORMATS[format_name],
+        "gametypefilter": FORMATS[format_name],
+        "timerange": TIME_RANGE,
+    }
     for node in (payload, payload.get("series")):
         if not isinstance(node, dict):
             continue
@@ -191,11 +196,12 @@ def _check_filters(payload: Any, format_name: str) -> None:
             raise PayloadRejected("invalid assemble metadata")
         for container in (node, meta):
             params = container.get("selected_params", {})
-            if not isinstance(params, dict) or any(
-                key in params and params[key] != value
-                for key, value in expected.items()
-            ):
-                raise PayloadRejected("assemble filters differ from the request")
+            if not isinstance(params, dict):
+                raise PayloadRejected("invalid assemble filters")
+            for name, value in params.items():
+                key = str(name).replace("_", "").casefold()
+                if key in expected and value != expected[key]:
+                    raise PayloadRejected("assemble filters differ from the request")
 
 
 def parse_payload(payload: Any) -> tuple[Rows, str | None]:
@@ -428,8 +434,8 @@ async def _refresh_unlocked(
     def clock() -> datetime:
         return now or _now()
 
-    card_base = base or pools.load_card_base()
-    texts = AssembleTexts(card_base)
+    card_base = base
+    texts = None
     previous_dataset = load_dataset(SOURCE_ID) or {}
     previous_status = load_status(SOURCE_ID) or {}
     snapshots = _stored_formats(previous_dataset)
@@ -469,11 +475,26 @@ async def _refresh_unlocked(
             outcomes[format_name] = "fresh"
             continue
         result = await client.fetch(query_url(format_name))
-        attempted_at = clock().isoformat()
+        received = clock()
+        attempted_at = received.isoformat()
+        if result.local_hold:
+            # Keep the prior real attempt and success clocks. There was no
+            # upstream response to put on this run or on the deferred format.
+            last_http_status = None
+            stop_reason = result.stop_reason or "phoenix_paused"
+            outcomes[format_name] = "deferred"
+            failures[format_name] = stop_reason
+            format_state[format_name] = {
+                **format_state.get(format_name, {}),
+                "last_http_status": None,
+                "last_outcome": "deferred",
+                "last_error": stop_reason,
+                "credits": 0,
+            }
+            break
         last_http_status = (
             result.status
-            if not result.local_hold
-            and type(result.status) is int
+            if type(result.status) is int
             and 100 <= result.status <= 599
             else None
         )
@@ -494,6 +515,15 @@ async def _refresh_unlocked(
             try:
                 _check_filters(result.payload, format_name)
                 cards, as_of = parse_payload(result.payload)
+                if phoenix.enabled():
+                    try:
+                        if not as_of:
+                            raise ValueError
+                        stamp = datetime.fromisoformat(as_of)
+                        if stamp.tzinfo is None or stamp > received:
+                            raise ValueError
+                    except (TypeError, ValueError, OverflowError):
+                        raise PayloadRejected("invalid source time") from None
                 if source_date_regressed(
                     (snapshots.get(format_name) or {}).get("as_of"), as_of
                 ):
@@ -501,19 +531,30 @@ async def _refresh_unlocked(
             except PayloadRejected as exc:
                 outcome, error = "contract", f"contract: {exc}"
             else:
-                reasons = check_snapshot(cards, card_base, format_name, texts=texts)
-                if reasons:
-                    outcome, error = "rejected", "checks: " + "; ".join(reasons)[:900]
+                # The index is large and may itself need refreshing. Load it
+                # only once, after receiving an actual candidate.
+                try:
+                    if card_base is None:
+                        card_base = await asyncio.to_thread(pools.load_card_base)
+                    if texts is None:
+                        texts = AssembleTexts(card_base)
+                except Exception:  # noqa: BLE001 - cold catalog reads can fail
+                    stop_reason = "card_index_unavailable"
+                    outcome, error = "error", stop_reason
                 else:
-                    candidate = {
-                        "format": format_name,
-                        "game_type": FORMATS[format_name],
-                        "time_range": TIME_RANGE,
-                        "as_of": as_of,
-                        "checked_at": attempted_at,
-                        "content_hash": content_hash(cards),
-                        "cards": cards,
-                    }
+                    reasons = check_snapshot(cards, card_base, format_name, texts=texts)
+                    if reasons:
+                        outcome, error = "rejected", "checks: " + "; ".join(reasons)[:900]
+                    else:
+                        candidate = {
+                            "format": format_name,
+                            "game_type": FORMATS[format_name],
+                            "time_range": TIME_RANGE,
+                            "as_of": as_of,
+                            "checked_at": attempted_at,
+                            "content_hash": content_hash(cards),
+                            "cards": cards,
+                        }
         outcomes[format_name] = outcome
         entry = {
             **format_state.get(format_name, {}),
@@ -526,8 +567,8 @@ async def _refresh_unlocked(
         format_state[format_name] = entry
         if candidate is None:
             failures[format_name] = error
-            if result.stop_reason:
-                stop_reason = result.stop_reason
+            if result.stop_reason or stop_reason:
+                stop_reason = result.stop_reason or stop_reason
                 break
             if result.outcome == "account":
                 stop_reason = "scrape_do_account"
@@ -576,7 +617,6 @@ async def _refresh_unlocked(
                 },
             },
         )
-    attempted = [name for name, value in outcomes.items() if value != "fresh"]
     if not failures:
         state = SourceState.OK
     elif published:
@@ -615,13 +655,13 @@ async def _refresh_unlocked(
     }
     if failures:
         status["last_refresh_failure_class"] = str(SourceState.FETCH_ERROR)
-    reason_fields = phoenix.stop_fields(stop_reason)
+    reason_fields = phoenix.pipeline_fields(SOURCE_ID, {"stop_reason": stop_reason})
     if not reason_fields and any(
         outcome in {"contract", "rejected"} for outcome in outcomes.values()
     ):
         reason_fields["failure_reason_code"] = "contract"
     status.update(reason_fields)
-    if attempted:
+    if client.requests or failures:
         save_status(SOURCE_ID, status)
     return {
         **reason_fields,
@@ -635,7 +675,7 @@ async def _refresh_unlocked(
         "formats": outcomes,
         "published_formats": published,
         "failures": failures,
-        "attempted": len(attempted),
+        "attempted": client.requests,
         "requests": client.requests,
         "scrape_do_credits": client.credits,
         "scrape_do_credit_cap": credit_cap,
