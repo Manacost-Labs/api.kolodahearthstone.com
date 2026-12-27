@@ -1817,7 +1817,10 @@ def main(argv: list[str] | None = None) -> int:
             refresh_window_id=dedicated_refresh_window_id,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2))
-        if args.scheduled and result.get("state") == "locked":
+        if args.scheduled and (
+            result.get("state") == "locked"
+            or (result.get("serving_cached_dataset") is True and result.get("fetched_at"))
+        ):
             return int(ExitCode.DEGRADED)
         return 0 if result.get("ok") else 1
     if args.command == "refresh-blizzard-leaderboards":

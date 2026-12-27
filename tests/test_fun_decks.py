@@ -2029,6 +2029,56 @@ def test_refresh_publishes_concept_v8_rows_with_kind_and_distances(fun_deck_worl
     assert structured["stats"]["published_by_kind"] == {"brew": 2, "off_meta": 1}
 
 
+@pytest.mark.parametrize("streamer", [False, True])
+def test_real_candidate_clock_is_the_input_observation_not_detector_time(
+    fun_deck_world: None, monkeypatch: pytest.MonkeyPatch, streamer: bool
+) -> None:
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/tmp/unused")
+    now = datetime(2026, 12, 27, 8, tzinfo=UTC)
+    source_time = "2026-12-23T01:00:00+00:00"
+    sample = _catalog_row("Casino Mill Warrior", "Warrior", range(61, 76), games=75, win_rate=51.0)
+    _save_world(
+        standard=[_catalog_row("Dragon Warrior", "Warrior", range(1, 16), games=200_000, win_rate=51.0), sample],
+        streamer=[sample] if streamer else [],
+    )
+    for source in ("hsguru_deck_catalog_standard_all", "hsguru_streamer_decks_legend_1000"):
+        data = load_dataset(source)
+        assert data
+        data.update(fetched_at=source_time, state="ok")
+        save_dataset(source, data)
+    run = compute_fun_decks("standard", [], now=now)
+    assert len(run.fresh) == len(run.published) == 1
+    row = run.published[0]
+    assert ("streamer" in row["candidate_source_id"]) == streamer
+    assert row["first_seen_at"] == row["last_seen_at"] == source_time
+    assert run.seen_at == now.isoformat()
+    old = {**row, "first_seen_at": "2026-12-26T01:00:00+00:00", "last_seen_at": "2026-12-26T02:00:00+00:00"}
+    rerun = compute_fun_decks("standard", [old], now=now)
+    assert rerun.published[0]["first_seen_at"] == rerun.published[0]["last_seen_at"] == source_time
+    earlier = {**row, "first_seen_at": "2026-12-21T02:00:00+00:00"}
+    rerun = compute_fun_decks("standard", [earlier], now=now)
+    assert rerun.published[0]["first_seen_at"] == earlier["first_seen_at"]
+    assert rerun.published[0]["last_seen_at"] == source_time
+
+
+@pytest.mark.parametrize("stamp", [None, "2026-12-27T06:00:00", "2026-12-28T00:00:00Z", "2026-11-15T00:00:00Z", "broken"])
+def test_a_replayed_catalog_cannot_forever_extend_retention(
+    fun_deck_world: None, monkeypatch: pytest.MonkeyPatch, stamp: str | None
+) -> None:
+    monkeypatch.setenv("HS_PHOENIX_SOCKET", "/tmp/unused")
+    monkeypatch.setenv("HS_FUN_DECK_RETENTION_HOURS", "168")
+    now = datetime(2026, 12, 27, 8, tzinfo=UTC)
+    sample = _catalog_row("Casino Mill Warrior", "Warrior", range(61, 76), games=75, win_rate=51.0)
+    _save_world(standard=[_catalog_row("Dragon Warrior", "Warrior", range(1, 16), games=200_000, win_rate=51.0), sample])
+    source = "hsguru_deck_catalog_standard_all"
+    data = load_dataset(source)
+    assert data
+    data.update(fetched_at=stamp, state="ok")
+    save_dataset(source, data)
+    run = compute_fun_decks("standard", [], now=now)
+    assert not run.fresh and not run.published
+
+
 def test_history_of_the_previous_detector_version_is_dropped(fun_deck_world: None) -> None:
     _save_world(standard=[])
     stale = {

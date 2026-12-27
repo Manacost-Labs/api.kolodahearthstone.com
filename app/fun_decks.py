@@ -37,7 +37,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from math import sqrt
+from math import isfinite, sqrt
 from typing import Any
 
 from .config import (
@@ -56,7 +56,7 @@ from .parser_control import load_resolved_public_dataset
 from .resource_locks import ResourceLocked, ResourceLockSet
 from .source_state import SourceState
 from .sources import SOURCE_BY_ID, Source
-from .storage import load_dataset, save_dataset, save_status
+from .storage import load_dataset, load_status, save_dataset, save_status
 
 SOURCE_ID = "hsguru_fun_decks"
 DETECTOR_VERSION = "concept-v8"
@@ -377,8 +377,11 @@ def jaccard_similarity(left: Counter[int], right: Counter[int]) -> float:
     return (inter / union) if union else 0.0
 
 
-def _catalog_rows(source_id: str) -> list[dict[str, Any]]:
-    dataset = load_dataset(source_id) or {}
+def _catalog_rows(
+    source_id: str, dataset: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    if dataset is None:
+        dataset = load_dataset(source_id) or {}
     if source_id.startswith("hsguru_deck_catalog_"):
         from .hsguru_decks import current_hsguru_deck_period
 
@@ -401,8 +404,7 @@ def _catalog_rows(source_id: str) -> list[dict[str, Any]]:
     return []
 
 
-def _streamer_rows(source_id: str) -> list[dict[str, Any]]:
-    dataset = load_dataset(source_id) or {}
+def _streamer_rows(dataset: dict[str, Any]) -> list[dict[str, Any]]:
     data = dataset.get("data") or {}
     if not isinstance(data, dict):
         return []
@@ -1132,9 +1134,29 @@ def score_fun_deck(
     )
 
 
+def _candidate_observation(
+    source_id: str, dataset: dict[str, Any], now: datetime
+) -> str | None:
+    """Bind the date to the exact candidate snapshot, even during concurrent updates."""
+    from . import phoenix_transport as phoenix
+
+    if not phoenix.enabled():
+        return now.isoformat()
+    stamp = _observation(dataset.get("fetched_at"), now)
+    if (
+        stamp is None
+        or stamp < now - timedelta(hours=fun_deck_retention_hours())
+        or dataset.get("source_id", source_id) != source_id
+        or dataset.get("state") != SourceState.OK
+    ):
+        return None
+    return stamp.isoformat()
+
+
 def _candidate_rows(
     *,
     known_ladder: Iterable[str],
+    now: datetime,
     format_focus: str | None = None,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
@@ -1146,7 +1168,12 @@ def _candidate_rows(
         focus = None
 
     for source_id in CANDIDATE_SOURCE_IDS:
-        for row in _streamer_rows(source_id):
+        snapshot = load_dataset(source_id)
+        if not isinstance(snapshot, dict) or not (
+            observed := _candidate_observation(source_id, snapshot, now)
+        ):
+            continue
+        for row in _streamer_rows(snapshot):
             code = str(row.get("deck_code") or "").strip()
             row_fmt = _format_bucket(row.get("Format") or row.get("format"))
             if not code or (row_fmt, code) in seen_codes:
@@ -1156,6 +1183,7 @@ def _candidate_rows(
             seen_codes.add((row_fmt, code))
             enriched = dict(row)
             enriched["_candidate_source_id"] = source_id
+            enriched["_candidate_seen_at"] = observed
             rows.append(enriched)
 
     # Catalog hunt budgets. Standard-focused refresh digs deeper into Standard.
@@ -1171,8 +1199,13 @@ def _candidate_rows(
             continue
         if focus == "wild" and "standard" in source_id:
             continue
+        snapshot = load_dataset(source_id)
+        if not isinstance(snapshot, dict) or not (
+            observed := _candidate_observation(source_id, snapshot, now)
+        ):
+            continue
         ranked = sorted(
-            _catalog_rows(source_id),
+            _catalog_rows(source_id, snapshot),
             key=lambda row: int(_parse_games(row.get("games")) or 10**9),
         )
         for row in ranked:
@@ -1210,6 +1243,7 @@ def _candidate_rows(
                     "win_rate": row.get("win_rate"),
                     "url": row.get("url"),
                     "_candidate_source_id": source_id,
+                    "_candidate_seen_at": observed,
                 }
             )
     return rows
@@ -1282,22 +1316,13 @@ def _merge_history(
     cutoff = now - timedelta(hours=max(1, retention_hours))
     by_code: dict[tuple[str, str], dict[str, Any]] = {}
 
-    def _parse_ts(value: Any) -> datetime | None:
-        if not value:
-            return None
-        text = str(value).replace("Z", "+00:00")
-        try:
-            return datetime.fromisoformat(text)
-        except ValueError:
-            return None
-
     for row in previous_rows:
         code = str(row.get("deck_code") or "").strip()
         if not code:
             continue
         key = (_format_bucket(row.get("format")), code)
-        last_seen = _parse_ts(row.get("last_seen_at") or row.get("first_seen_at"))
-        if last_seen is not None and last_seen < cutoff:
+        last_seen = _observation(row.get("last_seen_at") or row.get("first_seen_at"), now)
+        if last_seen is None or last_seen < cutoff:
             continue
         title = str(row.get("title") or "")
         if _ladder_archetype_name(title):
@@ -1323,7 +1348,12 @@ def _merge_history(
         # replace the remembered ones; only the first sighting survives.
         merged = dict(row)
         if prev:
-            merged["first_seen_at"] = prev.get("first_seen_at") or row.get("first_seen_at")
+            # Older versions recorded the detector run as first_seen_at. Do
+            # not let that inferred date follow a verified last observation.
+            first = _observation(prev.get("first_seen_at"), now)
+            current = _observation(row.get("first_seen_at"), now)
+            if first and (not current or first < current):
+                merged["first_seen_at"] = prev["first_seen_at"]
         by_code[key] = merged
     return list(by_code.values())
 
@@ -1670,7 +1700,7 @@ def compute_fun_decks(
         focus = None
 
     index = index or build_catalog_index()
-    candidates = _candidate_rows(known_ladder=index.ladder_names, format_focus=focus)
+    candidates = _candidate_rows(known_ladder=index.ladder_names, format_focus=focus, now=now)
 
     scored_all: list[tuple[dict[str, Any], FunDeckScore]] = []
     scored_fun: list[dict[str, Any]] = []
@@ -1720,7 +1750,9 @@ def compute_fun_decks(
         if not sample.ok:
             quality_rejected[str(sample.reject)] += 1
             continue
-        scored_fun.append(_normalize_fun_row(row, scored, seen_at=seen_at, sample=sample))
+        scored_fun.append(
+            _normalize_fun_row(row, scored, seen_at=row["_candidate_seen_at"], sample=sample)
+        )
         format_counts[_format_bucket(format_name)] += 1
 
     # Focused refresh only updates that format; keep the other side from history.
@@ -1807,6 +1839,13 @@ def _refresh_fun_decks_unlocked(
     run = compute_fun_decks(format_focus, _previous_rows())
     focus, seen_at = run.focus, run.seen_at
     published, scored_fun = run.published, run.fresh
+    if not run.candidates or not run.scored:
+        from . import phoenix_transport as phoenix
+
+        if phoenix.enabled():
+            now = datetime.now(UTC)
+            last, retained = _served_fun_decks(now, focus)
+            return _fun_unavailable(now, last, retained, focus, reason="unavailable")
     published_fmt = Counter(_format_bucket(row.get("format")) for row in published)
     published_kind = Counter(str(row.get("kind") or "brew") for row in published)
 
@@ -1915,6 +1954,156 @@ def _refresh_fun_decks_unlocked(
     }
 
 
+def _observation(value: object, now: datetime) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+        if stamp.tzinfo is not None and stamp <= now:
+            return stamp.astimezone(UTC)
+    except (ValueError, OverflowError):
+        pass
+    return None
+
+
+def _served_fun_decks(
+    now: datetime, focus: str | None
+) -> tuple[datetime | None, int]:
+    """The detector writes its clock in the envelope, not in structured.rows."""
+    try:
+        snapshot = load_dataset(SOURCE_ID)
+    except (OSError, ValueError):
+        return None, 0
+    if (
+        not isinstance(snapshot, dict)
+        or snapshot.get("state") != SourceState.OK
+        or snapshot.get("source_id") != SOURCE_ID
+        or not (observed := _observation(snapshot.get("fetched_at"), now))
+    ):
+        return None, 0
+    data = snapshot.get("data")
+    structured = data.get("structured") if isinstance(data, dict) else None
+    if (
+        not isinstance(structured, dict)
+        or structured.get("type") != SOURCE_ID
+        or structured.get("detector_version") != DETECTOR_VERSION
+        or not isinstance(rows := structured.get("rows"), list)
+        or not rows
+        or not all(
+            isinstance(row, dict)
+            and isinstance(code := row.get("deck_code"), str)
+            and code.strip()
+            and type(score := row.get("fun_score")) in (float, int)
+            and (type(score) is int or isfinite(score))
+            for row in rows
+        )
+        or (
+            focus in ("standard", "wild")
+            and not any(_format_bucket(row.get("format")) == focus for row in rows)
+        )
+    ):
+        return None, 0
+    return observed, len(rows)
+
+
+def _new_fun_catalog(focus: str | None, since: datetime, now: datetime) -> bool:
+    """A separately published catalog can still supply a new sample."""
+    from .hsguru_decks import current_hsguru_deck_period
+
+    period = current_hsguru_deck_period()
+    for source_id in CATALOG_CANDIDATE_SOURCE_IDS:
+        format_name = source_id.rsplit("_", 2)[1]
+        if focus in ("standard", "wild") and focus != format_name:
+            continue
+        try:
+            catalog = load_dataset(source_id)
+        except (OSError, ValueError):
+            continue
+        if (
+            not isinstance(catalog, dict)
+            or catalog.get("source_id") != source_id
+            or catalog.get("period") != period
+            or catalog.get("state") != SourceState.OK
+            or not (stamp := _observation(catalog.get("fetched_at"), now))
+            or stamp <= since
+        ):
+            continue
+        rows = catalog.get("data")
+        if isinstance(rows, list) and any(
+            isinstance(row, dict)
+            and _format_bucket(row.get("format")) == format_name
+            and isinstance(code := row.get("deck_code"), str)
+            and code.strip()
+            and 45 <= (_parse_games(row.get("games")) or 0) <= 220
+            and evaluate_sample(row.get("games"), row.get("win_rate")).ok
+            for row in rows
+        ):
+            return True
+    return False
+
+
+def _blocked_fun_decks(format_focus: str | None) -> dict[str, Any] | None:
+    """Never re-date a derived feed solely because a scheduled tick fired."""
+    from . import phoenix_transport as phoenix
+
+    if not phoenix.enabled():
+        return None
+    parent = CANDIDATE_SOURCE_IDS[0]
+    status = load_status(parent)
+    if not isinstance(status, dict) or status.get("source_id", parent) != parent:
+        return None
+    stop = status.get("last_refresh_stop_reason") or status.get("stop_reason")
+    fields = phoenix.stop_fields(stop if isinstance(stop, str) else None)
+    if fields.get("failure_reason_code") != "access_blocked" or (
+        status.get("last_refresh_state") == SourceState.OK
+        or not (status.get("serving_cached_dataset") or status.get("last_refresh_state") == SourceState.FETCH_ERROR)
+    ):
+        return None
+
+    now = datetime.now(UTC)
+    focus = _format_bucket(format_focus) if format_focus else None
+    last, retained = _served_fun_decks(now, focus)
+    horizon = now - timedelta(hours=SOURCE_BY_ID[SOURCE_ID].stale_hours)
+    if _new_fun_catalog(focus, max(last, horizon) if last else horizon, now):
+        return None
+    return _fun_unavailable(now, last, retained, focus, reason="access_blocked")
+
+
+def _fun_unavailable(
+    now: datetime,
+    last: datetime | None,
+    retained: int,
+    focus: str | None,
+    *,
+    reason: str,
+) -> dict[str, Any]:
+    # This is a local dependency failure. The child made no HTTP request.
+    result = {
+        "ok": False,
+        "published": False,
+        "source_id": SOURCE_ID,
+        "state": SourceState.FETCH_ERROR,
+        "last_refresh_state": SourceState.FETCH_ERROR,
+        "last_refresh_at": now.isoformat(),
+        "last_refresh_http_status": None,
+        "last_refresh_stop_reason": f"dependency_{reason}",
+        "failure_reason_code": reason,
+        "last_refresh_failure_reason_code": reason,
+        "fetched_at": last.isoformat() if last else None,
+        "backend": "derived:fun_deck_detector",
+        "serving_cached_dataset": bool(retained),
+        "fresh_candidate_published": False,
+        "detector_version": DETECTOR_VERSION,
+        "fun_fresh": 0,
+        "fun_retained": retained,
+        "rows_total": retained,
+        "rows": retained,
+        "format_focus": focus,
+    }
+    save_status(SOURCE_ID, result)
+    return result
+
+
 def refresh_fun_decks(
     *,
     scheduled: bool = False,
@@ -1936,11 +2125,13 @@ def refresh_fun_decks(
         }
 
     try:
+        if blocked := _blocked_fun_decks(format_focus):
+            return blocked
         result = _refresh_fun_decks_unlocked(
             scheduled=scheduled,
             format_focus=format_focus,
         )
-        result["published"] = True
+        result.setdefault("published", True)
         return result
     finally:
         locks.release()

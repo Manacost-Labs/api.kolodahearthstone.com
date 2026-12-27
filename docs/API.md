@@ -692,6 +692,22 @@ FlareSolverr — запасной маршрут.
 | `kind` | — | `tour_stop` (официальные MT) или `community` (стартовавшие за 14 дней из `/esports`). |
 | `limit` | `50` | 1–500. |
 | `offset` | `0` | Смещение. |
+## HSGuru fun decks
+
+With Phoenix enabled, the detector timestamps each candidate using the
+observation in its actual streamer or catalog snapshot. An undated, future
+or expired sample cannot extend retention. The envelope's `fetched_at` is
+when the detector produced a publication. Individual `last_seen_at` values
+can precede that date. Legacy runs used the detector clock for both dates.
+
+When the streamer refresh is denied and the scheduled format has no newer
+usable catalog, the job skips decoding and scoring. It reports the dependency
+failure without an HTTP status of its own. A validated, nonempty copy of
+that format remains readable with its original dates. A scheduled job exits
+10 when serving such a copy and 1 when no usable copy exists. Empty inputs
+cannot erase the last good publication. This does not imply active coverage
+of other formats or that a historical copy is still current.
+
 ## HSGuru Streamers
 
 Подробно: [HSGURU_STREAMERS.md](HSGURU_STREAMERS.md). Источник
