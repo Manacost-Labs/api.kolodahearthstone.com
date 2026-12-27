@@ -22,6 +22,7 @@ import httpx
 
 from . import phoenix_account_pause as account_pause
 from . import provider_usage
+from .source_state import SourceState
 
 MAX_BODY = 32 * 1024 * 1024
 SITES = frozenset({"www.hsguru.com", "hsguru.com", "hsreplay.net", "www.hsreplay.net"})
@@ -301,7 +302,7 @@ def pipeline_fields(
     ):
         # The source claimed OK but neither published, served a copy, nor
         # proved that its results were still current. Preserve a specific stop.
-        fields["state"] = "quality_error"
+        fields["state"] = SourceState.QUALITY_ERROR
         fields.setdefault("failure_reason_code", "contract")
     return dict(fields)
 
