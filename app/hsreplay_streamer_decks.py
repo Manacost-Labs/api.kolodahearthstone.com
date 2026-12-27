@@ -286,6 +286,12 @@ def _valid_first(row: dict, last: datetime) -> bool:
     return first is not None and first <= last
 
 
+def _check_invalid_share(total: int, skipped: dict) -> None:
+    invalid = sum(count for key, count in skipped.items() if key.startswith("invalid_"))
+    if invalid > total * MAX_INVALID_SHARE:
+        raise ValueError(f"{invalid} of {total} rows do not match the expected schema")
+
+
 def _counts_agree(info: dict) -> bool:
     raw, skipped = info.get("raw_rows"), info.get("skipped")
     return (
@@ -304,6 +310,9 @@ def _usable_snapshot(doc: Any, *, now: datetime) -> bool:
             doc["source_id"] != SOURCE_ID
             or doc["state"] != SourceState.OK
             or doc["http_status"] != 200
+            or doc["backend"] not in ("phoenix", "hsreplay_json")
+            or doc["final_url"] != PAGE_URL
+            or doc["data"].get("source_id", SOURCE_ID) != SOURCE_ID
         ):
             return False
         observed = _observed(doc["fetched_at"], now=now)
@@ -326,6 +335,7 @@ def _usable_snapshot(doc: Any, *, now: datetime) -> bool:
             if (
                 info["format_type"] != fmt
                 or info["url"] != format_url(fmt)
+                or info.get("stop_reason")
                 or type(info["rows"]) is not int
                 or info["rows"] != len(items)
                 or (
@@ -336,14 +346,17 @@ def _usable_snapshot(doc: Any, *, now: datetime) -> bool:
                 return False
             if info["state"] == SourceState.OK:
                 if (
-                    info.get("kept_previous")
+                    info.get("kept_previous", False) is not False
                     or not _counts_agree(info)
                     or info["fetched_at"] != data["fetched_at"]
                 ):
                     return False
+                _check_invalid_share(info["raw_rows"], info["skipped"])
             elif (
                 info["state"] != SourceState.FETCH_ERROR
                 or info.get("kept_previous") is not True
+                or "skipped" in info
+                or "raw_rows" in info
             ):
                 return False
             if not items and not info.get("fetched_at"):
@@ -374,6 +387,7 @@ def _usable_snapshot(doc: Any, *, now: datetime) -> bool:
                     or not all(type(v) is int and v >= 0 for v in (games, wins, losses))
                     or games > 2**63 - 1
                     or games != wins + losses
+                    or isinstance(row["winrate"], bool)
                     or row["winrate"]
                     != (round(wins / games * 100, 1) if games else None)
                     or not isinstance(key, str)
@@ -536,15 +550,7 @@ async def collect(
             if phoenix.enabled():
                 _check_format(payload, raw_rows, format_type, format_name)
             kept, skipped = normalize_format(raw_rows, format_name, now=now)
-            invalid = sum(
-                count
-                for reason, count in skipped.items()
-                if reason.startswith("invalid_")
-            )
-            if invalid > len(raw_rows) * MAX_INVALID_SHARE:
-                raise ValueError(
-                    f"{invalid} of {len(raw_rows)} rows do not match the expected schema"
-                )
+            _check_invalid_share(len(raw_rows), skipped)
             if not kept and format_name in REQUIRED_FORMATS:
                 raise ValueError(f"no usable rows among {len(raw_rows)}")
             info.update(

@@ -153,3 +153,47 @@ def test_an_absent_streamer_document_has_no_etag(shot):
     storage.dataset_path(d.SOURCE_ID).unlink()
     r = shot.get(PATH)
     assert r.status_code == 404 and not r.headers.get("etag")
+
+
+@pytest.mark.parametrize("damage", [
+    "zero_rate", "tampered_url", "wrong_source", "legacy_mix",
+    "excess_invalid", "bad_capture", "inconsistent_flag", "suspended_format",
+])
+def test_preservation_requires_the_same_proof_as_the_original_refresh(shot, damage):
+    raw = storage.dataset_path(d.SOURCE_ID)
+    doc = storage.load_dataset(d.SOURCE_ID)
+    info = doc["data"]["structured"]["formats"]["standard"]
+    row = doc["data"]["structured"]["rows"][0]
+    if damage == "zero_rate":
+        row.update(wins=0, losses=row["games"], winrate=False)
+    if damage == "wrong_source":
+        doc["data"]["source_id"] = "elsewhere"
+    if damage == "tampered_url":
+        doc["final_url"] = "https://hsreplay.net/"
+    if damage == "legacy_mix":
+        doc["backend"] = "other"
+    if damage == "excess_invalid":
+        info.update(raw_rows=3, skipped={"invalid_time": 2})
+    if damage == "bad_capture":
+        part = doc["data"]["structured"]["formats"]["wild"]
+        part.update(state="fetch_error", kept_previous=True)
+    if damage == "inconsistent_flag":
+        info.update(kept_previous=0)
+    if damage == "suspended_format":
+        info["stop_reason"] = "access_denied"
+    storage.write_json(raw, doc)
+    assert not d._usable_snapshot(doc, now=NOW)
+    assert shot.get(PATH).status_code == 503
+
+
+def test_pre_migration_and_exact_filter_boundary_keep_real_zero_percent(shot):
+    raw = storage.dataset_path(d.SOURCE_ID)
+    doc = storage.load_dataset(d.SOURCE_ID)
+    doc["backend"] = "hsreplay_json"
+    info = doc["data"]["structured"]["formats"]["standard"]
+    info.update(raw_rows=2, skipped={"invalid_time": 1})
+    row = doc["data"]["structured"]["rows"][0]
+    row.update(wins=0, losses=row["games"], winrate=0)
+    storage.write_json(raw, doc)
+    assert d._usable_snapshot(doc, now=NOW)
+    assert shot.get(PATH).json()["data"] == doc["data"]
