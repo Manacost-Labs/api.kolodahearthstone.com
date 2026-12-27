@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+import sqlite3
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -250,6 +251,16 @@ def start_parser_control_worker() -> None:
     # Queued runs are persisted in the data directory. Starting the worker as
     # part of application startup resumes them after an API process restart.
     from .parser_control import parser_run_worker
+
+    try:
+        from .hsreplay_archetypes_db import reconcile_interrupted_refreshes
+
+        if closed := reconcile_interrupted_refreshes():
+            logger.info("Closed %s interrupted HSReplay archetype runs", closed)
+    except (OSError, sqlite3.Error):
+        # A busy or unavailable DB cannot block startup. Normal full refresh
+        # repeats this repair under its own source lock before inserting a run.
+        logger.warning("HSReplay archetype run repair deferred")
 
     parser_run_worker().start()
 
@@ -2551,7 +2562,7 @@ def db_archetypes(
     from .hsreplay_archetypes_db import latest_run, list_archetype_snapshots
 
     return {
-        "latest_run": latest_run(),
+        "latest_run": latest_run(rank_range=rank_range, game_type=game_type),
         **list_archetype_snapshots(
             rank_range=rank_range,
             game_type=game_type,

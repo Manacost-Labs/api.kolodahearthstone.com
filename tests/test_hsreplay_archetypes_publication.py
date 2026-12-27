@@ -26,9 +26,10 @@ class HsreplayArchetypesPublicationTest(unittest.TestCase):
             "total": 1,
             "limit": 500,
             "offset": 0,
-            "archetypes": [{"archetype_id": 874, "name": "Troublemaker Rogue"}],
+            "archetypes": [{"archetype_id": 874, "run_id": 15, "name": "Troublemaker Rogue"}],
         }
-        latest = {"id": 15, "state": "ok", "archetypes_total": 1, "archetypes_ok": 1}
+        latest = {"id": 15, "state": "ok", "archetypes_total": 1, "archetypes_ok": 1,
+                  "game_type": "RANKED_STANDARD", "rank_range": "LEGEND"}
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -84,8 +85,9 @@ class HsreplayArchetypesPublicationTest(unittest.TestCase):
             self.assertEqual(stale, [])
 
     def test_legacy_export_failure_does_not_undo_canonical_publication(self) -> None:
-        page = {"total": 0, "limit": 500, "offset": 0, "archetypes": []}
-        latest = {"id": 16, "state": "ok", "archetypes_total": 0}
+        page = {"total": 1, "limit": 500, "offset": 0, "archetypes": [{"run_id": 16, "archetype_id": 42}]}
+        latest = {"id": 16, "state": "ok", "archetypes_total": 1, "archetypes_ok": 1,
+                  "game_type": "RANKED_STANDARD", "rank_range": "LEGEND"}
         with (
             patch("app.hsreplay_archetypes_db.latest_run", return_value=latest),
             patch(

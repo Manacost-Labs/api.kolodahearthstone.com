@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -178,6 +179,60 @@ def _archetype_label(
     }
 
 
+_INTERRUPTED = "refresh_interrupted_before_publication"
+
+
+def _close_orphaned_runs(conn: sqlite3.Connection) -> int:
+    """Only under the writer's source lock. Closing a run never publishes it."""
+    pending = conn.execute(
+        """
+        SELECT r.id, COUNT(s.id)
+          FROM archetype_refresh_runs r
+          LEFT JOIN archetype_snapshots s ON s.run_id = r.id AND s.source = r.source
+         WHERE r.source = ? AND r.state = 'running' AND r.completed_at IS NULL
+         GROUP BY r.id
+        """,
+        (SOURCE,),
+    ).fetchall()
+    if not pending:
+        return 0
+    # The closure timestamp is the reconciliation time, not an upstream data timestamp.
+    at = _now()
+    cursor = conn.executemany(
+        """
+        UPDATE archetype_refresh_runs
+           SET state = ?, archetypes_ok = ?, completed_at = ?, error = ?
+         WHERE id = ? AND source = ? AND state = 'running' AND completed_at IS NULL
+        """,
+        [("partial" if n else "failed", n, at, _INTERRUPTED, key, SOURCE) for key, n in pending],
+    )
+    return cursor.rowcount
+
+
+def reconcile_interrupted_refreshes() -> int:
+    """Best-effort restart repair. Never contend with a live writer or create a database."""
+    path = (data_dir() / "hs_parses.db").resolve()
+    if not path.is_file():
+        return 0
+    conn = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=0.25)
+    try:
+        # Keep startup cheap and avoid rewriting lock metadata when there is no work.
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='archetype_refresh_runs'"
+        ).fetchone() or not conn.execute(
+            "SELECT 1 FROM archetype_refresh_runs "
+            "WHERE source=? AND state='running' AND completed_at IS NULL LIMIT 1", (SOURCE,)
+        ).fetchone():
+            return 0
+        with ResourceLockSet([SOURCE], metadata={"operation": "close_interrupted_archetype_runs"}), conn:
+            conn.execute("BEGIN IMMEDIATE")
+            return _close_orphaned_runs(conn)
+    except ResourceLocked:
+        return 0
+    finally:
+        conn.close()
+
+
 def _begin_run(
     *,
     game_type: str,
@@ -191,6 +246,9 @@ def _begin_run(
     conn = get_db_connection()
     try:
         with conn:
+            # The normal refresh holds SOURCE. A diagnostic never starts a run.
+            conn.execute("BEGIN IMMEDIATE")
+            _close_orphaned_runs(conn)
             cur = conn.execute(
                 """
                 INSERT INTO archetype_refresh_runs (
@@ -927,6 +985,18 @@ async def _refresh_hsreplay_archetype_database_unlocked(
             "published": not diagnostic and state == "ok",
             "serving_cached_dataset": serving_cached_dataset,
         }
+    except asyncio.CancelledError:
+        if run_id is not None:
+            # Preserve the last publication and the cancellation signal. A hard
+            # process stop or a busy database is handled on restart instead.
+            try:
+                _finish_run(
+                    run_id, state="partial" if ok else "failed",
+                    archetypes_ok=ok, error=_INTERRUPTED, write_source_status=False,
+                )
+            except sqlite3.Error:
+                pass
+        raise
     except Exception as exc:
         if run_id is not None:
             _finish_run(run_id, state="failed", archetypes_ok=ok, error=str(exc)[:1000])
@@ -1197,18 +1267,18 @@ def get_archetype_deck_cards(archetype_deck_id: int) -> list[dict[str, Any]]:
         conn.close()
 
 
-def latest_run() -> dict[str, Any] | None:
+def latest_run(*, rank_range: str | None = None, game_type: str | None = None) -> dict[str, Any] | None:
     init_db()
     conn = get_db_connection()
     try:
         row = conn.execute(
             """
             SELECT * FROM archetype_refresh_runs
-            WHERE source = ?
+            WHERE source = ? AND (? IS NULL OR rank_range = ?) AND (? IS NULL OR game_type = ?)
             ORDER BY id DESC
             LIMIT 1
             """,
-            (SOURCE,),
+            (SOURCE, rank_range, rank_range, game_type, game_type),
         ).fetchone()
         return _row_dict(row) if row else None
     finally:
@@ -1219,7 +1289,19 @@ def export_latest_archetypes_json(path: Path | None = None) -> Path:
     path = path or (Path(data_dir()) / "datasets" / "hsreplay_archetypes_db_latest.json")
     generated_at = _now()
     latest = latest_run()
-    page = list_archetype_snapshots(limit=500)
+    if not latest or latest.get("state") != "ok":
+        raise ValueError("archetype refresh not ready for publication")
+    total = latest.get("archetypes_total")
+    if type(total) is not int or not 1 <= total <= 10000 or latest.get("archetypes_ok") != total:
+        raise ValueError("incomplete archetype refresh")
+    page = list_archetype_snapshots(
+        rank_range=latest["rank_range"], game_type=latest["game_type"], limit=max(500, total)
+    )
+    rows = page["archetypes"]
+    if (page["total"] != total or len(rows) != total
+            or any(row["run_id"] != latest["id"] for row in rows)
+            or len({row["archetype_id"] for row in rows}) != total):
+        raise ValueError("archetype snapshot membership does not match the selected run")
     payload = {
         "type": "hsreplay_archetype_database",
         "generated_at": generated_at,
