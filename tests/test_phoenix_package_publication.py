@@ -178,3 +178,148 @@ def test_a_bad_candidate_does_not_replace_the_saved_copy(local, damage):
     )
     assert rejected and path.read_bytes() == original
     assert after_denial()["fetched_at"] == WHEN
+
+
+def _snapshot_at(start, actual, *, offset=0, period=87, selected=False, params=None):
+    """The last change can predate our request and its server timestamp."""
+    from email.utils import format_datetime
+
+    from app.completeness import (
+        HSREPLAY_ARENA_EXPECTED_PARAMS,
+        build_hsreplay_arena_upstream_freshness,
+    )
+
+    report = publication(start.isoformat(), public=not selected, selected=selected)
+    doc = report["data"]["structured"]
+    doc["upstream_freshness"] = build_hsreplay_arena_upstream_freshness(
+        {
+            "metadata": {"meta_period_id": period},
+            "selected_params": list(params or HSREPLAY_ARENA_EXPECTED_PARAMS),
+        },
+        response_headers={"last-modified": format_datetime(actual, usegmt=True)}
+        if actual else {},
+        now=start + timedelta(seconds=offset),
+    )
+    return report
+
+
+@pytest.mark.parametrize("account", [False, True])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "started_earlier", "observed_earlier", "older_modified", "older_after_filter",
+        "earlier_period", "replayed_header", "prior_period_without_date",
+    ],
+)
+def test_a_late_result_cannot_roll_back_a_newer_publication(local, change, account):
+    at = datetime.fromisoformat(WHEN)
+    modified = at - timedelta(minutes=10)
+    stored = _snapshot_at(
+        at, modified if change != "prior_period_without_date" else None,
+        offset=35, selected=not account and change != "prior_period_without_date",
+    )
+    store(stored)
+    assert local.get(ROUTE).status_code == 200
+    path = storage.dataset_path(SOURCE)
+    original = path.read_bytes()
+    start = at + timedelta(minutes=1)
+    latest = modified + timedelta(seconds=1)
+    params = None
+    period = 87
+    if change == "started_earlier":
+        start = at - timedelta(seconds=1)
+    elif change == "observed_earlier":
+        start = at + timedelta(seconds=25)
+    elif change in ("older_modified", "older_after_filter"):
+        latest = modified - timedelta(seconds=1)
+        if change == "older_after_filter":
+            params = ("ArenaGameTypeFilter.BGT_UNDERGROUND_ARENA", "ArenaTimestampRangeFilter.LAST_4_DAYS")
+    elif change in ("earlier_period", "prior_period_without_date"):
+        period -= 1
+    candidate = _snapshot_at(
+        start, latest, period=period, selected=account, params=params,
+        offset=39 if change == "started_earlier" else 1,
+    )
+    if change == "replayed_header":
+        candidate["data"]["structured"]["upstream_freshness"]["response_headers"][
+            "last-modified"
+        ] = "Sat, 04 Apr 2026 10:00:00 GMT"
+    rejected, _, _ = fetcher._save_dataset_with_checks(
+        SOURCE_BY_ID[SOURCE], candidate, fetched_at=candidate["fetched_at"]
+    )
+    assert rejected and path.read_bytes() == original
+    assert after_denial()["fetched_at"] == WHEN
+
+
+@pytest.mark.parametrize("change", [
+    "evidence", "missing_header", "age_header", "tampered_age", "wrong_type", "future",
+    "early_observation", "wrong_filters", "missing_metadata", "unknown_with_header",
+])
+def test_saved_freshness_requires_the_actual_capture(local, change):
+    at = datetime.fromisoformat(WHEN)
+    doc = _snapshot_at(at, at - timedelta(seconds=30), offset=1, selected=True)
+    evidence = doc["data"]["structured"]["upstream_freshness"]
+    if change == "evidence":
+        evidence["evidence"] = []
+    elif change == "missing_header":
+        evidence["response_headers"] = {}
+    elif change == "age_header":
+        evidence["response_headers"]["age"] = "90000"
+    elif change == "tampered_age":
+        evidence["age_seconds"] = 0
+    elif change == "wrong_type":
+        evidence["age_seconds"] = 31.0
+    elif change == "early_observation":
+        evidence["observed_at"] = (at - timedelta(seconds=60)).isoformat()
+    elif change == "future":
+        future = datetime.now(UTC) + timedelta(days=1)
+        doc["data"]["structured"]["upstream_freshness"] = _snapshot_at(
+            future, future, selected=True
+        )["data"]["structured"]["upstream_freshness"]
+    else:
+        doc = _snapshot_at(at, None)
+        evidence = doc["data"]["structured"]["upstream_freshness"]
+        if change == "wrong_filters":
+            evidence["selected_params"] = ["fake", "filters"]
+        elif change == "unknown_with_header":
+            evidence["response_headers"]["last-modified"] = "Sat, 04 Apr 2026 10:00:00 GMT"
+        else:
+            evidence.pop("meta_period_id")
+    store(doc)
+    for method in ("GET", "HEAD"):
+        response = local.request(method, ROUTE)
+        assert response.status_code == 503
+        assert "no-store" in response.headers["cache-control"]
+    assert after_denial() is None
+
+
+@pytest.mark.parametrize("kind", [
+    "original", "newer", "same_modified", "next_period", "valid_unknown", "missing_dates",
+    "different_mode", "offset", "prior_damage",
+])
+def test_compatible_revalidation_and_period_changes_remain_publishable(local, kind):
+    at = datetime.fromisoformat(WHEN)
+    earlier = at - timedelta(minutes=1)
+    prior = _snapshot_at(at, None if kind == "missing_dates" else earlier, offset=1)
+    if kind == "prior_damage":
+        prior["data"]["structured"]["upstream_freshness"]["response_headers"] = {}
+    if kind != "original":
+        store(prior)
+    start = at + timedelta(minutes=5)
+    stamp = earlier if kind == "same_modified" else start - timedelta(minutes=2)
+    if kind in ("missing_dates", "valid_unknown"):
+        stamp = None
+    params = None
+    period = 88 if kind == "next_period" else 87
+    if kind == "different_mode":
+        params = ("ArenaGameTypeFilter.BGT_NORMAL_ARENA", "ArenaTimestampRangeFilter.CURRENT_META_PERIOD")
+        period = 11
+    next_doc = _snapshot_at(start, stamp, offset=4, params=params, period=period)
+    if kind == "offset":
+        next_doc["fetched_at"] = "2026-04-04T12:05:00+02:00"
+    rejected, _, _ = fetcher._save_dataset_with_checks(
+        SOURCE_BY_ID[SOURCE], next_doc, fetched_at=next_doc["fetched_at"]
+    )
+    assert not rejected
+    assert local.get(ROUTE).status_code == 200
+    assert storage.load_dataset(SOURCE)["fetched_at"] == next_doc["fetched_at"]

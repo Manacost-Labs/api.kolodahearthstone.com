@@ -1775,7 +1775,7 @@ def _save_dataset_with_checks(
     Returns (regression_detected, regression_message, provisional_metadata).
     """
     if source.id == "hsreplay_arena_legendaries" and phoenix_transport.enabled():
-        from .hsreplay_package_publication import valid_snapshot
+        from .hsreplay_package_publication import publication_regression, valid_snapshot
 
         now = datetime.now(UTC)
         if dataset.get("fetched_at") != fetched_at or not valid_snapshot(dataset, now=now):
@@ -1786,6 +1786,8 @@ def _save_dataset_with_checks(
             previous = None
         if not valid_snapshot(previous, now=now):
             previous = None
+        elif conflict := publication_regression(previous, dataset):
+            return True, conflict, {}
     else:
         previous = load_dataset(source.id)
     dataset.setdefault("runtime", runtime_version_info())

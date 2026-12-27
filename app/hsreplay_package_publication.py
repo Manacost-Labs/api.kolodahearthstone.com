@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime
+from email.utils import parsedate_to_datetime
 
 from . import hsreplay_package_access as access
-from .completeness import COMPLETENESS_SCHEMA_VERSION
+from .completeness import (
+    COMPLETENESS_SCHEMA_VERSION,
+    build_hsreplay_arena_upstream_freshness,
+)
 from .sources import SOURCE_BY_ID
 from .structured_schema import validate_structured_schema
 
@@ -38,6 +42,59 @@ def _consistent_groups(block: dict) -> bool:
         and len(seen) == declared
         and seen == set(HS_BUCKET_TO_CLASS_KEY.values())
     )
+
+
+def _consistent_capture(block: dict, started: datetime, now: datetime) -> bool:
+    """Rebuild the verdict at capture time. Old data stays readable as a cache."""
+    record = block["upstream_freshness"]
+    observed = datetime.fromisoformat(record["observed_at"])
+    if observed.tzinfo is None or not started <= observed <= now:
+        return False
+    if record.get("age_seconds") is not None and type(record["age_seconds"]) is not int:
+        return False
+    rebuilt = build_hsreplay_arena_upstream_freshness(
+        {
+            "metadata": {"meta_period_id": record.get("meta_period_id")},
+            "selected_params": record.get("selected_params"),
+        },
+        response_headers=record["response_headers"],
+        now=observed,
+    )
+    # A missing Last-Modified can describe a complete, undated public report.
+    # It cannot establish a current observation for an account publication.
+    if rebuilt["status"] != "fresh" and rebuilt["reason"] != "missing_last_modified":
+        return False
+    return all(
+        record.get(key) == value
+        for key, value in rebuilt.items()
+        if key != "observed_at"
+    )
+
+
+def publication_regression(previous: dict, candidate: dict) -> str | None:
+    """Compare two already validated publications, including the source clocks."""
+    old = previous["data"]["structured"]["upstream_freshness"]
+    new = candidate["data"]["structured"]["upstream_freshness"]
+    if (
+        datetime.fromisoformat(candidate["fetched_at"])
+        < datetime.fromisoformat(previous["fetched_at"])
+        or datetime.fromisoformat(new["observed_at"])
+        < datetime.fromisoformat(old["observed_at"])
+    ):
+        return "Arena capture predates the saved report"
+    old_modified = old["response_headers"].get("last-modified")
+    new_modified = new["response_headers"].get("last-modified")
+    if (
+        old_modified and new_modified
+        and parsedate_to_datetime(new_modified) < parsedate_to_datetime(old_modified)
+    ):
+        return "Arena source timestamp moved backwards"
+    # Treat a lower period in the same game mode as a conflict. Do not compare
+    # period counters across the normal and underground Arena reports.
+    old_mode = next(p for p in old["selected_params"] if p.startswith("ArenaGameTypeFilter."))
+    if old_mode in new["selected_params"] and new["meta_period_id"] < old["meta_period_id"]:
+        return "Arena period moved backwards for the same mode"
+    return None
 
 
 def valid_snapshot(doc: object, *, now: datetime) -> bool:
@@ -82,6 +139,8 @@ def valid_snapshot(doc: object, *, now: datetime) -> bool:
         ):
             return False
         validate_structured_schema(block)
+        if not _consistent_capture(block, stamp, now):
+            return False
         return _consistent_groups(block) and validate_parsed_data(
             source, data, emit_telemetry=False
         )[0]
