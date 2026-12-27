@@ -3438,6 +3438,19 @@ async def _fetch_source_with_active_lifecycle(
             )
         except phoenix_transport.PhoenixError as exc:
             return _finish(_record_phoenix_failure(source, fetched_at, exc))
+        except HsReplayQueryProcessingError as exc:
+            # The JSON client already completed all allowed polls. A warm
+            # cache and a processing body cannot prove any new HTTP status.
+            status = _status_payload(
+                source,
+                SourceState.FETCH_ERROR,
+                fetched_at=fetched_at,
+                error=type(exc).__name__,
+                detail="upstream_processing",
+                backend="hsreplay_api",
+            )
+            _attach_failure_class(status, exc)
+            return _finish(_save_failure_status(source, status))
         except ScrapeDoBudgetExceeded as exc:
             if (
                 source.site != "hsreplay"

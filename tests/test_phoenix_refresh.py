@@ -430,3 +430,64 @@ def test_unexpected_rank_never_replaces_public_report(cached, local, monkeypatch
         assert status["last_refresh_failure_reason_code"] == "contract"
     else:
         assert not status.get("serving_cached_dataset")
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_incomplete_arena_packages_do_not_erase_the_full_prior_snapshot(
+    cached, local, monkeypatch
+):
+    from app import hsreplay_legendaries_api as legends
+
+    source = SOURCE_BY_ID["hsreplay_arena_legendaries"]
+    if cached:
+        publication = {
+            "source_id": source.id,
+            "fetched_at": PRIOR,
+            "backend": "hsreplay_api",
+            "data": {"structured": {"type": "arena_legendary_groups", "groups": [{}] * 127}},
+        }
+        monkeypatch.setattr(parser_control, "load_resolved_public_dataset", lambda _: publication)
+        monkeypatch.setattr(
+            fetcher, "validate_existing_publication_for_serving",
+            lambda *a, **kw: publish_gate.PublishGateResult(True, "", {}),
+        )
+        monkeypatch.setattr(fetcher, "quality_metrics", lambda *a: {})
+    remote = AsyncMock(return_value={"data": {"ALL": [{"private": "do not log"}]}})
+    monkeypatch.setattr(legends, "fetch_hsreplay_json", remote)
+    html = AsyncMock(side_effect=AssertionError("unexpected fallback"))
+    monkeypatch.setattr(legends, "fetch_legendary_groups_via_firecrawl", html)
+    status = _fetch(source)
+    html.assert_not_awaited()
+    remote.assert_awaited_once_with(legends.LEGENDARIES_API_URL_FREE, source_id=source.id)
+    _exclusive_failure(local)
+    prefix = "last_refresh_" if cached else ""
+    assert status[prefix + "state"] == "quality_error"
+    assert status[prefix + "backend"] == "phoenix"
+    assert status[prefix + "failure_reason_code"] == "contract"
+    assert "vicious" not in repr(status) and "do not log" not in repr(status)
+    assert "phoenix_access_denied" not in repr(status)
+    if cached:
+        assert status["serving_cached_dataset"] and status["fetched_at"] == PRIOR
+    else:
+        assert not status.get("serving_cached_dataset")
+
+
+def test_public_package_processing_preserves_the_pending_state_without_html(
+    local, monkeypatch
+):
+    from app import hsreplay_legendaries_api as legends
+
+    source = SOURCE_BY_ID["hsreplay_arena_legendaries"]
+    remote = AsyncMock(side_effect=legends.HsReplayQueryProcessingError("private"))
+    monkeypatch.setattr(legends, "fetch_hsreplay_json", remote)
+    html = AsyncMock(side_effect=AssertionError("unexpected fallback"))
+    monkeypatch.setattr(legends, "fetch_legendary_groups_via_firecrawl", html)
+    status = _fetch(source)
+    html.assert_not_awaited()
+    remote.assert_awaited_once()
+    _exclusive_failure(local)
+    assert status["state"] == "fetch_error"
+    assert status["upstream_state"] == "upstream_processing"
+    assert status["failure_reason_code"] == "unavailable"
+    assert status.get("http_status") is None
+    assert "private" not in repr(status)

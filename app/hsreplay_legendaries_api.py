@@ -703,6 +703,49 @@ async def fetch_legendary_groups_via_firecrawl(
     }
 
 
+class ArenaPackageRejected(phoenix.PhoenixError):
+    """The public reply cannot replace the existing class-level report."""
+
+    failure_reason_code = "contract"
+    skip_browser_fallback = True
+
+    def __init__(self) -> None:
+        super().__init__("content_validation")
+
+
+def _complete_public_packages(
+    payload: dict[str, Any], locale: str,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Check all classes before using a public answer as the full report."""
+    data = _payload_data(payload) if isinstance(payload, dict) else {}
+    if (
+        len(data) != len(HS_BUCKET_TO_CLASS_KEY)
+        or {str(name).upper() for name in data} != set(HS_BUCKET_TO_CLASS_KEY)
+        or any(not isinstance(rows, list) or not rows for rows in data.values())
+    ):
+        raise ArenaPackageRejected()
+    try:
+        groups = _groups_from_class_buckets(data, locale=locale)
+        evidence = _package_row_retrieval(data, groups)
+    except (TypeError, ValueError, OverflowError, KeyError):
+        raise ArenaPackageRejected() from None
+    if (
+        len(groups) < 10
+        or evidence["unexplained_drops"]
+        or evidence["bucket_coverage"]["duplicate_bucket_package_keys"]
+        or any(
+            "all" not in group["by_class"]
+            or any(
+                metrics.get("pick_rate") is None or metrics.get("offer_rate") is None
+                for metrics in group["by_class"].values()
+            )
+            for group in groups
+        )
+    ):
+        raise ArenaPackageRejected()
+    return groups, evidence
+
+
 async def fetch_legendary_groups(
     *,
     source_id: str = "hsreplay_arena_legendaries",
@@ -714,40 +757,55 @@ async def fetch_legendary_groups(
     backend = "hsreplay_api"
     api_payload: dict[str, Any] = {}
 
-    try:
-        last_error: Exception | None = None
-        for url in (LEGENDARIES_API_URL, LEGENDARIES_API_URL_FREE):
-            try:
-                candidate = await fetch_hsreplay_json(url, source_id=source_id)
-                data = _payload_data(candidate if isinstance(candidate, dict) else {})
-                built = _groups_from_class_buckets(data, locale=locale)
-                if len(built) >= 10:
-                    groups = built
-                    row_retrieval = _package_row_retrieval(data, groups)
-                    api_url = url
-                    api_payload = candidate
-                    break
-                last_error = RuntimeError(f"{url} returned too few groups ({len(built)})")
-            except ScrapeDoBudgetExceeded:
-                raise
-            except phoenix.PhoenixError as exc:
-                if phoenix.batch_stop(exc):
+    public_only = phoenix.enabled()
+    if public_only:
+        # Select one data contract before any request. A rejection terminates
+        # this job. Never switch endpoints or request subscriber enrichment.
+        api_url = LEGENDARIES_API_URL_FREE
+        try:
+            api_payload = await fetch_hsreplay_json(api_url, source_id=source_id)
+        except (phoenix.PhoenixError, HsReplayQueryProcessingError, ScrapeDoBudgetExceeded):
+            raise
+        except TimeoutError:
+            raise phoenix.PhoenixError("timeout") from None
+        except (RuntimeError, ValueError, OSError):
+            raise phoenix.PhoenixError("invalid_response") from None
+        groups, row_retrieval = _complete_public_packages(api_payload, locale)
+    else:
+        try:
+            last_error: Exception | None = None
+            for url in (LEGENDARIES_API_URL, LEGENDARIES_API_URL_FREE):
+                try:
+                    candidate = await fetch_hsreplay_json(url, source_id=source_id)
+                    data = _payload_data(candidate if isinstance(candidate, dict) else {})
+                    built = _groups_from_class_buckets(data, locale=locale)
+                    if len(built) >= 10:
+                        groups = built
+                        row_retrieval = _package_row_retrieval(data, groups)
+                        api_url = url
+                        api_payload = candidate
+                        break
+                    last_error = RuntimeError(f"{url} returned too few groups ({len(built)})")
+                except ScrapeDoBudgetExceeded:
                     raise
-                last_error = exc
-                continue
-            except Exception as exc:
-                last_error = exc
-                continue
-        if not groups:
-            raise last_error or RuntimeError("card_packages returned no groups")
-    except (ScrapeDoBudgetExceeded, phoenix.PhoenixError):
-        raise
-    except HsReplayQueryProcessingError:
-        # Firecrawl would render the same cold HSReplay query.
-        raise
-    except Exception as exc:
-        logger.warning("HSReplay legendaries API failed (%s); trying Firecrawl fallback", exc)
-        return await fetch_legendary_groups_via_firecrawl(source_id=source_id, locale=locale)
+                except phoenix.PhoenixError as exc:
+                    if phoenix.batch_stop(exc):
+                        raise
+                    last_error = exc
+                    continue
+                except Exception as exc:
+                    last_error = exc
+                    continue
+            if not groups:
+                raise last_error or RuntimeError("card_packages returned no groups")
+        except (ScrapeDoBudgetExceeded, phoenix.PhoenixError):
+            raise
+        except HsReplayQueryProcessingError:
+            # Firecrawl would render the same cold HSReplay query.
+            raise
+        except Exception as exc:
+            logger.warning("HSReplay legendaries API failed (%s); trying Firecrawl fallback", exc)
+            return await fetch_legendary_groups_via_firecrawl(source_id=source_id, locale=locale)
 
     upstream_freshness = build_hsreplay_arena_upstream_freshness(
         api_payload,
@@ -760,15 +818,18 @@ async def fetch_legendary_groups(
     )
     # Only enrich missing ALL metrics from a separately verified live card
     # snapshot in the exact same Arena meta period.
-    stats_index, stats_backend = await _load_arena_card_stats_index(
-        source_id,
-        expected_meta_period_id=(
-            expected_meta_period_id
-            if isinstance(expected_meta_period_id, int)
-            and not isinstance(expected_meta_period_id, bool)
-            else None
-        ),
-    )
+    if public_only:
+        stats_index, stats_backend = {}, "none"
+    else:
+        stats_index, stats_backend = await _load_arena_card_stats_index(
+            source_id,
+            expected_meta_period_id=(
+                expected_meta_period_id
+                if isinstance(expected_meta_period_id, int)
+                and not isinstance(expected_meta_period_id, bool)
+                else None
+            ),
+        )
     enrich_stats = enrich_legendary_groups(groups, stats_index)
     class_bucket_count = max((len(g.get("by_class") or {}) for g in groups), default=0)
 

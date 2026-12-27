@@ -256,8 +256,9 @@ CONTRACTS: dict[str, SourceContract] = {
         regression_drop_ratio=0.30,
         fallback_policy="preserve_previous_good",
         recommendation=(
-            "Primary: card_packages/free + Arenasmith card_stats enrich. "
-            "Fallback: Firecrawl scrape of /arena/legendaries/ then same enrich."
+            "Phoenix reads card_packages/free once and requires ALL plus all 11 classes. "
+            "Keep the last verified report on refusal or incomplete coverage. "
+            "Legacy collection uses the configured package and enrichment channels."
         ),
     ),
     "hsreplay_battlegrounds_heroes": SourceContract(
