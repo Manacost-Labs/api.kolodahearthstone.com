@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from . import storage
+from .source_state import SourceState
 
 STATS_SOURCE = "hsreplay_battlegrounds_minion_stats"
 
@@ -49,7 +50,7 @@ def cached_after_failure(snapshots: Iterable[Mapping[str, Any]]) -> bool:
         return False
     if not isinstance(status, dict) or status.get("source_id") != STATS_SOURCE:
         return False
-    if status.get("last_refresh_state") not in ("fetch_error", "partial"):
+    if status.get("last_refresh_state") not in (SourceState.FETCH_ERROR, SourceState.PARTIAL):
         return False
     checked = _time(status.get("last_refresh_at"))
     results = status.get("slices")
@@ -82,7 +83,7 @@ def cached_after_failure(snapshots: Iterable[Mapping[str, Any]]) -> bool:
             and serving == identifier
             and isinstance(state, str)
             and state.strip()
-            and state not in ("stored", "unchanged", "ok")
+            and state not in ("stored", "unchanged", SourceState.OK)
         ):
             return True
     return False
