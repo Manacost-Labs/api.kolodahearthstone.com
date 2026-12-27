@@ -810,6 +810,7 @@ async def _fetch_hsguru_deck_code(
     semaphore: asyncio.Semaphore,
     db_path: Path | None = None,
 ) -> str | None:
+    from . import phoenix_transport as phoenix
     from .hsguru_decks import exact_hsguru_decks
 
     variants = _hsguru_name_variants(name_en)
@@ -821,6 +822,8 @@ async def _fetch_hsguru_deck_code(
                 try:
                     rows = await exact_hsguru_decks(variant, fmt, "legend")
                 except Exception as exc:  # noqa: BLE001 - upstream errors degrade cleanly
+                    if phoenix.batch_stop(exc):
+                        return None
                     logger.warning(
                         "hsguru deck-code lookup failed for %s (%s): %s",
                         variant,

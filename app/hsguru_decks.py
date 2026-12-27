@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import html
 import re
+import threading
 import time
 from collections import Counter
 from dataclasses import dataclass
@@ -111,11 +112,14 @@ _HSGURU_EMPTY_CATALOG_PATTERN = re.compile(
     r"\bno\s+decks\s+available\s+for\s+these\s+filters\b",
     flags=re.IGNORECASE,
 )
+_EXACT_CACHE_LIMIT = 512
 _cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
-_inflight: dict[str, asyncio.Task[list[dict[str, Any]]]] = {}
-_inflight_lock = asyncio.Lock()
+_inflight: dict[tuple[asyncio.AbstractEventLoop, str], asyncio.Task[list[dict[str, Any]]]] = {}
+_lookup_lock = threading.Lock()
 _page_slots: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Semaphore]] = {}
-_catalog_memory: dict[tuple[str, str, str], tuple[int, _CatalogSnapshot | None]] = {}
+_catalog_memory: dict[
+    tuple[str, str, str], tuple[tuple[int, ...], _CatalogSnapshot | None]
+] = {}
 _matrix_period_memory: tuple[str, str, str] | None = None
 _scrape_do_failures = 0
 _scrape_do_open_until = 0.0
@@ -177,6 +181,12 @@ class HSGuruCatalogPartial(RuntimeError):
 
 def _key(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", html.unescape(value).lower()).strip()
+
+
+def _lookup_key(value: str) -> str:
+    # _key deliberately normalizes English catalog labels. Retain letters in
+    # localized queries so two different names cannot share an empty key.
+    return re.sub(r"[\W_]+", " ", html.unescape(value).casefold()).strip()
 
 
 def _number(value: str) -> float | None:
@@ -785,6 +795,16 @@ def _catalog_source_id(
     return f"hsguru_deck_catalog_{format_name}_{rank}{suffix}"
 
 
+def _catalog_age_seconds(stamp: str) -> float | None:
+    try:
+        when = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if when.tzinfo is None:
+            return None
+        return (datetime.now(UTC) - when).total_seconds()
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
 def _catalog_snapshot(
     format_name: str,
     rank: str = "legend",
@@ -794,15 +814,27 @@ def _catalog_snapshot(
     period = expected_period or _current_deck_period()
     path = dataset_path(_catalog_source_id(format_name, rank, period))
     try:
-        mtime_ns = path.stat().st_mtime_ns
+        stat = path.stat()
     except OSError:
         return None
+    revision = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
     cache_key = (format_name, rank, period)
+    max_age_seconds = (
+        _ALL_CATALOG_MAX_AGE_SECONDS
+        if rank in {"all", "fallback"}
+        else _CATALOG_MAX_AGE_SECONDS
+    )
     cached = _catalog_memory.get(cache_key)
-    if cached and cached[0] == mtime_ns:
-        return cached[1]
+    if cached and cached[0] == revision:
+        snapshot = cached[1]
+        if snapshot is None:
+            return None
+        age = _catalog_age_seconds(snapshot.fetched_at)
+        return snapshot if age is not None and 0 <= age <= max_age_seconds else None
     try:
-        payload = read_json(path) or {}
+        payload = read_json(path)
+        if not isinstance(payload, dict):
+            return None
         criteria = payload.get("criteria")
         payload_period = str(
             payload.get("period")
@@ -810,17 +842,13 @@ def _catalog_snapshot(
             or ""
         )
         if payload_period != period:
-            _catalog_memory[cache_key] = (mtime_ns, None)
+            _catalog_memory[cache_key] = (revision, None)
             return None
         fetched_at_text = str(payload.get("fetched_at") or "")
-        fetched_at = datetime.fromisoformat(fetched_at_text.replace("Z", "+00:00"))
-        age_seconds = (datetime.now(UTC) - fetched_at.astimezone(UTC)).total_seconds()
-        max_age_seconds = (
-            _ALL_CATALOG_MAX_AGE_SECONDS
-            if rank in {"all", "fallback"}
-            else _CATALOG_MAX_AGE_SECONDS
-        )
-        rows = payload.get("data") if 0 <= age_seconds <= max_age_seconds else []
+        age = _catalog_age_seconds(fetched_at_text)
+        if age is None or age < 0:
+            return None
+        rows = payload.get("data") if age <= max_age_seconds else []
         valid_rows = (
             [row for row in rows if isinstance(row, dict)]
             if isinstance(rows, list)
@@ -870,7 +898,7 @@ def _catalog_snapshot(
             )
     except (OSError, ValueError, TypeError):
         return None
-    _catalog_memory[cache_key] = (mtime_ns, snapshot)
+    _catalog_memory[cache_key] = (revision, snapshot)
     return snapshot
 
 
@@ -943,7 +971,9 @@ def cached_hsguru_catalog_decks(
     *,
     period: str | None = None,
 ) -> list[dict[str, Any]]:
-    expected = _key(archetype)
+    expected = _lookup_key(archetype)
+    if not expected:
+        return []
     expected_period = period or _current_deck_period()
 
     def matching_rows(catalog_rank: str) -> list[dict[str, Any]]:
@@ -954,7 +984,7 @@ def cached_hsguru_catalog_decks(
                 catalog_rank,
                 expected_period=expected_period,
             )
-            if _key(str(row.get("archetype") or row.get("title") or "")) == expected
+            if _lookup_key(str(row.get("archetype") or row.get("title") or "")) == expected
             and str(row.get("format") or "").strip().lower() == format_name
         ]
 
@@ -2122,6 +2152,8 @@ async def _fetch_exact(
         try:
             rows = await _fetch_attempt(archetype, format_name, params)
         except Exception as exc:
+            if phoenix.batch_stop(exc):
+                raise
             last_error = exc
             continue
         if rows:
@@ -2162,30 +2194,41 @@ async def exact_hsguru_decks(
     )
     if catalog_rows:
         return catalog_rows
-    cache_key = f"{period}:{format_name}:{rank}:{_key(archetype)}"
-    now = time.monotonic()
-    cached = _cache.get(cache_key)
-    if cached and cached[0] > now:
-        return cached[1]
+    label = _lookup_key(archetype)
+    if not label:
+        return []
+    cache_key = f"{period}:{format_name}:{rank}:{label}"
+    job_key = (asyncio.get_running_loop(), cache_key)
 
-    async with _inflight_lock:
-        task = _inflight.get(cache_key)
+    def complete(job: asyncio.Task[list[dict[str, Any]]]) -> None:
+        # The operation owns cache publication and cleanup even if its first
+        # waiter has left. Never put a refusal in the negative result cache.
+        succeeded = not job.cancelled() and job.exception() is None
+        with _lookup_lock:
+            if _inflight.get(job_key) is not job:
+                return
+            _inflight.pop(job_key)
+            if not succeeded:
+                return
+            rows = job.result()
+            now = time.monotonic()
+            if len(_cache) >= _EXACT_CACHE_LIMIT:
+                for key in [key for key, (end, _) in _cache.items() if end <= now]:
+                    del _cache[key]
+                if len(_cache) >= _EXACT_CACHE_LIMIT:
+                    _cache.pop(next(iter(_cache)))
+            ttl = _CACHE_TTL_SECONDS if rows else _EMPTY_CACHE_TTL_SECONDS
+            _cache[cache_key] = (now + ttl, rows)
+
+    with _lookup_lock:
+        cached = _cache.get(cache_key)
+        if cached and cached[0] > time.monotonic():
+            return cached[1]
+        task = _inflight.get(job_key)
         if task is None:
             task = asyncio.create_task(
-                _fetch_exact(
-                    archetype,
-                    format_name,
-                    rank,
-                    period=period,
-                )
+                _fetch_exact(archetype, format_name, rank, period=period)
             )
-            _inflight[cache_key] = task
-    try:
-        rows = await task
-        ttl = _CACHE_TTL_SECONDS if rows else _EMPTY_CACHE_TTL_SECONDS
-        _cache[cache_key] = (time.monotonic() + ttl, rows)
-        return rows
-    finally:
-        async with _inflight_lock:
-            if _inflight.get(cache_key) is task:
-                _inflight.pop(cache_key, None)
+            _inflight[job_key] = task
+            task.add_done_callback(complete)
+    return await asyncio.shield(task)
