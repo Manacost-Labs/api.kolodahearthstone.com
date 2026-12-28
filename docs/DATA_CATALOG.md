@@ -218,7 +218,10 @@ GET /v1/constructed/archetypes
 
 `GET /v1/constructed/decks` объединяет SQL-индекс колод. Фильтры:
 `class_name`, `format_name`, `source_id`, `min_win_rate`, `q`, `limit`,
-`offset`.
+`offset`. Для полного списка победных колод арены явно задайте
+`source_id=hsreplay_arena_winning_decks`. Пропускайте по `limit` записей за шаг
+вплоть до `meta.count`. За один раз можно получить от 1 до 200 записей.
+При равном времени обновления записи идут по возрастанию `id`.
 
 Основные поля: `id`, `source_id`, `title`, `archetype`, `class`, `format`,
 `deck_code`, `win_rate`, `updated_at`. Дополнительные поля источника сохраняются.

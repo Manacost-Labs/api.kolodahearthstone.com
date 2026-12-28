@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from .. import phoenix_transport as phoenix
 from ..deck_index import MAX_DECK_OFFSET, read_deck_page
 from ..hsguru_deck_radar import SOURCE_ID as DECK_RADAR_SOURCE_ID
 from ..hsguru_deck_radar import list_deck_radar_events
 from ..hsguru_decks import exact_hsguru_decks
+from ..public_cache import slice_response
 from .models import (
     ApiMeta,
     ArchetypeRow,
@@ -71,6 +72,7 @@ async def hsguru_deck(
     response_model_exclude_none=True,
 )
 def decks(
+    request: Request,
     class_name: str | None = Query(None, min_length=1, max_length=80),
     format_name: str | None = Query(None, min_length=1, max_length=80),
     source_id: str | None = Query(None, min_length=1, max_length=120),
@@ -78,7 +80,7 @@ def decks(
     q: str | None = Query(None, min_length=1, max_length=120),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0, le=MAX_DECK_OFFSET),
-) -> Envelope[list[DeckRow]]:
+) -> Response:
     try:
         total, rows = read_deck_page(
             class_name=class_name, format_name=format_name, source_id=source_id,
@@ -87,7 +89,7 @@ def decks(
     except Exception as exc:
         raise HTTPException(status_code=500, detail="Database query failed") from exc
     fetched_at = freshest_timestamp(rows, "updated_at", "fetched_at")
-    return Envelope(
+    result = Envelope[list[DeckRow]](
         data=[DeckRow.model_validate(row) for row in rows],
         meta=ApiMeta(
             source_id=source_id or "multiple",
@@ -98,6 +100,7 @@ def decks(
             offset=offset,
         ),
     )
+    return slice_response(request, result.model_dump(mode="json", by_alias=True, exclude_none=True))
 
 
 @router.get(

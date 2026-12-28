@@ -89,8 +89,10 @@ def _cacheable_path(path: str) -> bool:
         return False
     if path.rstrip("/") in {
         "/v1/hsreplay/card-choices", "/v1/hsreplay/mulligan", "/v1/arena/legendary-winrates",
+        "/v1/constructed/decks", "/api/db/decks",
     }:
-        # Age crosses a TTL without a write. These handlers use slice_response.
+        # A filtered count or stale flag can change without advancing MAX(updated_at).
+        # These handlers use slice_response on the actual payload.
         return False
     if path.startswith("/datasets/") and (
         path.rstrip("/") in {
@@ -238,15 +240,6 @@ def _latest_dataset_timestamp() -> str | None:
 
 def _db_revision(path: str) -> str | None:
     try:
-        if path.startswith(("/v1/constructed/decks", "/api/db/decks")):
-            from .db import get_db_connection
-
-            conn = get_db_connection()
-            try:
-                row = conn.execute("SELECT MAX(updated_at) FROM decks").fetchone()
-                return str(row[0]) if row and row[0] else None
-            finally:
-                conn.close()
         if path.startswith(("/v1/constructed/archetypes", "/api/db/archetypes")):
             from .hsreplay_archetypes_db import latest_run
 

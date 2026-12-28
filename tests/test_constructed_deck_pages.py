@@ -121,3 +121,56 @@ def test_concurrent_deletion_between_count_and_rows_uses_a_single_read_snapshot(
     total, rows = page(route)
     assert changed and total == len(rows) == 3
     assert page(route)[0] == 2
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("change", ["metric", "remove", "append", "unchanged"])
+def test_etag_describes_the_specific_page_even_with_same_last_clock(index, route, change):
+    url = route + "?limit=1&offset=1"
+    before = client.get(url)
+    assert before.status_code == 200 and before.headers.get("etag")
+    writer = open_index(index)
+    if change == "metric":
+        writer.execute("UPDATE decks SET win_rate=67 WHERE id=?", (TOTAL+1,))
+    elif change == "remove":
+        writer.execute("DELETE FROM decks WHERE id=?", (TOTAL+2,))
+    elif change == "append":
+        writer.execute("INSERT INTO decks(id,source_id,updated_at) VALUES (?,?,?)", (TOTAL+4, "alpha", STAMP))
+    writer.commit()
+    writer.close()
+    headers = {"If-None-Match": before.headers["etag"]}
+    after = client.get(url, headers=headers)
+    if change == "unchanged":
+        assert after.status_code == 304 and after.content == b""
+    else:
+        assert after.status_code == 200 and before.content != after.content
+        assert before.headers["etag"] != after.headers["etag"]
+    assert client.get(url.replace("offset=1", "offset=0"), headers=headers).status_code == 200
+
+
+def test_etag_accounts_for_freshness_change_without_writes(index, monkeypatch):
+    from app.routers import constructed
+
+    path = "/v1/constructed/decks"
+    monkeypatch.setattr(constructed, "timestamp_is_stale", lambda _: False)
+    first = client.get(path)
+    assert first.json()["meta"]["stale"] is False
+    monkeypatch.setattr(constructed, "timestamp_is_stale", lambda _: True)
+    second = client.get(path, headers={"If-None-Match": first.headers["etag"]})
+    assert second.status_code == 200 and second.json()["meta"]["stale"] is True
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_one_connection_and_no_full_revision_scan(index, monkeypatch, route):
+    queries = []
+    opened = []
+
+    def connect():
+        opened.append(True)
+        conn = open_index(index)
+        conn.set_trace_callback(queries.append)
+        return conn
+
+    monkeypatch.setattr(db, "get_db_connection", connect)
+    assert client.get(route).status_code == 200
+    assert len(opened) == 1
+    assert not any("MAX(UPDATED_AT)" in q.upper() for q in queries)

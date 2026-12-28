@@ -2495,8 +2495,9 @@ def upload_dataset(
     return {"ok": True, "source_id": source_id, "fetched_at": fetched_at}
 
 
-@app.get("/api/db/decks")
+@app.get("/api/db/decks", response_model=dict)
 def db_decks(
+    request: Request,
     class_name: str | None = Query(None, min_length=1, max_length=80),
     format_name: str | None = Query(None, min_length=1, max_length=80),
     source_id: str | None = Query(None, min_length=1, max_length=120),
@@ -2504,7 +2505,9 @@ def db_decks(
     q: str | None = Query(None, min_length=1, max_length=120),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0, le=MAX_DECK_OFFSET),
-) -> dict:
+) -> Response:
+    from .public_cache import slice_response
+
     try:
         total, rows = read_deck_page(
             class_name=class_name, format_name=format_name, source_id=source_id,
@@ -2512,7 +2515,7 @@ def db_decks(
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail="Database query failed") from exc
-    return {"total": total, "limit": limit, "offset": offset, "decks": rows}
+    return slice_response(request, {"total": total, "limit": limit, "offset": offset, "decks": rows})
 
 
 @app.get("/api/db/archetypes")

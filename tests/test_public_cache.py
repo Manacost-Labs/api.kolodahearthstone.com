@@ -472,7 +472,7 @@ def _consumer_decks_connection() -> sqlite3.Connection:
 def test_deckview_legacy_decks_contract_remains_unchanged() -> None:
     with patch(
         "app.db.get_db_connection",
-        side_effect=[_consumer_decks_connection(), _consumer_decks_connection()],
+        side_effect=_consumer_decks_connection,
     ):
         response = client.get("/api/db/decks?source_id=consumer-test&limit=50&offset=0")
 
