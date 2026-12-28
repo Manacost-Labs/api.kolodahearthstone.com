@@ -346,11 +346,6 @@ SQL;
         throw new RuntimeException('Analytics merge SQL is missing');
     }
     $mergeSql = str_replace('-- ANALYTICS_DELTA_MERGE', $analyticsMergeSql, $mergeSql);
-    $radarSql = runProcess(['/usr/bin/python3', __DIR__ . '/radar-shadow.py']);
-    $mergeSql = str_replace("\nCOMMIT;", "\n" . $radarSql . "\nCOMMIT;", $mergeSql, $radarInsertions);
-    if ($radarInsertions !== 1) {
-        throw new RuntimeException('Expected exactly one radar transaction boundary');
-    }
     // A long analytics scan can outlive queue retention. Re-read the same
     // authoritative catalogue once before any canonical changes are made.
     ensureStagedCatalogJobs(
@@ -361,6 +356,11 @@ SQL;
             $loadCatalog();
         },
     );
+    $radarSql = runProcess(['/usr/bin/python3', __DIR__ . '/radar-shadow.py']);
+    $mergeSql = str_replace("\nCOMMIT;", "\n" . $radarSql . "\nCOMMIT;", $mergeSql, $radarInsertions);
+    if ($radarInsertions !== 1) {
+        throw new RuntimeException('Expected exactly one radar transaction boundary');
+    }
     $mergeOutput = runProcess($postgres, $mergeSql . PHP_EOL);
     if ($mergeOutput !== '') {
         fwrite(STDOUT, $mergeOutput . PHP_EOL);
