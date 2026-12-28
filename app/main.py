@@ -37,6 +37,7 @@ from .config import (
     python_environment,
     source_operationally_enabled,
 )
+from .deck_index import MAX_DECK_OFFSET, read_deck_page
 from .demo import build_demo_view, build_overview
 from .fetcher import refresh_sources
 from .graphql_api import canonical_graphql_router, graphql_router
@@ -2502,52 +2503,16 @@ def db_decks(
     min_win_rate: float | None = None,
     q: str | None = Query(None, min_length=1, max_length=120),
     limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0, le=10000),
+    offset: int = Query(0, ge=0, le=MAX_DECK_OFFSET),
 ) -> dict:
-    from .db import get_db_connection
-    conn = get_db_connection()
     try:
-        query = "SELECT * FROM decks WHERE 1=1"
-        params = []
-        if class_name:
-            query += " AND LOWER(class) = LOWER(?)"
-            params.append(class_name)
-        if format_name:
-            query += " AND LOWER(format) = LOWER(?)"
-            params.append(format_name)
-        if source_id:
-            query += " AND source_id = ?"
-            params.append(source_id)
-        else:
-            query += " AND source_id != ?"
-            params.append("hsreplay_arena_winning_decks")
-        if min_win_rate is not None:
-            query += " AND win_rate >= ?"
-            params.append(min_win_rate)
-        if q:
-            query += " AND (title LIKE ? OR archetype LIKE ? OR deck_code LIKE ?)"
-            params.extend([f"%{q}%", f"%{q}%", f"%{q}%"])
-
-        # Count total
-        count_query = query.replace("SELECT *", "SELECT COUNT(*)", 1)
-        total = conn.execute(count_query, params).fetchone()[0]
-
-        # Fetch page (sorted by updated_at or win_rate)
-        query += " ORDER BY updated_at DESC LIMIT ? OFFSET ?"
-        params.extend([limit, offset])
-
-        rows = conn.execute(query, params).fetchall()
-        decks = [dict(row) for row in rows]
-        return {
-            "total": total,
-            "limit": limit,
-            "offset": offset,
-            "decks": decks
-        }
-    except Exception:
-        raise HTTPException(status_code=500, detail="Database query failed")
-    finally:
-        conn.close()
+        total, rows = read_deck_page(
+            class_name=class_name, format_name=format_name, source_id=source_id,
+            min_win_rate=min_win_rate, q=q, limit=limit, offset=offset,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Database query failed") from exc
+    return {"total": total, "limit": limit, "offset": offset, "decks": rows}
 
 
 @app.get("/api/db/archetypes")
