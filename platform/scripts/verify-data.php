@@ -5,6 +5,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/sync-context.php';
 require_once __DIR__ . '/analytics-verification.php';
 require_once __DIR__ . '/raw-datasets-contract.php';
+require_once __DIR__ . '/catalog-jobs.php';
 
 const PLATFORM_DIR = __DIR__ . '/..';
 const CATALOG_CONFIG = '/etc/api-kolodahearthstone/panel-config.php';
@@ -208,6 +209,20 @@ function catalogVersionLag(array $live, array $shadow, ?int $start): ?int
     return $included ? $lag : null;
 }
 
+/** @return array{int, int, ?int} */
+function compareCatalogJobs(PDO $mysql, bool $staging): array
+{
+    $target = $staging ? 'catalog_stage.jobs' : 'catalog.jobs';
+    $text = targetScalar("SELECT id FROM {$target} ORDER BY id;");
+    $shadow = $text === '' ? [] : explode("\n", $text);
+    $live = $mysql->query('SELECT id FROM jobs ORDER BY id')->fetchAll(PDO::FETCH_COLUMN);
+    if ($staging && !$live && targetScalar('SELECT EXISTS (SELECT 1 FROM catalog.jobs);') !== 'f') {
+        throw new RuntimeException('Unexpected empty catalogue queue before merge');
+    }
+
+    return [count($live), count($shadow), catalogJobsLag($live, $shadow)];
+}
+
 function compareSchemaCounts(PDO $mysql, ?int $versionStart = null): array
 {
     $mismatches = [];
@@ -216,7 +231,6 @@ function compareSchemaCounts(PDO $mysql, ?int $versionStart = null): array
         'battlegrounds_card_changes',
         'battlegrounds_card_import_runs',
         'constructed_import_runs',
-        'jobs',
     ];
     $sourceTotal = 0;
     $targetTotal = 0;
@@ -229,6 +243,17 @@ function compareSchemaCounts(PDO $mysql, ?int $versionStart = null): array
         $mismatches[] = 'catalog.catalog_card_versions: source table disappeared during sync';
     }
     foreach ($tables as $table) {
+        if ($table === 'jobs') {
+            [$liveJobs, $shadowJobs, $lag] = compareCatalogJobs($mysql, false);
+            $sourceTotal += $liveJobs;
+            $targetTotal += $shadowJobs;
+            if ($lag === null) {
+                $mismatches[] = "catalog.jobs: source={$liveJobs}, target={$shadowJobs}, queue key mismatch";
+            } elseif ($lag > 0) {
+                $warnings[] = "catalog.jobs: shadow lag={$lag}";
+            }
+            continue;
+        }
         if ($table === 'catalog_card_versions') {
             // Compare keys and the immutable snapshots in one read on each side.
             // Avoid pulling card documents into PHP or writing them into logs.
@@ -420,6 +445,11 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') !== __FILE__) {
 
 try {
     $mysql = sourceMysql();
+    if (array_slice($argv, 1) === ['--catalog-stage-jobs']) {
+        [, , $lag] = compareCatalogJobs($mysql, true);
+        echo $lag === null ? 'changed' : 'match', PHP_EOL;
+        exit(0);
+    }
     if (array_slice($argv, 1) === ['--catalog-version-boundary']) {
         $high = $mysql->query('SELECT COALESCE(MAX(id), 0) FROM catalog_card_versions')->fetchColumn();
         if ($high === false || (string)(int)$high !== (string)$high || (int)$high < 0) {

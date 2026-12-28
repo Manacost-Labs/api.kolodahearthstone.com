@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/sync-context.php';
 require_once __DIR__ . '/analytics-verification.php';
+require_once __DIR__ . '/catalog-jobs.php';
 
 const PLATFORM_DIR = __DIR__ . '/..';
 
@@ -41,14 +42,15 @@ if ($lock === false || !flock($lock, LOCK_EX | LOCK_NB)) {
 
 try {
     $composeDir = PLATFORM_DIR . '/postgres';
+    $postgres = [
+        '/usr/bin/sudo', '-n', 'docker', 'compose',
+        '--project-directory', $composeDir,
+        '-f', $composeDir . '/docker-compose.yml',
+        'exec', '-e', 'PGAPPNAME=' . syncApplicationName(), '-T', 'postgres', 'sh', '-eu', '-c',
+        'psql -X -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d hs_data',
+    ];
     runProcess(
-        [
-            '/usr/bin/sudo', '-n', 'docker', 'compose',
-            '--project-directory', $composeDir,
-            '-f', $composeDir . '/docker-compose.yml',
-            'exec', '-e', 'PGAPPNAME=' . syncApplicationName(), '-T', 'postgres', 'sh', '-eu', '-c',
-            'psql -X -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d hs_data',
-        ],
+        $postgres,
         "DROP SCHEMA IF EXISTS catalog_stage CASCADE;\n" .
         "DROP SCHEMA IF EXISTS analytics_stage CASCADE;\n" .
         "DROP SCHEMA IF EXISTS analytics_sync_stage CASCADE;\n",
@@ -59,10 +61,13 @@ try {
     if (!preg_match('/^(?:0|[1-9][0-9]*)$/D', $boundary) || (string)(int)$boundary !== $boundary) {
         throw new RuntimeException('Missing catalogue version boundary');
     }
-    $stageOutput = runProcess([PHP_BINARY, __DIR__ . '/bootstrap-shadow.php', 'catalog-stage']);
-    if ($stageOutput !== '') {
-        fwrite(STDOUT, $stageOutput . PHP_EOL);
-    }
+    $loadCatalog = static function (): void {
+        $stageOutput = runProcess([PHP_BINARY, __DIR__ . '/bootstrap-shadow.php', 'catalog-stage']);
+        if ($stageOutput !== '') {
+            fwrite(STDOUT, $stageOutput . PHP_EOL);
+        }
+    };
+    $loadCatalog();
 
     $analyticsCommand = ['/usr/bin/python3', __DIR__ . '/stage-analytics.py'];
     if (in_array('--full-analytics', $argv, true) || getenv('HS_DATA_ANALYTICS_FULL') === '1') {
@@ -346,16 +351,17 @@ SQL;
     if ($radarInsertions !== 1) {
         throw new RuntimeException('Expected exactly one radar transaction boundary');
     }
-    $mergeOutput = runProcess(
-        [
-            '/usr/bin/sudo', '-n', 'docker', 'compose',
-            '--project-directory', $composeDir,
-            '-f', $composeDir . '/docker-compose.yml',
-            'exec', '-e', 'PGAPPNAME=' . syncApplicationName(), '-T', 'postgres', 'sh', '-eu', '-c',
-            'psql -X -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d hs_data',
-        ],
-        $mergeSql . PHP_EOL,
+    // A long analytics scan can outlive queue retention. Re-read the same
+    // authoritative catalogue once before any canonical changes are made.
+    ensureStagedCatalogJobs(
+        static fn(): string => runProcess([__DIR__ . '/verify-data.php', '--catalog-stage-jobs']),
+        static function () use ($postgres, $loadCatalog): void {
+            fwrite(STDOUT, "Catalogue jobs changed during staging, refreshing the catalogue once.\n");
+            runProcess($postgres, "SET client_min_messages = warning; DROP SCHEMA catalog_stage CASCADE;\n");
+            $loadCatalog();
+        },
     );
+    $mergeOutput = runProcess($postgres, $mergeSql . PHP_EOL);
     if ($mergeOutput !== '') {
         fwrite(STDOUT, $mergeOutput . PHP_EOL);
     }
