@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from . import phoenix_transport as phoenix
 from .cards_index import _load_raw_cards, card_label, cards_by_dbfid
 from .config import data_dir
 from .db import get_db_connection, init_db
@@ -281,6 +282,7 @@ def _finish_run(
     archetypes_ok: int,
     error: str | None = None,
     write_source_status: bool = True,
+    stop_error: Exception | None = None,
 ) -> None:
     conn = get_db_connection()
     try:
@@ -301,6 +303,7 @@ def _finish_run(
             run_state=state,
             archetypes_ok=archetypes_ok,
             error=error,
+            stop_error=stop_error,
         )
 
 
@@ -320,7 +323,30 @@ def _cached_source_dataset() -> dict[str, Any] | None:
     return dataset if isinstance(dataset, dict) and dataset else None
 
 
-def _save_source_status(run_id: int, *, run_state: str, archetypes_ok: int, error: str | None) -> None:
+def _publication_time(dataset: dict[str, Any] | None, run_id: int) -> str | None:
+    """Only take the clock of the canonical publication of this exact successful run."""
+    if not dataset or dataset.get("source_id") != SOURCE:
+        return None
+    data = dataset.get("data")
+    structured = data.get("structured") if isinstance(data, dict) else None
+    run = structured.get("latest_run") if isinstance(structured, dict) else None
+    if (not isinstance(run, dict) or type(run.get("id")) is not int
+            or run["id"] != run_id or run.get("state") != "ok"):
+        return None
+    stamp = dataset.get("fetched_at")
+    if not isinstance(stamp, str):
+        return None
+    try:
+        checked = datetime.fromisoformat(stamp)
+        return stamp if checked.tzinfo is not None and checked <= datetime.now(UTC) else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def _save_source_status(
+    run_id: int, *, run_state: str, archetypes_ok: int, error: str | None,
+    stop_error: Exception | None = None,
+) -> None:
     """Write a status file for the registered pipeline source (Phase 5).
 
     Maps the SQLite run-state domain ("ok"/"partial"/"failed") onto
@@ -338,12 +364,13 @@ def _save_source_status(run_id: int, *, run_state: str, archetypes_ok: int, erro
     if error:
         detail += f" error={error[:800]}"
     refreshed_at = datetime.now(UTC).isoformat()
-    cached_dataset = _cached_source_dataset() if run_state != "ok" else None
-    serving_cached = cached_dataset is not None
+    dataset = _cached_source_dataset()
+    cached_dataset = dataset if run_state != "ok" else None
+    serving_cached = bool(cached_dataset and cached_dataset.get("fetched_at"))
     published_at = (
-        str(cached_dataset.get("fetched_at") or refreshed_at)
-        if serving_cached
-        else refreshed_at
+        _publication_time(dataset, run_id) or refreshed_at
+        if run_state == "ok"
+        else cached_dataset.get("fetched_at") if serving_cached else None
     )
     status_state = SourceState.OK if serving_cached else state
     status: dict[str, Any] = {
@@ -363,6 +390,8 @@ def _save_source_status(run_id: int, *, run_state: str, archetypes_ok: int, erro
         "last_refresh_state": state,
         "last_refresh_at": refreshed_at,
     }
+    if stop_error is not None and (stop := phoenix.batch_stop(stop_error)):
+        status.update(phoenix.slice_stop_fields(stop.reason, [phoenix.observed_stop_http(stop_error)]))
     if error:
         status["last_refresh_error"] = error[:800]
     try:
@@ -646,13 +675,10 @@ async def _fetch_common_payloads(
             },
         ),
     }
-    fetched = await asyncio.gather(
-        *[
-            fetch_hsreplay_json(url, source_id=f"{SOURCE}_{key}", cache_key=None)
-            for key, url in urls.items()
-        ]
-    )
-    return dict(zip(urls.keys(), fetched, strict=True))
+    return {
+        key: await fetch_hsreplay_json(url, source_id=f"{SOURCE}_{key}", cache_key=None)
+        for key, url in urls.items()
+    }
 
 
 async def _fetch_archetype_payloads(
@@ -681,13 +707,10 @@ async def _fetch_archetype_payloads(
             },
         ),
     }
-    fetched = await asyncio.gather(
-        *[
-            fetch_hsreplay_json(url, source_id=f"{SOURCE}_{archetype_id}_{key}", cache_key=None)
-            for key, url in urls.items()
-        ]
-    )
-    return dict(zip(urls.keys(), fetched, strict=True))
+    return {
+        key: await fetch_hsreplay_json(url, source_id=f"{SOURCE}_{archetype_id}_{key}", cache_key=None)
+        for key, url in urls.items()
+    }
 
 
 def _build_snapshot(
@@ -889,17 +912,17 @@ async def _refresh_hsreplay_archetype_database_unlocked(
     errors: list[dict[str, Any]] = []
     snapshots: list[dict[str, Any]] = []
     try:
-        en_by_dbf, ru_by_dbf = _card_indexes()
-        common, archetype_names = await asyncio.gather(
-            _fetch_common_payloads(
-                game_type=game_type,
-                rank_range=rank_range,
-                region=region,
-                summary_time_range=summary_time_range,
-                deck_time_range=deck_time_range,
-            ),
-            _archetype_name_map(f"{SOURCE}_dict"),
+        # No dictionary, card indexes or sibling requests are needed if the
+        # first required report is refused. Finish each leg while holding the lock.
+        common = await _fetch_common_payloads(
+            game_type=game_type,
+            rank_range=rank_range,
+            region=region,
+            summary_time_range=summary_time_range,
+            deck_time_range=deck_time_range,
         )
+        archetype_names = await _archetype_name_map(f"{SOURCE}_dict")
+        en_by_dbf, ru_by_dbf = _card_indexes()
         for archetype in archetypes:
             archetype_id = int(archetype["archetype_id"])
             try:
@@ -948,6 +971,8 @@ async def _refresh_hsreplay_archetype_database_unlocked(
                     extra={"run_id": run_id, "archetype_id": archetype_id, "snapshot_id": snapshot_id},
                 )
             except Exception as exc:
+                if phoenix.batch_stop(exc):
+                    raise
                 errors.append({"archetype_id": archetype_id, "error": str(exc)[:800]})
                 log_action(
                     "hsreplay.archetype_db.snapshot.fail",
@@ -999,7 +1024,13 @@ async def _refresh_hsreplay_archetype_database_unlocked(
         raise
     except Exception as exc:
         if run_id is not None:
-            _finish_run(run_id, state="failed", archetypes_ok=ok, error=str(exc)[:1000])
+            if stop := phoenix.batch_stop(exc):
+                _finish_run(
+                    run_id, state="partial" if ok else "failed", archetypes_ok=ok,
+                    error=stop.reason, stop_error=exc,
+                )
+            else:
+                _finish_run(run_id, state="failed", archetypes_ok=ok, error=str(exc)[:1000])
         raise
 
 

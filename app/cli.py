@@ -102,6 +102,9 @@ def _run_pipeline_command_with_telemetry(
                     "timeout" if isinstance(exc, TimeoutError) else "unknown"
                 ),
             }
+        if not diagnostic and source_id == "hsreplay_archetypes" and (stop := phoenix.batch_stop(exc)):
+            terminal.update(phoenix.stop_fields(stop.reason))
+            terminal.update(phoenix.observed_stop_http(exc))
         screenshot_contract_failure = isinstance(exc, ValueError) or (
             isinstance(exc, RuntimeError)
             and str(exc) == "Firecrawl response did not include screenshot"
