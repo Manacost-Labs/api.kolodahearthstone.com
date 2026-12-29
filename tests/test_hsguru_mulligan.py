@@ -1315,3 +1315,31 @@ def test_a_never_collected_filter_does_not_create_history(client):
     )
     assert response.status_code == 404
     assert response.headers["cache-control"] == "no-store"
+
+
+def test_brawl_reads_stored_mulligan_without_ranked_period(client, monkeypatch):
+    from app.routers import hsguru_stats as routes
+    from app.graphql_api.schema import _hsguru_statistics
+    from unittest.mock import AsyncMock
+
+    seen = []
+
+    def read(selector, **kwargs):
+        seen.append((selector.format_name, selector.period))
+        return {"rows": [], "checked_at": NOW.isoformat(), "stale": False, "points": []}
+
+    monkeypatch.setattr(routes, "get_statistics", read)
+    monkeypatch.setattr(routes, "get_history", read)
+    params = {"archetype": "Discolock", "format": "brawl"}
+    for suffix in ("", "/history", "/slices"):
+        assert client.get("/v1/hsguru/mulligan" + suffix, params=params).status_code == 200
+    assert seen == [("brawl", "brawl")] * 2
+    assert client.get("/v1/hsguru/class-matchups", params=params).status_code == 422
+    assert "brawl" not in mulligan.FORMAT_IDS
+    repo = SimpleNamespace(hsguru_statistics=AsyncMock(return_value=None))
+    info = SimpleNamespace(context=SimpleNamespace(repository=repo))
+    asyncio.run(_hsguru_statistics(
+        info, kind="cards", archetype="Discolock", deck_id=None, format_name="brawl",
+        rank="all", period="current", coin="any_player", opponent_class="any",
+    ))
+    assert repo.hsguru_statistics.await_args.kwargs["period"] == "brawl"

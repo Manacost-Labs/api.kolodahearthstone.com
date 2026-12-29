@@ -20,6 +20,7 @@ from .models import ApiMeta
 router = APIRouter(prefix="/v1/hsguru", tags=["v1-hsguru"])
 
 Format = Literal["standard", "wild"]
+MulliganFormat = Literal["standard", "wild", "brawl"]
 Rank = Literal[
     "all", "diamond_4to1", "diamond_to_legend", "legend", "top_5k", "top_legend"
 ]
@@ -80,8 +81,10 @@ def _subject(
     return "deck", None, deck_id
 
 
-async def _period(period: str) -> str:
+async def _period(period: str, mode: str | None = None) -> str:
     period = period.strip()
+    if period == "current" and mode == "brawl":
+        return "brawl"
     if not period:
         raise HTTPException(status_code=422, detail="period cannot be blank")
     if period != "current":
@@ -140,7 +143,7 @@ async def _statistics(selector: Selector, **filters: int) -> dict[str, Any]:
 async def hsguru_mulligan(
     archetype: str | None = ARCHETYPE_QUERY,
     deck_id: int | None = DECK_QUERY,
-    format_name: Format | None = FORMAT_QUERY,
+    format_name: MulliganFormat | None = FORMAT_QUERY,
     rank: Rank = "all",
     period: str = PERIOD_QUERY,
     coin: Coin = "any_player",
@@ -158,7 +161,7 @@ async def hsguru_mulligan(
         archetype=name,
         deck_id=deck,
         rank=rank,
-        period=await _period(period),
+        period=await _period(period, format_name),
         coin=coin,
         opponent_class=opponent_class,
     )
@@ -196,7 +199,7 @@ async def hsguru_class_matchups(
 async def hsguru_mulligan_history(
     archetype: str | None = ARCHETYPE_QUERY,
     deck_id: int | None = DECK_QUERY,
-    format_name: Format | None = FORMAT_QUERY,
+    format_name: MulliganFormat | None = FORMAT_QUERY,
     kind: Literal["cards", "matchups"] = "cards",
     rank: Rank = "all",
     period: str = PERIOD_QUERY,
@@ -210,6 +213,8 @@ async def hsguru_mulligan_history(
     """Stored snapshots of one slice (games, winrate), optionally with one card's row."""
 
     subject_type, name, deck = _subject(archetype, deck_id, format_name)
+    if format_name == "brawl" and kind != "cards":
+        raise HTTPException(status_code=422, detail="Brawl supports mulligan only")
     selector = Selector(
         kind=kind,
         subject_type=subject_type,
@@ -217,7 +222,7 @@ async def hsguru_mulligan_history(
         archetype=name,
         deck_id=deck,
         rank=rank,
-        period=await _period(period),
+        period=await _period(period, format_name),
         coin=coin,
         opponent_class=opponent_class,
     )
@@ -236,7 +241,7 @@ async def hsguru_mulligan_history(
 async def hsguru_mulligan_slices(
     archetype: str | None = ARCHETYPE_QUERY,
     deck_id: int | None = DECK_QUERY,
-    format_name: Format | None = FORMAT_QUERY,
+    format_name: MulliganFormat | None = FORMAT_QUERY,
 ) -> dict[str, Any]:
     """Every stored mulligan and class-matchup slice of one archetype or deck."""
 

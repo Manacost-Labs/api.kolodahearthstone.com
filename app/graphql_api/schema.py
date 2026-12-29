@@ -501,8 +501,9 @@ async def _hsguru_statistics(
         raise _validation_error("Pass exactly one of archetype or deckId")
     if deck_id is not None and not 1 <= deck_id <= 2_000_000_000:
         raise _validation_error("deckId is out of range")
-    if format_name is not None and format_name not in FORMAT_IDS:
-        raise _validation_error("format must be standard or wild")
+    brawl = format_name == "brawl" and kind == "cards"
+    if format_name is not None and format_name not in FORMAT_IDS and not brawl:
+        raise _validation_error("unsupported HSGuru statistics format")
     if name is not None and format_name is None:
         raise _validation_error("format is required with archetype")
     if rank not in RANKS:
@@ -512,7 +513,9 @@ async def _hsguru_statistics(
     if opponent_class not in {ANY_OPPONENT, *OPPONENT_CLASSES}:
         raise _validation_error("opponentClass must be any or an upper-case class key")
     resolved_period = _normalize_text(period, "period", 64)
-    if resolved_period == "current":
+    if resolved_period == "current" and brawl:
+        resolved_period = "brawl"
+    elif resolved_period == "current":
         resolved_period = await asyncio.to_thread(current_period)
         if not resolved_period:
             raise GraphQLError(
