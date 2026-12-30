@@ -61,12 +61,27 @@ ROW = {
 }
 
 
+def _read(
+    *games: int | None, members: int | None = None, fetched_at: datetime = FETCHED_AT
+) -> list[dict[str, Any]]:
+    """Database rows of one slice; `members` differs when the import is broken."""
+    return [
+        {
+            **ROW,
+            "games": value,
+            "fetched_at": fetched_at,
+            "members": len(games) if members is None else members,
+        }
+        for value in games
+    ]
+
+
 @pytest.fixture
 def fetch(monkeypatch: pytest.MonkeyPatch) -> Iterator[AsyncMock]:
     """Replace only the database call; parsing, index and response stay real."""
 
     async def answer(query: str, params: Any = None) -> list[dict[str, Any]]:
-        return INDEX if query == INDEX_SQL else [ROW]
+        return INDEX if query == INDEX_SQL else _read(7520, 120, None)
 
     repository = slices.MetaSliceRepository()
     mock = AsyncMock(side_effect=answer)
@@ -163,7 +178,45 @@ def test_slice_returns_rows_of_the_exact_stored_url(
     assert body["meta"]["count"] == 1
     assert body["meta"]["stale"] is False
     assert body["meta"]["fetched_at"] == FETCHED_AT.isoformat()
-    assert fetch.await_args.args == (ROWS_SQL, {"url": url, "min_games": 500})
+    assert fetch.await_args.args == (ROWS_SQL, {"url": url})
+
+
+@pytest.mark.parametrize(
+    ("min_games", "games"), [(10, [7520, 120]), (121, [7520]), (10_000, [])]
+)
+def test_minimum_games_hides_rows_but_not_the_slice(
+    client: TestClient, fetch: AsyncMock, min_games: int, games: list[int]
+) -> None:
+    body = client.get(PATH, params={"rank": "all", "min_games": min_games}).json()
+
+    assert [item["games"] for item in body["data"]["items"]] == games
+    assert body["data"]["available"] is True
+
+
+def test_partly_imported_slice_is_not_served(
+    client: TestClient, fetch: AsyncMock
+) -> None:
+    fetch.side_effect = AsyncMock(side_effect=[INDEX, _read(7520, 120, members=3)])
+
+    assert client.get(PATH, params={"rank": "all"}).status_code == 503
+
+
+def test_answer_describes_the_rows_and_not_the_older_index(
+    client: TestClient, fetch: AsyncMock
+) -> None:
+    newer = FETCHED_AT + timedelta(minutes=30)
+    fetch.side_effect = AsyncMock(side_effect=[INDEX, _read(7520, fetched_at=newer)])
+    body = client.get(PATH, params={"rank": "all"}).json()
+    assert body["meta"]["fetched_at"] == newer.isoformat()
+
+
+def test_slice_emptied_after_the_index_was_read_is_unavailable(
+    client: TestClient, fetch: AsyncMock
+) -> None:
+    fetch.side_effect = AsyncMock(side_effect=[INDEX, []])
+    body = client.get(PATH, params={"rank": "all"}).json()
+    assert body["data"]["available"] is False
+    assert body["data"]["items"] == []
 
 
 def test_dimensions_show_only_combinations_with_data(
@@ -226,11 +279,10 @@ def test_formats_do_not_share_values(client: TestClient, fetch: AsyncMock) -> No
     assert wild["data"]["dimensions"]["period"] == []
 
 
-def test_old_slice_is_marked_stale(
-    client: TestClient, fetch: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_old_slice_is_marked_stale(client: TestClient, fetch: AsyncMock) -> None:
     old = [_stored(_url(), fetched_at=datetime.now(UTC) - timedelta(days=3))]
-    fetch.side_effect = AsyncMock(side_effect=[old, [ROW]])
+    read = _read(7520, fetched_at=old[0]["fetched_at"])
+    fetch.side_effect = AsyncMock(side_effect=[old, read])
 
     assert client.get(PATH, params={"rank": "all"}).json()["meta"]["stale"] is True
 
@@ -283,6 +335,82 @@ def test_index_is_reused_until_it_expires(monkeypatch: pytest.MonkeyPatch) -> No
         assert fetch.await_count == 2
 
     asyncio.run(scenario())
+
+
+def test_failed_index_read_is_shared_and_not_repeated_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = slices.MetaSliceRepository()
+    clock = MagicMock(return_value=100.0)
+    monkeypatch.setattr(slices.time, "monotonic", clock)
+
+    async def fail(query: str) -> list[dict[str, Any]]:
+        await asyncio.sleep(0)
+        raise RepositoryUnavailable("down")
+
+    fetch = AsyncMock(side_effect=fail)
+    monkeypatch.setattr(repository, "_fetch", fetch)
+
+    async def scenario() -> None:
+        results = await asyncio.gather(
+            *(repository.index() for _ in range(20)), return_exceptions=True
+        )
+        assert all(isinstance(item, RepositoryUnavailable) for item in results)
+        with pytest.raises(RepositoryUnavailable):
+            await repository.index()
+        assert fetch.await_count == 1
+
+        # The database is back: the next visitor after the pause gets the data.
+        fetch.side_effect = AsyncMock(return_value=INDEX)
+        clock.return_value = 100.0 + slices.INDEX_RETRY_SECONDS
+        assert (await repository.index()).slices
+        assert fetch.await_count == 2
+
+    asyncio.run(scenario())
+
+
+def test_visitor_who_leaves_does_not_cancel_the_shared_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = slices.MetaSliceRepository()
+
+    async def scenario() -> None:
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def slow(query: str) -> list[dict[str, Any]]:
+            started.set()
+            await release.wait()
+            return INDEX
+
+        monkeypatch.setattr(repository, "_fetch", slow)
+        first = asyncio.create_task(repository.index())
+        await started.wait()
+        second = asyncio.create_task(repository.index())
+        await asyncio.sleep(0)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        release.set()
+        assert (await second).slices
+
+    asyncio.run(scenario())
+
+
+def test_silent_database_is_given_up_after_the_time_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    graphql = MagicMock()
+
+    async def never() -> None:
+        await asyncio.sleep(60)
+
+    graphql._get_pool = never
+    monkeypatch.setattr(slices, "get_graphql_repository", lambda: graphql)
+    monkeypatch.setattr(slices, "FETCH_TIMEOUT_SECONDS", 0.01)
+
+    with pytest.raises(RepositoryUnavailable, match="slices unavailable") as caught:
+        asyncio.run(slices.MetaSliceRepository().index())
+    assert isinstance(caught.value.__cause__, TimeoutError)
 
 
 def test_driver_errors_become_repository_unavailable(

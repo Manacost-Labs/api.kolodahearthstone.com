@@ -20,6 +20,10 @@ from .graphql_api.repository import RepositoryUnavailable, get_graphql_repositor
 
 SOURCE_ID = "phoenix_hsguru_meta"
 INDEX_TTL_SECONDS = 60.0
+# After a failed read the next visitors get the answer at once, not after
+# another wait for a database that is down.
+INDEX_RETRY_SECONDS = 5.0
+FETCH_TIMEOUT_SECONDS = 8.0
 
 FORMATS = {"standard": "2", "wild": "1", "brawl": "-1"}
 RANKS = (
@@ -81,8 +85,12 @@ INDEX_SQL = """
     SELECT url, fetched_at, cardinality(members) AS members
     FROM phoenix_import.phoenix_meta_members
 """
+# The importer writes a slice and its rows in one transaction, and one statement
+# reads them from one snapshot; `members` lets the caller verify that.
 ROWS_SQL = """
-    SELECT meta.archetype,
+    SELECT slice.fetched_at,
+           cardinality(slice.members) AS members,
+           meta.archetype,
            round(meta.winrate::numeric, 2)::float8 AS winrate,
            round(meta.popularity::numeric, 2)::float8 AS popularity,
            meta.popularity_games AS games,
@@ -96,10 +104,9 @@ ROWS_SQL = """
      AND meta.observed_on = (
          SELECT max(latest.observed_on)
          FROM phoenix_import.archetype_meta AS latest
-         WHERE latest.url = slice.url
+         WHERE latest.url = %(url)s
      )
     WHERE slice.url = %(url)s
-      AND meta.popularity_games >= %(min_games)s
     ORDER BY meta.popularity_games DESC, meta.archetype COLLATE "C"
 """
 
@@ -117,6 +124,16 @@ class Selection:
     mode: str = "aggregated"
 
 
+ITEM_FIELDS = (
+    "archetype",
+    "winrate",
+    "popularity",
+    "games",
+    "turns",
+    "duration_minutes",
+    "climbing_speed",
+)
+
 # Fixed dimensions keep the order of the filter; periods are ordered below.
 DIMENSIONS: dict[str, tuple[str, ...]] = {
     "rank": RANKS,
@@ -132,6 +149,11 @@ class StoredSlice(NamedTuple):
     url: str
     fetched_at: datetime
     members: int
+
+
+class SliceRows(NamedTuple):
+    fetched_at: datetime
+    items: list[dict[str, Any]]
 
 
 def parse_url(url: str) -> Selection | None:
@@ -209,31 +231,68 @@ class MetaSliceRepository:
     def __init__(self) -> None:
         self._index: SliceIndex | None = None
         self._loaded_at = 0.0
-        self._lock = asyncio.Lock()
+        self._retry_at = 0.0
+        self._loading: asyncio.Task[SliceIndex] | None = None
 
     async def _fetch(
         self, query: str, params: Mapping[str, Any] | None = None
     ) -> list[dict[str, Any]]:
         try:
-            pool = await get_graphql_repository()._get_pool()
-            async with pool.connection() as connection, connection.cursor() as cursor:
-                await cursor.execute(query, params)
-                return await cursor.fetchall()
+            async with asyncio.timeout(FETCH_TIMEOUT_SECONDS):
+                pool = await get_graphql_repository()._get_pool()
+                async with pool.connection() as connection, connection.cursor() as cur:
+                    await cur.execute(query, params)
+                    return await cur.fetchall()
         except RepositoryUnavailable:
             raise
         except Exception as exc:
             raise RepositoryUnavailable("HSGuru meta slices unavailable") from exc
 
-    async def index(self) -> SliceIndex:
-        async with self._lock:
-            now = time.monotonic()
-            if self._index is None or now - self._loaded_at >= INDEX_TTL_SECONDS:
-                self._index = SliceIndex(await self._fetch(INDEX_SQL))
-                self._loaded_at = now
-            return self._index
+    async def _load(self) -> SliceIndex:
+        # Tens of thousands of URLs are parsed, so keep it off the event loop.
+        return await asyncio.to_thread(SliceIndex, await self._fetch(INDEX_SQL))
 
-    async def rows(self, url: str, min_games: int) -> list[dict[str, Any]]:
-        return await self._fetch(ROWS_SQL, {"url": url, "min_games": min_games})
+    def _finish(self, task: asyncio.Task[SliceIndex]) -> None:
+        self._loading = None
+        now = time.monotonic()
+        if task.cancelled() or task.exception() is not None:
+            self._retry_at = now + INDEX_RETRY_SECONDS
+            return
+        self._index = task.result()
+        self._loaded_at = now
+
+    async def index(self) -> SliceIndex:
+        """The current list of slices; concurrent callers share one read."""
+        if self._loading is None:
+            now = time.monotonic()
+            if self._index is not None and now - self._loaded_at < INDEX_TTL_SECONDS:
+                return self._index
+            if now < self._retry_at:
+                raise RepositoryUnavailable("HSGuru meta slices unavailable")
+            self._loading = asyncio.create_task(self._load())
+            self._loading.add_done_callback(self._finish)
+        # A visitor who leaves must not cancel the read for the others.
+        return await asyncio.shield(self._loading)
+
+    async def rows(self, url: str, min_games: int) -> SliceRows | None:
+        """Rows of one slice, or None when it has none.
+
+        `fetched_at` comes with the rows: the index may be a minute older. A
+        slice that lost some of its members is an error, not a smaller table.
+        """
+        rows = await self._fetch(ROWS_SQL, {"url": url})
+        if not rows:
+            return None
+        if len(rows) != rows[0]["members"]:
+            raise RepositoryUnavailable("HSGuru meta slice is incomplete")
+        return SliceRows(
+            fetched_at=rows[0]["fetched_at"],
+            items=[
+                {name: row[name] for name in ITEM_FIELDS}
+                for row in rows
+                if (row["games"] or 0) >= min_games
+            ],
+        )
 
 
 meta_slice_repository = MetaSliceRepository()

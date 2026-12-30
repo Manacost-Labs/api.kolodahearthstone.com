@@ -115,16 +115,17 @@ async def meta_slice(
     )
     try:
         index = await meta_slice_repository.index()
-        available = index.has_rows(selection)
         stored = index.slices.get(selection)
-        items = (
+        rows = (
             await meta_slice_repository.rows(stored.url, min_games)
-            if stored is not None and available
-            else []
+            if stored is not None and stored.members
+            else None
         )
     except RepositoryUnavailable:
         raise HTTPException(503, detail="HSGuru meta slices unavailable") from None
-    fetched_at = stored.fetched_at.astimezone(UTC).isoformat() if stored else None
+    read = rows or stored
+    fetched_at = read.fetched_at.astimezone(UTC).isoformat() if read else None
+    items = rows.items if rows else []
     return {
         "data": {
             "format": format,
@@ -135,7 +136,7 @@ async def meta_slice(
             "region": region,
             "mode": mode,
             "min_games": min_games,
-            "available": available,
+            "available": rows is not None,
             "source_url": stored.url if stored else None,
             "items": items,
             "dimensions": index.dimensions(selection),
