@@ -23,6 +23,7 @@ admin/ops endpoints и правила авторизации находятся 
 | Найти колоды разных источников | `GET /v1/constructed/decks` |
 | Получить актуальные HSReplay-архетипы | `GET /v1/constructed/archetypes` |
 | Получить фильтрованный срез меты HSGuru | `GET /v1/hsguru/meta` |
+| Получить мету HSGuru против класса, в одном регионе, по монетке, за 3 часа или в Потасовке | `GET /v1/hsguru/meta/slice` |
 | Получить актуальные HSGuru-архетипы со сборками | `GET /v1/hsguru/archetypes?min_games=50&has_decks=true` |
 | Получить каталог архетипов окна Bans | `GET /v1/hsguru/archetypes?period=black_empire_ban` |
 | Получить каталог архетипов текущего патча HSGuru | `GET /v1/hsguru/archetypes?period=patch_<версия>` (версию даёт `meta.current_patch_period`) |

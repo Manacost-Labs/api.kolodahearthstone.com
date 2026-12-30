@@ -580,6 +580,43 @@ curl -s "https://api.kolodahearthstone.com/v1/hsguru/archetypes?period=black_emp
 версии файла. Изменение при той же дате получения также меняет `ETag`.
 Одиночный анализ читает свежий статус отдельно и возвращается с `no-store`.
 
+## Срезы меты HSGuru с противником и регионом
+
+`GET /v1/hsguru/meta/slice` отдаёт один срез страницы HSGuru `/meta`, который
+Phoenix загрузил в PostgreSQL (`phoenix_import.phoenix_meta_members` и
+`phoenix_import.archetype_meta`). Запрос только читает базу и не обращается к
+HSGuru.
+
+| Параметр | Значения |
+| --- | --- |
+| `format` | `standard` (по умолчанию), `wild`, `brawl` (Потасовка) |
+| `rank` | `all`, `bronze_plat`, `diamond_4to1`, `diamond_to_legend` (по умолчанию), `legend`, `top_5k`, `top_legend`, `top_500`, `top_100` |
+| `period` | `past_3_hours`, `past_6_hours`, `past_day`, `past_3_days`, `past_week` (по умолчанию), `past_2_weeks`, `past_30_days`, `patch_<версия>` или именованное событие HSGuru |
+| `coin` | `any_player`, `going_first`, `on_coin` |
+| `opponent_class` | `any` или класс заглавными буквами: `MAGE` |
+| `region` | `any`, `EU`, `AM`, `AP`, `CN`, `unknown` |
+| `mode` | `aggregated` (сводные данные) или `fresh` (свежие) |
+| `min_games` | от 10 |
+
+`data.items[]` содержит `archetype`, `winrate`, `popularity`, `games`, `turns`,
+`duration_minutes` и `climbing_speed`. Доля `popularity` посчитана источником по
+всему срезу и от `min_games` не зависит.
+
+Собраны не все сочетания. Если срез не загружен или пуст, ответ остаётся `200`,
+но `data.available` равен `false`, а `items` пуст: другой срез не
+подставляется. `data.dimensions` перечисляет значения каждого фильтра, которые
+встречаются в выбранном формате; `available` показывает, есть ли данные при
+остальных выбранных фильтрах. Список срезов обновляется раз в минуту.
+
+`meta.fetched_at` — время загрузки среза, `meta.stale` становится `true` через
+24 часа. Неверный параметр возвращает `422`, недоступная база — `503`. Ответ
+передаёт `Cache-Control: no-store`.
+
+```bash
+curl -s "https://api.kolodahearthstone.com/v1/hsguru/meta/slice?rank=legend&opponent_class=MAGE" \
+  | jq '.data | {available, top: .items[:3], regions: .dimensions.region}'
+```
+
 ## HSGuru Matchup Matrices
 
 Подробно (что отдаёт HSGuru, срезы, TTL, расход Scrape.do): [HSGURU_MATCHUPS.md](HSGURU_MATCHUPS.md).

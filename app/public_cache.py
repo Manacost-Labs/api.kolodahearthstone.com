@@ -18,6 +18,7 @@ PUBLIC_CACHE_CONTROL = "public, max-age=300, stale-while-revalidate=600"
 NO_STORE_CACHE_CONTROL = "no-store"
 _TIME_SENSITIVE_HSGURU_PATHS = frozenset({
     "/v1/hsguru/meta",
+    "/v1/hsguru/meta/slice",
     "/v1/hsguru/archetypes",
     "/v1/hsguru/brawl/meta",
     "/v1/hsguru/brawl/decks",
