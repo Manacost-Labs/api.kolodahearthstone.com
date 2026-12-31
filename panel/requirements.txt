@@ -1,3 +1,6 @@
 PyMySQL==1.2.0
-Pillow==13.0.0
+# GHSA-rr9w-vmjp-9cg9: pin the upstream fix until the 13.1.0 wheels ship.
+./vendor/pillow-13.1.0.dev0.tar.gz
+# Debian 12 ships libavif 0.11, but building Pillow with AVIF requires 1.x.
+pillow-avif-plugin==1.6.0
 numpy==2.3.5
