@@ -19,7 +19,10 @@ from typing import Any
 import numpy as np
 import pymysql
 from backfill_constructed_images import connect_db, load_php_config
-from PIL import Image
+from PIL import Image, features
+
+if not features.check("avif"):
+    import pillow_avif  # noqa: F401 - register the AVIF decoder on Debian 12
 
 APP_ROOT = Path(
     os.environ.get("KOLODAHS_APP_ROOT") or Path(__file__).resolve().parents[1]

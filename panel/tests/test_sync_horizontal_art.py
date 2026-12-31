@@ -316,6 +316,12 @@ class SyncTest(unittest.TestCase):
 
 
 class RenderTest(unittest.TestCase):
+    def test_load_avif_source(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "art.avif"
+            Image.new("RGB", (64, 32), "red").save(path, "AVIF")
+            self.assertEqual(horizontal.load_art(path).size, (64, 32))
+
     def test_white_and_gray_texture_padding_is_removed(self) -> None:
         # New cards: portrait art padded with white columns to a square texture.
         canvas = Image.new("RGBA", (512, 512), "white")
