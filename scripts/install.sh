@@ -32,7 +32,8 @@ if [[ "$(id -u)" -ne 0 ]]; then
 fi
 
 apt-get update -qq
-apt-get install -y -qq git python3 python3-venv python3-pip curl
+# The pinned Pillow archive builds native extensions during pip install.
+apt-get install -y -qq git python3 python3-venv python3-pip python3-dev curl build-essential libjpeg-dev zlib1g-dev libfreetype-dev libwebp-dev liblcms2-dev libtiff-dev libopenjp2-7-dev
 
 if ! getent group hs-data-api >/dev/null; then
   groupadd --system hs-data-api
