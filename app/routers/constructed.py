@@ -84,7 +84,7 @@ def decks(
     q: str | None = Query(None, min_length=1, max_length=120),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0, le=MAX_DECK_OFFSET),
-    period: Literal["past_day", "past_week"] | None = None,
+    period: Literal["past_day", "past_week", "past_30_days"] | None = None,
     format_alias: str | None = Query(None, alias="format", max_length=80),
     rank: Literal["all"] = "all",
     coin: Literal["any_player"] = "any_player",

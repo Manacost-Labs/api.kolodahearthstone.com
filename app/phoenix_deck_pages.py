@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from datetime import UTC, datetime
 
 from . import phoenix_transport
@@ -11,7 +12,7 @@ from .graphql_api.repository import RepositoryUnavailable, get_graphql_repositor
 from .hsguru_meta_slices import meta_slice_repository
 
 SOURCE = "hsguru_decks"
-WINDOWS = ("past_day", "past_week")
+WINDOWS = ("past_day", "past_week", "past_30_days")
 FORMATS = {"standard": 2, "wild": 1}
 
 
@@ -31,12 +32,16 @@ WITH latest AS MATERIALIZED (
     ORDER BY format, collected_at DESC
 ), checked AS (
     SELECT min(collected_at) AS stamp, count(*) AS formats,
-        bool_and((summary->>'unique')::int = (
+        bool_and((summary->>'unique') IS NOT NULL AND (summary->>'source_repeats') IS NOT NULL
+            AND (summary->>'unique')::int = (
             SELECT count(*) FROM phoenix_import.deck_listing d
             WHERE (d.format,d.period,d.collected_at)=(s.format,s.period,s.collected_at))
-            AND (summary->>'source_repeats')::int =
+            AND (summary->>'source_repeats')::int >=
                 coalesce(jsonb_array_length(summary->'recovered'),0) +
                 coalesce(jsonb_array_length(summary->'corroborated'),0)) AS valid,
+        sum((summary->>'source_repeats')::int -
+            coalesce(jsonb_array_length(summary->'recovered'),0) -
+            coalesce(jsonb_array_length(summary->'corroborated'),0)) AS unresolved,
         sum(jsonb_array_length(summary->'source_missing')) AS empty_positions
     FROM latest s
 ), eligible AS NOT MATERIALIZED (
@@ -87,7 +92,7 @@ def deck(item, period, *, details=True):
     return result
 
 
-async def _read(query, formats, period, **params):
+async def _read(query, formats, period, *, examples_only=False, **params):
     if period not in WINDOWS or not formats or not set(formats) <= FORMATS.keys():
         raise ValueError("invalid scope")
     async with asyncio.timeout(9):
@@ -98,6 +103,7 @@ async def _read(query, formats, period, **params):
         not result
         or result["formats"] != len(formats)
         or not result["valid"]
+        or (result["unresolved"] and not examples_only)
         or not result["stamp"]
         or result["stamp"] > datetime.now(UTC)
     ):
@@ -110,7 +116,9 @@ async def page(*, formats, period, order_by, direction, **params):
     for key, test in {
         "q": "(strpos(lower(data->>'archetype'),lower(%(q)s))>0 OR strpos(code,%(q)s)>0)",
         "class_name": "lower(data->>'hero_class')=lower(%(class_name)s)",
-        "archetype": "lower(data->>'archetype')=lower(%(archetype)s)",
+        "archetype": """(lower(data->>'archetype')=lower(%(archetype)s)
+             OR (data->>'hero_class'='Death Knight' AND
+                 lower(regexp_replace(data->>'archetype','^(XL )?[BFU]{3} ', E'\\\\1'))=lower(%(archetype)s)))""",
         "min_win_rate": "(data->>'winrate')::float8 >= %(min_win_rate)s",
     }.items():
         if params.get(key) is not None:
@@ -136,6 +144,37 @@ async def page(*, formats, period, order_by, direction, **params):
     return result, [deck(row, period) for row in result["items"] or []]
 
 
+_DK_RUNES = re.compile(r"^(XL )?[BFU]{3} ")
+
+
+def _examples(items, fmt, names, period):
+    """Match only known labels from this format, preferring exact rune variants."""
+    groups = {}
+    for item in items:
+        if item["format"] != fmt:
+            continue
+        data = item["data"]
+        name = data.get("archetype") or ""
+        if name not in names and data["hero_class"] == "Death Knight":
+            name = _DK_RUNES.sub(r"\1", name)
+        if not name or name not in names:
+            continue
+        example = deck(item, period, details=False)
+        example["archetype"] = name
+        groups.setdefault(name, []).append(example)
+    result = {}
+    for name, examples in groups.items():
+        unique = {}
+        for example in sorted(
+            examples, key=lambda d: (-d["games"], -(d["win_rate"] or 0), d["id"])
+        ):
+            unique.setdefault(example["deck_code"], example)
+            if len(unique) == 5:
+                break
+        result[name] = list(unique.values())
+    return result
+
+
 async def rolling_catalog(period, format_name):
     from .hsguru_meta_matrix import (
         CURRENT_MIN_GAMES,
@@ -148,7 +187,7 @@ async def rolling_catalog(period, format_name):
     , ranked AS (
         SELECT format,position,
           row_number() OVER (PARTITION BY format,data->>'archetype'
-            ORDER BY (data->>'games')::int DESC,(data->>'winrate')::float8 DESC,position) AS n
+            ORDER BY (data->>'games')::int DESC,(data->>'winrate')::float8 DESC NULLS LAST,(data->>'id')::bigint,position) AS n
         FROM eligible
     )
     SELECT checked.*, (SELECT jsonb_agg(to_jsonb(d) ORDER BY r.n)
@@ -160,13 +199,9 @@ async def rolling_catalog(period, format_name):
         for f in formats
     ]
     listing, *slices = await asyncio.gather(
-        _read(query, formats, period),
+        _read(query, formats, period, examples_only=True),
         *(meta_slice_repository.rows(url, CURRENT_MIN_GAMES) for url in urls),
     )
-    groups = {}
-    for item in listing["items"] or []:
-        key = (item["format"], item["data"]["archetype"])
-        groups.setdefault(key, []).append(deck(item, period, details=False))
     rows, times = [], []
     for fmt, url, stats in zip(formats, urls, slices, strict=True):
         if not stats or not stats.items:
@@ -177,10 +212,17 @@ async def rolling_catalog(period, format_name):
                 "fetched_at": min(stats.fetched_at, listing["stamp"]).isoformat(),
             }
         )
-        for row in _normalize_current_rows(
+        normalized = _normalize_current_rows(
             stats.items, format_name=fmt, period=period, source_url=url
-        ):
-            examples = groups.get((fmt, row["archetype"]), [])
+        )
+        groups = _examples(
+            listing["items"] or [],
+            fmt,
+            {row["archetype"] for row in normalized},
+            period,
+        )
+        for row in normalized:
+            examples = groups.get(row["archetype"], [])
             row.update(
                 decks=examples,
                 has_decks=bool(examples),
@@ -197,6 +239,8 @@ async def rolling_catalog(period, format_name):
             "period": period,
             "rank": "all",
             "minimum_games": CURRENT_MIN_GAMES,
+            "unresolved_boundaries": listing["unresolved"],
+            "source_empty_positions": listing["empty_positions"],
             "formats": formats,
         },
     }
