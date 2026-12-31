@@ -46,19 +46,13 @@ jobs:
             requirements-dev.txt
             panel/requirements.txt
       - name: Install dependencies
-        # pytest runs php (tests/test_shadow_radar_transaction.py, it fails
-        # without php, never skips); nothing else from the tool chain is used
-        # by tests/. The ubuntu-latest image (26.04) has no php, so it is
-        # installed by apt in the background while pip resolves and installs
-        # the Python packages; an image that already ships php skips apt.
+        # Install headers before pip builds the pinned Pillow source archive.
+        # The shadow radar transaction test also requires php-cli.
         run: |
-          apt_pid=
-          if ! command -v php >/dev/null; then
-            { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends php-cli; } &
-            apt_pid=$!
-          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends php-cli build-essential libjpeg-dev zlib1g-dev libfreetype-dev libwebp-dev liblcms2-dev libtiff-dev libopenjp2-7-dev
           pip install -r requirements-dev.txt -r panel/requirements.txt
-          if [ -n "$apt_pid" ]; then wait "$apt_pid"; fi
+          python -c "from PIL import features; assert all(features.check(k) for k in ('jpg', 'zlib', 'webp', 'freetype2'))"
           php --version
       - name: pytest (make check-python)
         run: make check-python PYTHON="$(command -v python)"
@@ -92,7 +86,7 @@ jobs:
         # ripgrep: panel/tests/runtime_layout_test.sh.
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends imagemagick php-cli ripgrep
+          sudo apt-get install -y --no-install-recommends imagemagick php-cli ripgrep build-essential libjpeg-dev zlib1g-dev libfreetype-dev libwebp-dev liblcms2-dev libtiff-dev libopenjp2-7-dev
           pip install -r requirements-dev.txt -r panel/requirements.txt
           command -v php
       - name: Install actionlint 1.7.12
