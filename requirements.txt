@@ -5,7 +5,8 @@ requests>=2.33,<3
 beautifulsoup4>=4.12,<5.0
 lxml>=5.2,<7.0
 pydantic>=2.7,<3.0
-Pillow>=13.0,<14.0
+# GHSA-rr9w-vmjp-9cg9: pin the upstream fix until the 13.1.0 wheels ship.
+./vendor/pillow-13.1.0.dev0.tar.gz
 cloudscraper>=1.2.71,<2.0
 curl-cffi>=0.15,<0.17
 patchright>=1.49,<2.0
