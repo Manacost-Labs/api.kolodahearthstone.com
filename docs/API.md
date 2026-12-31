@@ -87,7 +87,7 @@ Authorization: Bearer khs_v1_<token-id>_<secret>
 
 | Method | Path | Data |
 | --- | --- | --- |
-| `GET` | `/v1/constructed/decks` | SQL-backed колоды с фильтрами legacy endpoint. |
+| `GET` | `/v1/constructed/decks` | Колоды Phoenix и архив, для отдельных источников сохранён старый индекс. |
 | `GET` | `/v1/constructed/deck-radar` | Beta: новые точные deckstrings из HSGuru streamer snapshots, отфильтрованные против current HSGuru catalog; `status=candidate|confirmed`. |
 | `GET` | `/v1/constructed/archetypes` | Последние успешные snapshots архетипов. |
 | `GET` | `/v1/battlegrounds/heroes` | Solo/duos герои с пагинацией. |
@@ -2302,8 +2302,35 @@ Query parameters:
 | `limit` | int | По умолчанию 50. |
 | `offset` | int | От 0 до 2 147 483 647. |
 
+В режиме Phoenix с PostgreSQL запрос `GET /v1/constructed/decks` без источника
+для Standard, Wild и обоих форматов читает последние проверенные таблицы
+`phoenix_import.deck_listing` и `deck_listing_snapshots`. Можно указать
+`source_id=hsguru_decks`. Формат задаётся через `format_name` или `format`.
+По умолчанию используется `period=past_week`, также доступен `past_day`.
+Фильтры включают `min_games` от 10, `min_win_rate`, `class_name`,
+`archetype` и `q` по архетипу или коду. Сортировки `order_by` включают
+`newest_deck` (порядок источника внутри каждого формата), `total`, `winrate`,
+`duration`, `turns` и `dust`. Направление задаёт `direction=asc|desc`.
+Каждый формат объединяет все ранги, регионы, соперников и варианты монетки.
+Запрос отдельного среза этих осей вернёт 422. Если снимок неполон,
+API возвращает 503. Позиции без состава считаются в `meta.source_empty_positions`.
+В расчёт статистики попадают только проверенные колоды.
+
+Для архива составов используйте `source_id=phoenix_collection`. Здесь доступны
+формат, класс, поиск по коду, limit и offset. Порядок задаётся первым наблюдением
+от новых к старым, затем кодом. В архиве отсутствуют игры и процент побед.
+Идентификатор записи возвращается как `collection_id`. При `quality=reference_only`
+доступна ссылка на состав HSReplay без игрового кода. Одна и та же колода может
+иметь разные идентификаторы источников. Значение `missing_class` помечает запись
+без класса, `unsupported_size` указывает на размер вне 20, 30 и 40 карт.
+
+В `GET /v1/hsguru/archetypes` явный `period=past_day` или `period=past_week`
+объединяет мету с примерами до пяти колод на архетип того же периода и формата.
+Время актуальности учитывает более раннее наблюдение. Без периода сохраняется
+каталог текущего окна патча или события.
+
 Здесь и в `GET /v1/constructed/decks` размер страницы ограничен 200 строками.
-Сначала идут последние обновления, при одинаковом времени первым идёт меньший `id`.
+В старом индексе сначала идут последние обновления, при одинаковом времени первым идёт меньший `id`.
 Для исторических победных колод арены явно укажите
 `source_id=hsreplay_arena_winning_decks`. Без этого фильтра они исключены.
 `total` (в v1 это `meta.count`) и строки читаются из одной версии базы.

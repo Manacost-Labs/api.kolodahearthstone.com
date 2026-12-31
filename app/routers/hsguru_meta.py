@@ -3,9 +3,12 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from anyio import from_thread
+from fastapi import APIRouter, HTTPException, Query, Request
 
+from .. import phoenix_deck_pages as listings
 from .. import phoenix_transport as phoenix
+from ..graphql_api.repository import RepositoryUnavailable
 from ..hsguru_decks import is_patch_period
 from ..hsguru_meta_matrix import (
     CATALOG_PERIODS,
@@ -14,8 +17,8 @@ from ..hsguru_meta_matrix import (
     MIN_GAMES,
     PERIODS,
     SOURCE_ID,
-    matrix_slice_cadence_hours,
     matrix_publication,
+    matrix_slice_cadence_hours,
 )
 from ..storage import load_dataset
 from .models import ApiMeta, timestamp_is_stale
@@ -267,9 +270,16 @@ def hsguru_current_archetypes(
     order: Literal["asc", "desc"] = Query("desc"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0, le=10_000),
+    request: Request = None,
 ) -> dict[str, Any]:
-    dataset = _published_matrix()
-    if not dataset:
+    rolling = listings.enabled() and period in listings.WINDOWS
+    if rolling and request is not None and any(
+        key in request.query_params for key in ("region", "region[]", "rank", "coin",
+                                                "player_has_coin", "opponent_class", "opponent_class[]")
+    ):
+        raise HTTPException(422, detail="Only aggregate rolling archetypes are available")
+    dataset = _published_matrix() or {}
+    if not dataset and not rolling:
         raise HTTPException(status_code=503, detail="HSGuru meta matrix is not available yet")
     structured = ((dataset.get("data") or {}).get("structured") or {})
     current_catalog = structured.get("current_catalog") or {}
@@ -287,7 +297,14 @@ def hsguru_current_archetypes(
         (name for name in period_catalogs if is_patch_period(name)), None
     )
     available_periods = [name for name in (current_period, *period_catalogs) if name]
-    if period is None or period == current_period:
+    if listings.enabled():
+        available_periods.extend(p for p in listings.WINDOWS if p not in available_periods)
+    if rolling:
+        try:
+            catalog = from_thread.run(listings.rolling_catalog, period, format_name)
+        except (RepositoryUnavailable, TimeoutError) as exc:
+            raise HTTPException(503, detail="Matching meta and deck snapshots unavailable") from exc
+    elif period is None or period == current_period:
         catalog = current_catalog
     elif period in period_catalogs:
         catalog = period_catalogs[period]
@@ -335,21 +352,21 @@ def hsguru_current_archetypes(
         if acquisition_times
         else dataset.get("fetched_at") or structured.get("fetched_at")
     )
-    max_age_hours = 36
-    if structured.get("scheduled_economy"):
+    max_age_hours = 24 if rolling else 36
+    if not rolling and structured.get("scheduled_economy"):
         max_age_hours = matrix_slice_cadence_hours(
             catalog_period,
             current_period=current_period,
             patch_period=current_patch_period or "",
         ) + MATRIX_STALE_GRACE_HOURS
     response_meta = ApiMeta(
-        source_id=SOURCE_ID,
+        source_id="phoenix_hsguru_meta" if rolling else SOURCE_ID,
         fetched_at=fetched_at,
         stale=timestamp_is_stale(fetched_at, max_age_hours=max_age_hours),
         count=total,
         limit=limit,
         offset=offset,
-        **_publication_flags(dataset),
+        **({} if rolling else _publication_flags(dataset)),
     ).model_dump(exclude_none=True)
     response_meta.update(
         {
