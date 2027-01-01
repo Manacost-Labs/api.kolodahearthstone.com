@@ -17,7 +17,6 @@ from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from . import phoenix_transport as phoenix
 from .config import data_dir, source_operationally_enabled
 from .parser_control_registry import (
     EARLY_SOURCE_IDS,
@@ -1756,6 +1755,9 @@ def _run_summary_outcome(result: Mapping[str, object]) -> str:
 
 
 async def _run_pipeline_source(source_id: str) -> dict[str, Any]:
+    # Host-side schedule inspection runs without the HTTP client.
+    from . import phoenix_transport as phoenix
+
     if source_id == "hsguru_meta_matrix":
         from .hsguru_meta_matrix import refresh_hsguru_meta_matrix
 
