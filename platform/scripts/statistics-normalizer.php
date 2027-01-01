@@ -94,7 +94,7 @@ function statistics_base_snapshot(
     string $datasetVersion,
     string $domain,
     string $entityType,
-    string $fetchedAt,
+    ?string $fetchedAt,
     array $overrides = []
 ): array {
     return array_merge([
@@ -117,7 +117,7 @@ function statistics_base_snapshot(
 function normalize_hsguru_statistics(string $sourceId, string $datasetVersion, array $payload): array
 {
     $structured = is_array($payload['data']['structured'] ?? null) ? $payload['data']['structured'] : [];
-    $fetchedAt = statistics_text($payload['fetched_at'] ?? $structured['fetched_at'] ?? null) ?? gmdate(DATE_ATOM);
+    $fetchedAt = statistics_text($payload['fetched_at'] ?? $structured['fetched_at'] ?? null);
     $snapshots = [];
 
     foreach (($structured['slices'] ?? []) as $slice) {
@@ -183,7 +183,7 @@ function normalize_card_statistics(string $sourceId, string $datasetVersion, arr
     if ($cards === []) {
         return [];
     }
-    $fetchedAt = statistics_text($payload['fetched_at'] ?? null) ?? gmdate(DATE_ATOM);
+    $fetchedAt = statistics_text($payload['fetched_at'] ?? null);
     $type = statistics_text($structured['type'] ?? null) ?? '';
 
     if ($type === 'arena_card_tiers') {
@@ -253,7 +253,7 @@ function normalize_hero_statistics(string $sourceId, string $datasetVersion, arr
         $datasetVersion,
         'bg_heroes',
         'hero',
-        statistics_text($payload['fetched_at'] ?? $structured['fetched_at'] ?? null) ?? gmdate(DATE_ATOM),
+        statistics_text($payload['fetched_at'] ?? $structured['fetched_at'] ?? null),
         [
             'format_name' => 'battlegrounds',
             'period' => $period,
@@ -343,7 +343,7 @@ function normalize_firestone_bg_statistics(
             $datasetVersion,
             $domain,
             $entity,
-            statistics_text($payload['fetched_at'] ?? null) ?? gmdate(DATE_ATOM),
+            statistics_text($payload['fetched_at'] ?? null),
             [
                 'format_name' => 'battlegrounds',
                 'mode' => $mode,
@@ -364,6 +364,16 @@ function normalize_firestone_bg_statistics(
 }
 
 function normalize_statistics_dataset(
+    string $sourceId, string $datasetVersion, array $payload, array $cards = []
+): array {
+    // An undated file can be archived, but re-importing it is not a new observation.
+    return array_values(array_filter(
+        statistics_candidates($sourceId, $datasetVersion, $payload, $cards),
+        static fn(array $snapshot): bool => $snapshot['fetched_at'] !== null
+    ));
+}
+
+function statistics_candidates(
     string $sourceId,
     string $datasetVersion,
     array $payload,

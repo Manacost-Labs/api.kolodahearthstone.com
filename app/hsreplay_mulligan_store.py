@@ -334,7 +334,7 @@ def sync_targets(
             "CREATE TEMP TABLE hsreplay_mulligan_planned (target_key TEXT PRIMARY KEY)"
         )
         conn.executemany(
-            "INSERT OR IGNORE INTO temp.hsreplay_mulligan_planned VALUES (?)",
+            "INSERT INTO temp.hsreplay_mulligan_planned VALUES (?) ON CONFLICT DO NOTHING",
             ((key,) for key in keys),
         )
         conn.execute(
@@ -402,7 +402,7 @@ def _insert_snapshot(
             target_id, deck_id, format, rank, initiative, period, fetched_at, games,
             base_winrate, scope, as_of, groups_total, rows_total, content_hash,
             source_url, backend, request_credits
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
         """,
         (
             target_id,
@@ -424,7 +424,7 @@ def _insert_snapshot(
             int(request_credits or 0),
         ),
     )
-    snapshot_id = int(cursor.lastrowid)
+    snapshot_id = int(cursor.fetchone()[0])
     conn.executemany(
         f"""
         INSERT INTO {GROUPS} (snapshot_id, opponent_class, {", ".join(GROUP_FIELDS)})
@@ -648,10 +648,10 @@ def start_run(conn: sqlite3.Connection, *, started_at: str) -> int:
     with conn:
         reconcile(conn, RUNS, started_at)
         cursor = conn.execute(
-            f"INSERT INTO {RUNS} (started_at, state) VALUES (?, 'running')",
+            f"INSERT INTO {RUNS} (started_at, state) VALUES (?, 'running') RETURNING id",
             (started_at,),
         )
-    return int(cursor.lastrowid)
+        return int(cursor.fetchone()[0])
 
 
 _RUN_FIELDS = (
@@ -959,7 +959,7 @@ def coverage(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             f"""
             SELECT format, rank, initiative, period, premium, active, state,
                    count(*) AS targets,
-                   sum(latest_snapshot_id IS NOT NULL) AS with_data,
+                   count(latest_snapshot_id) AS with_data,
                    min(last_success_at) AS oldest_success_at,
                    max(last_success_at) AS newest_success_at
             FROM {TARGETS}

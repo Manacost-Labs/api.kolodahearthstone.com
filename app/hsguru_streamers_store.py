@@ -134,6 +134,8 @@ CREATE TABLE IF NOT EXISTS {RUNS} (
     detail_json TEXT
 )
 """,
+    f"CREATE INDEX IF NOT EXISTS idx_{RUNS}_observed "
+    f"ON {RUNS}(started_at DESC) WHERE live_streams IS NOT NULL",
 )
 
 _DECK_FIELDS = (
@@ -447,10 +449,10 @@ def start_run(conn: sqlite3.Connection, *, started_at: str) -> int:
     with conn:
         reconcile(conn, RUNS, started_at)
         cursor = conn.execute(
-            f"INSERT INTO {RUNS} (started_at, state) VALUES (?, 'running')",
+            f"INSERT INTO {RUNS} (started_at, state) VALUES (?, 'running') RETURNING id",
             (started_at,),
         )
-    return int(cursor.lastrowid)
+        return int(cursor.fetchone()[0])
 
 
 def finish_run(
@@ -494,7 +496,13 @@ def prune(
             ((now - timedelta(days=vod_days)).isoformat(),),
         ).rowcount
         runs = conn.execute(
-            f"DELETE FROM {RUNS} WHERE started_at < ? AND state <> 'running'",
+            # A prolonged outage must not erase the age of the last successful
+            # snapshot, including a confirmed zero-stream observation.
+            f"""DELETE FROM {RUNS} WHERE started_at < ? AND state <> 'running'
+                 AND id NOT IN (
+                     SELECT id FROM {RUNS} WHERE live_streams IS NOT NULL
+                     ORDER BY started_at DESC, id DESC LIMIT 1
+                 )""",
             ((now - timedelta(days=run_days)).isoformat(),),
         ).rowcount
     return {"vods": vods, "runs": runs}

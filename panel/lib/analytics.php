@@ -93,7 +93,7 @@ function analytics_module_registry(): array
                 'q' => ['type' => 'string', 'max' => 120],
                 'class_name' => ['type' => 'string', 'max' => 80],
                 'format_name' => ['type' => 'string', 'max' => 80],
-                'source_id' => ['type' => 'enum', 'values' => ['', 'hearthstone_decks', 'metastats_decks', 'vicious_syndicate_radars']],
+                'source_id' => ['type' => 'enum', 'values' => ['', 'vicious_syndicate_radars']],
                 'limit' => ['type' => 'int', 'default' => 50, 'min' => 1, 'max' => 100],
                 'offset' => ['type' => 'int', 'default' => 0, 'min' => 0, 'max' => 10000],
             ],
@@ -265,7 +265,7 @@ function analytics_fetch_json(string $path, array $query, int $ttl, int $timeout
 {
     $baseUrl = rtrim((string)(getenv('HS_DATA_API_INTERNAL_URL') ?: 'http://127.0.0.1:18081'), '/');
     $url = $baseUrl . $path . ($query ? '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986) : '');
-    $cacheFile = analytics_cache_directory() . DIRECTORY_SEPARATOR . hash('sha256', $url) . '.json';
+    $cacheFile = analytics_cache_directory() . DIRECTORY_SEPARATOR . hash('sha256', ($path === '/v1/constructed/decks' ? 'decks-v2:' : '') . $url) . '.json';
     $cachedBody = is_file($cacheFile) ? file_get_contents($cacheFile) : false;
     $cacheAge = is_file($cacheFile) ? max(0, time() - (int)filemtime($cacheFile)) : null;
 
@@ -1741,8 +1741,6 @@ function analytics_source_site_name(string $sourceId, array $names): string
  * libraries that have rows in the filter), and the win rate is checked with `min_win_rate=0&limit=1`.
  */
 const ANALYTICS_DECK_SOURCE_NO_FIELDS = [
-    'hearthstone_decks' => ['win_rate'],
-    'metastats_decks' => ['format_label', 'url'],
     'vicious_syndicate_radars' => ['win_rate'],
 ];
 

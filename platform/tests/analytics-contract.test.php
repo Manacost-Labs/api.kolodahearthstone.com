@@ -19,6 +19,8 @@ foreach ([
     [$tables, []],
     [$tables, [$tables[0]]],
     [$tables, ['api_tokens']],
+    [$tables, ['retired_decks']],
+    [$tables, ['archetype_snapshot_metadata']],
     [$tables, ['api_token_usage_monthly']],
     [$tables, [null]],
     [$tables, ['not a table']],

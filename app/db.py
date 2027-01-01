@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing, contextmanager
 import logging
 import re
 import sqlite3
@@ -9,8 +10,14 @@ from typing import Any
 
 from .config import data_dir
 from .source_state import SourceState
+from .product_db import ProductConnection, uses_postgres
 
 logger = logging.getLogger(__name__)
+
+
+def history_relation(conn) -> str:
+    """Daily data, including all archived PostgreSQL observations."""
+    return "card_history_all" if isinstance(conn, ProductConnection) else "card_popularity_history"
 
 
 def get_db_path() -> Path:
@@ -19,11 +26,14 @@ def get_db_path() -> Path:
     return db_dir / "hs_parses.db"
 
 
-def get_db_connection() -> sqlite3.Connection:
+def get_db_connection() -> sqlite3.Connection | ProductConnection:
+    if uses_postgres():
+        return ProductConnection()
     path = get_db_path()
     conn = sqlite3.connect(str(path), timeout=15.0)
     # Enable WAL mode for high concurrency and fast writes
     conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA foreign_keys=ON")
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -55,8 +65,76 @@ def _win_rate_from_record(record: str | None) -> float | None:
     return round(wins / total * 100, 2)
 
 
+RETIRED_DECK_SOURCES = ("hearthstone_decks", "metastats_decks")
+_DECK_COLUMNS = (
+    "id, source_id, class, archetype, deck_code, win_rate, score, title, url, "
+    "format, added_at, updated_at, draft_id"
+)
+_DECK_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS decks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source_id TEXT NOT NULL,
+        class TEXT NOT NULL,
+        archetype TEXT NOT NULL,
+        deck_code TEXT,
+        win_rate REAL,
+        score TEXT,
+        title TEXT,
+        url TEXT,
+        format TEXT,
+        added_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        draft_id TEXT,
+        UNIQUE (source_id, deck_code)
+    )
+"""
+
+
+# Legacy global deck keys allowed unrelated sources to overwrite these fields.
+# Radar publishes none of them, so they cannot be attributed to it.
+CLEAR_RADAR_FIELDS = """
+    UPDATE decks SET win_rate=NULL, score=NULL, title=NULL, format=NULL
+    WHERE source_id='vicious_syndicate_radars'
+      AND (win_rate IS NOT NULL OR score IS NOT NULL OR title IS NOT NULL OR format IS NOT NULL)
+"""
+
+
+def _init_decks(conn: sqlite3.Connection) -> None:
+    """Upgrade the legacy global deck key without reusing archived IDs."""
+    conn.execute(_DECK_SCHEMA)
+    _ensure_decks_column(conn, "draft_id", "TEXT")
+    legacy = conn.execute("""
+        SELECT 1 FROM pragma_index_list('decks') i
+        WHERE i."unique" AND (SELECT group_concat(name) FROM pragma_index_info(i.name))='deck_code'
+    """).fetchone()
+    retired = conn.execute(
+        "SELECT 1 FROM decks WHERE source_id IN (?, ?) LIMIT 1", RETIRED_DECK_SOURCES
+    ).fetchone()
+    if not legacy and not retired:
+        return
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if legacy:
+            fields = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(decks)"))
+            if fields != _DECK_COLUMNS:
+                raise RuntimeError("Unexpected legacy deck schema, migration refused")
+            seq = conn.execute("SELECT seq FROM sqlite_sequence WHERE name='decks'").fetchone()
+            conn.execute("ALTER TABLE decks RENAME TO decks_before_source_keys")
+            conn.execute(_DECK_SCHEMA)
+            conn.execute(f"INSERT INTO decks SELECT {_DECK_COLUMNS} FROM decks_before_source_keys")
+            if seq:
+                conn.execute("UPDATE sqlite_sequence SET seq=max(seq,?) WHERE name='decks'", (seq[0],))
+            conn.execute("DROP TABLE decks_before_source_keys")
+        conn.execute(CLEAR_RADAR_FIELDS)
+        conn.execute("CREATE TABLE IF NOT EXISTS retired_decks AS SELECT * FROM decks WHERE 0")
+        conn.execute("INSERT INTO retired_decks SELECT * FROM decks WHERE source_id IN (?, ?)", RETIRED_DECK_SOURCES)
+        conn.execute("DELETE FROM decks WHERE source_id IN (?, ?)", RETIRED_DECK_SOURCES)
+
+
 def init_db() -> None:
-    """Initialize SQLite database tables and indices if they do not exist."""
+    """PostgreSQL uses versioned offline migrations only."""
+    if uses_postgres():
+        return
     conn = get_db_connection()
     try:
         with conn:
@@ -71,26 +149,7 @@ def init_db() -> None:
                 );
             """)
 
-            # 2. Decks table (Unique constraint on deck_code only, to guarantee absolutely NO duplicate decks across different sources or updates)
-            # URL is optional, so we place the UNIQUE on deck_code (if populated).
-            # To handle records with null deck_code but unique URLs, we use a unique index where appropriate,
-            # or handle duplicates explicitly during ingestion (checking for existing codes/URLs and doing an upsert).
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS decks (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    source_id TEXT NOT NULL,
-                    class TEXT NOT NULL,
-                    archetype TEXT NOT NULL,
-                    deck_code TEXT UNIQUE,
-                    win_rate REAL,
-                    score TEXT,
-                    title TEXT,
-                    url TEXT,
-                    format TEXT,
-                    added_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-            """)
+            _init_decks(conn)
 
             # 3. Card Popularity History table
             conn.execute("""
@@ -163,6 +222,13 @@ def init_db() -> None:
                     UNIQUE(run_id, archetype_id),
                     FOREIGN KEY(run_id) REFERENCES archetype_refresh_runs(id),
                     FOREIGN KEY(archetype_id) REFERENCES hsreplay_archetypes(archetype_id)
+                );
+            """)
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS archetype_snapshot_metadata (
+                    snapshot_id INTEGER PRIMARY KEY REFERENCES archetype_snapshots(id) ON DELETE CASCADE,
+                    name TEXT NOT NULL, slug TEXT, player_class TEXT, class_name TEXT, url TEXT
                 );
             """)
 
@@ -329,7 +395,7 @@ def init_db() -> None:
             """)
 
             # Create indexing for super fast search and queries
-            _ensure_decks_column(conn, "draft_id", "TEXT")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_fetch_receipt ON fetch_log(source_id, fetched_at, state)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_decks_source_class ON decks(source_id, class);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_decks_code ON decks(deck_code);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_decks_url ON decks(url);")
@@ -338,6 +404,15 @@ def init_db() -> None:
                 "ON decks(draft_id) WHERE draft_id IS NOT NULL"
             )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_decks_format_updated ON decks(format, updated_at);")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS decks_source_page "
+                "ON decks(source_id, updated_at DESC, id)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS decks_non_arena_page "
+                "ON decks(updated_at DESC, id, source_id) "
+                "WHERE source_id != 'hsreplay_arena_winning_decks'"
+            )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_card_pop_history ON card_popularity_history(source_id, card_name, recorded_at);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_archetype_runs_latest ON archetype_refresh_runs(source, state, completed_at);")
             conn.execute(
@@ -393,11 +468,35 @@ def _parse_percent(val: Any) -> float | None:
     return None
 
 
-def store_dataset_to_db(source_id: str, payload: dict[str, Any]) -> None:
-    """Parse structured data from a dataset payload and store it in SQLite."""
+@contextmanager
+def dataset_transaction():
+    init_db()
+    with closing(get_db_connection()) as conn, conn:
+        yield conn
+
+
+def _write_card_batch(conn, rows):
+    # 128 rows fit even SQLite's older 999-parameter limit.
+    placeholders = ",".join(["(?, ?, ?, ?, ?, ?)"] * len(rows))
+    conn.execute(
+        f"""INSERT INTO card_popularity_history
+            (source_id, class, archetype, card_name, popularity, recorded_at)
+            VALUES {placeholders}
+            ON CONFLICT(source_id, class, archetype, card_name, recorded_at)
+            DO UPDATE SET popularity = excluded.popularity
+            WHERE card_popularity_history.popularity <> excluded.popularity""",
+        tuple(value for row in rows for value in row),
+    )
+
+
+def store_dataset_to_db(source_id: str, payload: dict[str, Any], *, conn=None) -> None:
+    """Parse structured data from a dataset payload and store it in the configured product database."""
     from .dataset_publication_store import STANDARD_CARDS_SOURCE_ID
 
-    init_db() # Ensure tables exist
+    if conn is None:
+        with dataset_transaction() as transaction:
+            store_dataset_to_db(source_id, payload, conn=transaction)
+        return
 
     fetched_at = payload.get("fetched_at") or datetime.now(timezone.utc).isoformat()
     state = payload.get("state") or SourceState.OK
@@ -409,274 +508,187 @@ def store_dataset_to_db(source_id: str, payload: dict[str, Any]) -> None:
     # Calculate content length
     content_length = data_dict.get("content_length") or len(str(payload))
 
-    conn = get_db_connection()
-    try:
-        with conn:
-            # The Legend 1d publication reconciler also runs on failures. A
-            # restored snapshot is one original observation, not a second fetch.
-            replay = False
-            if source_id == STANDARD_CARDS_SOURCE_ID and state == SourceState.OK:
-                # Check and insert under one SQLite writer lock, also for repair
-                # tools running outside the normal publication transaction.
-                conn.execute("BEGIN IMMEDIATE")
-                replay = conn.execute(
-                    """SELECT 1 FROM fetch_log
-                       WHERE source_id=? AND fetched_at=? AND state=?
-                       ORDER BY id DESC LIMIT 1""",
-                    (source_id, fetched_at, state),
-                ).fetchone() is not None
-            if not replay:
-                conn.execute("""
-                    INSERT INTO fetch_log (source_id, fetched_at, state, content_length)
-                    VALUES (?, ?, ?, ?)
-                """, (source_id, fetched_at, state, content_length))
+    # The Legend 1d publication reconciler also runs on failures. A
+    # restored snapshot is one original observation, not a second fetch.
+    replay = False
+    if source_id == STANDARD_CARDS_SOURCE_ID and state == SourceState.OK:
+        # Check and insert under one SQLite writer lock, also for repair
+        # tools running outside the normal publication transaction.
+        conn.execute("BEGIN IMMEDIATE")
+        replay = conn.execute(
+            """SELECT 1 FROM fetch_log
+               WHERE source_id=? AND fetched_at=? AND state=?
+               ORDER BY id DESC LIMIT 1""",
+            (source_id, fetched_at, state),
+        ).fetchone() is not None
+    if not replay:
+        conn.execute("""
+            INSERT INTO fetch_log (source_id, fetched_at, state, content_length)
+            VALUES (?, ?, ?, ?)
+        """, (source_id, fetched_at, state, content_length))
 
-            # 2. Extract and store decks
-            # Source: hearthstone_decks (Hearthstone-Decks.net)
-            if source_id == "hearthstone_decks":
-                decks_list = structured.get("decks") or []
-                for d in decks_list:
-                    fmt = d.get("format") or "Standard"
-                    cls = d.get("class") or ""
-                    if not cls:
-                        url = d.get("url") or ""
-                        for c in ("death-knight", "demon-hunter", "druid", "hunter", "mage", "paladin", "priest", "rogue", "shaman", "warlock", "warrior"):
-                            if c in url.lower():
-                                cls = c.replace("-", "").title()
-                                break
-                    if not cls:
-                        cls = "Neutral"
+    if source_id == "hsreplay_arena_winning_decks":
+        decks_list = structured.get("decks") or []
+        for d in decks_list:
+            deck_code = (d.get("final_deckstring") or "").strip()
+            if not deck_code:
+                continue
 
-                    # Normalize Class capitalization
-                    cls = cls.replace("Demonhunter", "DemonHunter").replace("Deathknight", "DeathKnight")
+            draft_id = d.get("draft_id")
+            draft_id_s = str(draft_id).strip() if draft_id is not None else None
+            cls = _normalize_class_name(d.get("main_class") or d.get("class") or "Unknown")
+            arch = (d.get("legendary_group") or "Arena").strip() or "Arena"
+            player = (d.get("player") or "Unknown").strip() or "Unknown"
+            record = d.get("record")
+            title = f"{player} · {record}" if record else player
+            url = d.get("url")
+            win_rate = _win_rate_from_record(record)
+            score = record
 
-                    arch = d.get("archetype") or "Unknown"
-                    deck_code = d.get("deck_code")
-                    score = d.get("score")
-                    title = d.get("title")
-                    url = d.get("url")
+            row = None
+            if draft_id_s:
+                row = conn.execute(
+                    "SELECT id FROM decks WHERE source_id = ? AND draft_id = ?",
+                    (source_id, draft_id_s),
+                ).fetchone()
+            if not row:
+                row = conn.execute(
+                    "SELECT id FROM decks WHERE source_id = ? AND deck_code = ?",
+                    (source_id, deck_code),
+                ).fetchone()
 
-                    if not deck_code:
+            if row:
+                conn.execute(
+                    """
+                    UPDATE decks
+                    SET source_id = ?, class = ?, archetype = ?,
+                        draft_id = COALESCE(?, draft_id),
+                        win_rate = ?, score = ?, title = ?,
+                        url = COALESCE(?, url), format = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        source_id,
+                        cls,
+                        arch,
+                        draft_id_s,
+                        win_rate,
+                        score,
+                        title,
+                        url,
+                        "Arena",
+                        fetched_at,
+                        row["id"],
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO decks (
+                        source_id, class, archetype, deck_code, draft_id,
+                        win_rate, score, title, url, format, added_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        source_id,
+                        cls,
+                        arch,
+                        deck_code,
+                        draft_id_s,
+                        win_rate,
+                        score,
+                        title,
+                        url,
+                        "Arena",
+                        fetched_at,
+                        fetched_at,
+                    ),
+                )
+
+    # Source: vicious_syndicate_radars (Vicious Syndicate Radars)
+    elif source_id == "vicious_syndicate_radars":
+        radars_list = structured.get("radars") or []
+        recorded_date = fetched_at.split("T")[0]
+
+        for r in radars_list:
+            cls = r.get("class") or "Neutral"
+            cls = cls.replace("Demonhunter", "DemonHunter").replace("Deathknight", "DeathKnight")
+            arch = r.get("archetype") or "Overall"
+            deck_code = r.get("deck_code")
+            url = r.get("url")
+
+            if deck_code:
+                row = conn.execute("""
+                    SELECT id FROM decks WHERE source_id = ? AND deck_code = ?
+                """, (source_id, deck_code)).fetchone()
+
+                if row:
+                    conn.execute("""
+                        UPDATE decks
+                        SET class = ?, archetype = ?, url = ?, updated_at = ?,
+                            win_rate = NULL, score = NULL, title = NULL, format = NULL
+                        WHERE id = ?
+                    """, (cls, arch, url, fetched_at, row["id"]))
+                else:
+                    conn.execute("""
+                        INSERT INTO decks (source_id, class, archetype, deck_code, url, added_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """, (source_id, cls, arch, deck_code, url, fetched_at, fetched_at))
+
+            # Save card popularity nodes to trend history
+            nodes_list = r.get("nodes") or []
+            for n in nodes_list:
+                card_name = n.get("name")
+                popularity = n.get("radius") or 0.0
+
+                if card_name:
+                    conn.execute("""
+                        INSERT INTO card_popularity_history (source_id, class, archetype, card_name, popularity, recorded_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(source_id, class, archetype, card_name, recorded_at) DO UPDATE SET
+                            popularity = excluded.popularity
+                    """, (source_id, cls, arch, card_name, popularity, recorded_date))
+
+    # Source: any card stats (HSReplay, Arena, etc.)
+    elif source_id.startswith("hsreplay_cards_") or source_id == "hsreplay_arena_cards_advanced":
+        cards_list = structured.get("cards") or []
+        recorded_date = fetched_at.split("T")[0]
+
+        pending = []
+        keys = set()
+        for c in cards_list:
+            card_name = c.get("name")
+            pop = _parse_percent(c.get("deck_popularity") or c.get("avg_copies") or c.get("popularity"))
+            if pop is None:
+                pop = 0.0
+
+            cls = c.get("cardClass") or "Neutral"
+            cls = cls.replace("Demonhunter", "DemonHunter").replace("Deathknight", "DeathKnight")
+
+            if card_name:
+                if replay:
+                    existing = conn.execute(
+                        f"""SELECT popularity FROM {history_relation(conn)}
+                           WHERE source_id=? AND class=? AND archetype='Overall'
+                             AND card_name=? AND recorded_at=?""",
+                        (source_id, cls, card_name, recorded_date),
+                    ).fetchone()
+                    if existing and existing[0] == pop:
                         continue
-
-                    # Search if deck code is already saved from ANY source
-                    row = conn.execute("""
-                        SELECT id, source_id, url FROM decks WHERE deck_code = ?
-                    """, (deck_code,)).fetchone()
-
-                    if row:
-                        # Deck code exists. Update it (keep original source_id, update stats/score/title/format if newer)
-                        conn.execute("""
-                            UPDATE decks
-                            SET class = ?, archetype = ?, score = ?, title = ?, format = ?, url = ?, updated_at = ?
-                            WHERE id = ?
-                        """, (cls, arch, score, title, fmt, url or row["url"], fetched_at, row["id"]))
-                    else:
-                        # No duplicate code. Check if URL exists for deck without code (or update it)
-                        if url:
-                            row_url = conn.execute("SELECT id FROM decks WHERE url = ?", (url,)).fetchone()
-                            if row_url:
-                                conn.execute("""
-                                    UPDATE decks
-                                    SET class = ?, archetype = ?, deck_code = ?, score = ?, title = ?, format = ?, updated_at = ?
-                                    WHERE id = ?
-                                """, (cls, arch, deck_code, score, title, fmt, fetched_at, row_url["id"]))
-                                continue
-                        
-                        conn.execute("""
-                            INSERT INTO decks (source_id, class, archetype, deck_code, score, title, url, format, added_at, updated_at)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """, (source_id, cls, arch, deck_code, score, title, url, fmt, fetched_at, fetched_at))
-
-            # Source: metastats_decks (MetaStats.net)
-            elif source_id == "metastats_decks":
-                decks_list = structured.get("decks") or []
-                for d in decks_list:
-                    cls = d.get("class") or "Neutral"
-                    cls = cls.replace("Demonhunter", "DemonHunter").replace("Deathknight", "DeathKnight")
-                    arch = d.get("archetype_name") or "Unknown"
-                    deck_code = d.get("deck_code")
-                    win_rate = _parse_percent(d.get("win_rate"))
-                    title = d.get("title")
-                    games = d.get("games")
-                    score = f"{games} games" if games else None
-
-                    if not deck_code:
-                        continue
-
-                    # Search by unique deck_code
-                    row = conn.execute("""
-                        SELECT id FROM decks WHERE deck_code = ?
-                    """, (deck_code,)).fetchone()
-
-                    if row:
-                        conn.execute("""
-                            UPDATE decks
-                            SET class = ?, archetype = ?, win_rate = ?, score = ?, title = ?, updated_at = ?
-                            WHERE id = ?
-                        """, (cls, arch, win_rate, score, title, fetched_at, row["id"]))
-                    else:
-                        conn.execute("""
-                            INSERT INTO decks (source_id, class, archetype, deck_code, win_rate, score, title, added_at, updated_at)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """, (source_id, cls, arch, deck_code, win_rate, score, title, fetched_at, fetched_at))
-
-            # Source: hsreplay_arena_winning_decks (accumulating Arena feed, deduped)
-            elif source_id == "hsreplay_arena_winning_decks":
-                decks_list = structured.get("decks") or []
-                for d in decks_list:
-                    deck_code = (d.get("final_deckstring") or "").strip()
-                    if not deck_code:
-                        continue
-
-                    draft_id = d.get("draft_id")
-                    draft_id_s = str(draft_id).strip() if draft_id is not None else None
-                    cls = _normalize_class_name(d.get("main_class") or d.get("class") or "Unknown")
-                    arch = (d.get("legendary_group") or "Arena").strip() or "Arena"
-                    player = (d.get("player") or "Unknown").strip() or "Unknown"
-                    record = d.get("record")
-                    title = f"{player} · {record}" if record else player
-                    url = d.get("url")
-                    win_rate = _win_rate_from_record(record)
-                    score = record
-
-                    row = None
-                    if draft_id_s:
-                        row = conn.execute(
-                            "SELECT id FROM decks WHERE draft_id = ?",
-                            (draft_id_s,),
-                        ).fetchone()
-                    if not row:
-                        row = conn.execute(
-                            "SELECT id FROM decks WHERE deck_code = ?",
-                            (deck_code,),
-                        ).fetchone()
-
-                    if row:
-                        conn.execute(
-                            """
-                            UPDATE decks
-                            SET source_id = ?, class = ?, archetype = ?,
-                                draft_id = COALESCE(?, draft_id),
-                                win_rate = ?, score = ?, title = ?,
-                                url = COALESCE(?, url), format = ?, updated_at = ?
-                            WHERE id = ?
-                            """,
-                            (
-                                source_id,
-                                cls,
-                                arch,
-                                draft_id_s,
-                                win_rate,
-                                score,
-                                title,
-                                url,
-                                "Arena",
-                                fetched_at,
-                                row["id"],
-                            ),
-                        )
-                    else:
-                        conn.execute(
-                            """
-                            INSERT INTO decks (
-                                source_id, class, archetype, deck_code, draft_id,
-                                win_rate, score, title, url, format, added_at, updated_at
-                            )
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                source_id,
-                                cls,
-                                arch,
-                                deck_code,
-                                draft_id_s,
-                                win_rate,
-                                score,
-                                title,
-                                url,
-                                "Arena",
-                                fetched_at,
-                                fetched_at,
-                            ),
-                        )
-
-            # Source: vicious_syndicate_radars (Vicious Syndicate Radars)
-            elif source_id == "vicious_syndicate_radars":
-                radars_list = structured.get("radars") or []
-                recorded_date = fetched_at.split("T")[0]
-
-                for r in radars_list:
-                    cls = r.get("class") or "Neutral"
-                    cls = cls.replace("Demonhunter", "DemonHunter").replace("Deathknight", "DeathKnight")
-                    arch = r.get("archetype") or "Overall"
-                    deck_code = r.get("deck_code")
-                    url = r.get("url")
-
-                    if deck_code:
-                        row = conn.execute("""
-                            SELECT id FROM decks WHERE deck_code = ?
-                        """, (deck_code,)).fetchone()
-
-                        if row:
-                            conn.execute("""
-                                UPDATE decks
-                                SET class = ?, archetype = ?, url = ?, updated_at = ?
-                                WHERE id = ?
-                            """, (cls, arch, url, fetched_at, row["id"]))
-                        else:
-                            conn.execute("""
-                                INSERT INTO decks (source_id, class, archetype, deck_code, url, added_at, updated_at)
-                                VALUES (?, ?, ?, ?, ?, ?, ?)
-                            """, (source_id, cls, arch, deck_code, url, fetched_at, fetched_at))
-
-                    # Save card popularity nodes to trend history
-                    nodes_list = r.get("nodes") or []
-                    for n in nodes_list:
-                        card_name = n.get("name")
-                        popularity = n.get("radius") or 0.0
-
-                        if card_name:
-                            conn.execute("""
-                                INSERT INTO card_popularity_history (source_id, class, archetype, card_name, popularity, recorded_at)
-                                VALUES (?, ?, ?, ?, ?, ?)
-                                ON CONFLICT(source_id, class, archetype, card_name, recorded_at) DO UPDATE SET
-                                    popularity = excluded.popularity
-                            """, (source_id, cls, arch, card_name, popularity, recorded_date))
-
-            # Source: any card stats (HSReplay, Arena, etc.)
-            elif source_id.startswith("hsreplay_cards_") or source_id == "hsreplay_arena_cards_advanced":
-                cards_list = structured.get("cards") or []
-                recorded_date = fetched_at.split("T")[0]
-
-                for c in cards_list:
-                    card_name = c.get("name")
-                    pop = _parse_percent(c.get("deck_popularity") or c.get("avg_copies") or c.get("popularity"))
-                    if pop is None:
-                        pop = 0.0
-
-                    cls = c.get("cardClass") or "Neutral"
-                    cls = cls.replace("Demonhunter", "DemonHunter").replace("Deathknight", "DeathKnight")
-
-                    if card_name:
-                        if replay:
-                            existing = conn.execute(
-                                """SELECT popularity FROM card_popularity_history
-                                   WHERE source_id=? AND class=? AND archetype='Overall'
-                                     AND card_name=? AND recorded_at=?""",
-                                (source_id, cls, card_name, recorded_date),
-                            ).fetchone()
-                            if existing and existing[0] == pop:
-                                continue
-                        conn.execute("""
-                            INSERT INTO card_popularity_history (source_id, class, archetype, card_name, popularity, recorded_at)
-                            VALUES (?, ?, ?, ?, ?, ?)
-                            ON CONFLICT(source_id, class, archetype, card_name, recorded_at) DO UPDATE SET
-                                popularity = excluded.popularity
-                            """, (source_id, cls, "Overall", card_name, pop, recorded_date))
-
-        logger.info(f"Successfully saved structured dataset for {source_id} to SQLite DB.")
-    except Exception as e:
-        logger.error(f"Error storing dataset {source_id} in SQLite database: {e}", exc_info=True)
-    finally:
-        conn.close()
+                # PostgreSQL rejects duplicate conflict keys in a single INSERT.
+                # Preserve input order and the original ID on a later correction.
+                key = (cls, card_name)
+                if len(pending) == 128 or key in keys:
+                    _write_card_batch(conn, pending)
+                    pending.clear()
+                    keys.clear()
+                pending.append((source_id, cls, "Overall", card_name, pop, recorded_date))
+                keys.add(key)
+                if replay:
+                    # The next replay check must see this repair, even for a repeated key.
+                    _write_card_batch(conn, pending)
+                    pending.clear()
+                    keys.clear()
+        if pending:
+            _write_card_batch(conn, pending)

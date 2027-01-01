@@ -66,11 +66,11 @@ def _start_run(*, mmr_percentile: str, time_range: str) -> int:
                 """
                 INSERT INTO bg_minion_refresh_runs
                   (source, mmr_percentile, time_range, started_at, state)
-                VALUES (?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?) RETURNING id
                 """,
                 (SOURCE, mmr_percentile, time_range, _now(), "running"),
             )
-            return int(cur.lastrowid)
+            return int(cur.fetchone()[0])
     finally:
         conn.close()
 
@@ -150,7 +150,7 @@ def _store_minions(
               (run_id, dbf_id, source, mmr_percentile, time_range, fetched_at,
                tavern_tier, impact, combat_winrate, popularity, games_with_minion,
                games_without_minion, avg_placement_with, avg_placement_without, raw_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
             """,
             (
                 run_id,
@@ -170,17 +170,22 @@ def _store_minions(
                 json.dumps(minion, ensure_ascii=False),
             ),
         )
-        snapshot_id = int(cur.lastrowid)
+        snapshot_id = int(cur.fetchone()[0])
         for round_row in minion.get("combat_rounds") or []:
             combat_round = round_row.get("combat_round")
             if combat_round is None:
                 continue
             conn.execute(
                 """
-                INSERT OR REPLACE INTO bg_minion_round_stats
+                INSERT INTO bg_minion_round_stats
                   (snapshot_id, combat_round, games_with_minion, games_without_minion,
                    avg_placement_with, avg_placement_without, impact, combat_winrate, wins, losses)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(snapshot_id, combat_round) DO UPDATE SET
+                    games_with_minion=excluded.games_with_minion, games_without_minion=excluded.games_without_minion,
+                    avg_placement_with=excluded.avg_placement_with, avg_placement_without=excluded.avg_placement_without,
+                    impact=excluded.impact, combat_winrate=excluded.combat_winrate,
+                    wins=excluded.wins, losses=excluded.losses
                 """,
                 (
                     snapshot_id,
@@ -332,8 +337,8 @@ def _published_catalog() -> dict[str, Any]:
             SELECT r.minions_total, r.minions_ok, r.completed_at, r.mmr_percentile,
                    r.time_range, COUNT(*) AS n, COUNT(m.dbf_id) AS names,
                    MIN(s.fetched_at) AS first_at, MAX(s.fetched_at) AS last_at,
-                   SUM(s.source = r.source AND s.time_range = r.time_range
-                       AND s.mmr_percentile = r.mmr_percentile) AS matching,
+                   SUM(CASE WHEN s.source = r.source AND s.time_range = r.time_range
+                       AND s.mmr_percentile = r.mmr_percentile THEN 1 ELSE 0 END) AS matching,
                    SUM(CASE WHEN typeof(s.games_with_minion) = 'integer'
                        AND s.games_with_minion >= 0 AND s.combat_winrate BETWEEN 0 AND 100
                        AND s.popularity BETWEEN 0 AND 100 THEN 1 ELSE 0 END) AS with_stats
@@ -376,6 +381,7 @@ def list_minion_snapshots(
     init_db()
     conn = get_db_connection()
     try:
+        conn.execute("BEGIN")
         where = [_current_snapshot_where()]
         params: list[Any] = [SOURCE]
         if q:
@@ -401,7 +407,7 @@ def list_minion_snapshots(
                 FROM bg_minion_snapshots s
                 JOIN bg_minions m ON m.dbf_id = s.dbf_id
                 WHERE {where_sql}
-                ORDER BY s.popularity DESC, s.games_with_minion DESC
+                ORDER BY s.popularity DESC NULLS LAST, s.games_with_minion DESC NULLS LAST, s.id ASC
                 LIMIT ? OFFSET ?
                 """,
                 [*params, limit, offset],
@@ -462,6 +468,7 @@ def get_minion_history(dbf_id: int, *, limit: int = 120) -> dict[str, Any] | Non
     init_db()
     conn = get_db_connection()
     try:
+        conn.execute("BEGIN")
         minion = conn.execute("SELECT * FROM bg_minions WHERE dbf_id = ?", (dbf_id,)).fetchone()
         if not minion:
             return None

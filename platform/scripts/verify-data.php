@@ -10,7 +10,9 @@ require_once __DIR__ . '/catalog-jobs.php';
 const PLATFORM_DIR = __DIR__ . '/..';
 const CATALOG_CONFIG = '/etc/api-kolodahearthstone/panel-config.php';
 const ANALYTICS_DB = '/srv/hs-data-api/data/hs_parses.db';
-const PRIVATE_ANALYTICS_TABLES = ['api_tokens', 'api_token_usage_monthly'];
+const PRIVATE_ANALYTICS_TABLES = [
+    'api_tokens', 'api_token_usage_monthly', 'retired_decks', 'archetype_snapshot_metadata',
+];
 
 function runProcess(array $command, string $stdin = ''): string
 {
@@ -398,7 +400,7 @@ function compareSqliteCounts(?array $deckPlan = null): array
     return [$mismatches, $warnings, $sourceTotal, $targetTotal, count($tables)];
 }
 
-function verifyPrimaryKeys(PDO $mysql): array
+function verifyPrimaryKeys(PDO $mysql, bool $native = false): array
 {
     $mismatches = [];
     $sourceKeys = $mysql->query(
@@ -417,6 +419,9 @@ function verifyPrimaryKeys(PDO $mysql): array
         }
     }
 
+    if ($native) {
+        return $mismatches;
+    }
     $sqliteTables = analyticsSourceTables();
     foreach ($sqliteTables as $table) {
         $sourceHasKey = (int)sqliteScalar(
@@ -461,9 +466,27 @@ try {
     [$catalogMismatches, $warnings, $catalogSource, $catalogTarget, $catalogTables] = compareSchemaCounts(
         $mysql, versionWatermark($argv),
     );
-    [$analyticsMismatches, $analyticsWarnings, $analyticsSource, $analyticsTarget, $analyticsTables] = compareSqliteCounts(analyticsDeckPlan($argv));
-    $warnings = array_merge($warnings, $analyticsWarnings);
-    $keyMismatches = verifyPrimaryKeys($mysql);
+    $native = targetScalar('SELECT EXISTS(SELECT FROM product.cutover);') === 't';
+    if ($native) {
+        $analyticsMismatches = [];
+        foreach (incrementalAnalyticsTables() as $name) {
+            $table = safeIdentifier($name);
+            $verified = targetScalar("SELECT EXISTS (
+                SELECT FROM information_schema.view_table_usage
+                WHERE view_schema = 'analytics' AND view_name = '$name'
+                  AND table_schema = 'product' AND table_name = '$name'
+            ) AND EXISTS (
+                SELECT FROM pg_constraint WHERE conrelid='product.$table'::regclass AND contype='p'
+            );");
+            if ($verified !== 't') {
+                $analyticsMismatches[] = "Unverified product projection $name";
+            }
+        }
+    } else {
+        [$analyticsMismatches, $analyticsWarnings, $analyticsSource, $analyticsTarget, $analyticsTables] = compareSqliteCounts(analyticsDeckPlan($argv));
+        $warnings = array_merge($warnings, $analyticsWarnings);
+    }
+    $keyMismatches = verifyPrimaryKeys($mysql, $native);
 
     $jsonTypeErrors = (int)targetScalar(
         "SELECT COUNT(*) FROM information_schema.columns " .
@@ -492,7 +515,11 @@ try {
     $errors = array_merge($errors, $rawErrors);
 
     printf("Catalog: %d tables, %d/%d rows\n", $catalogTables, $catalogTarget, $catalogSource);
-    printf("Analytics: %d tables, %d/%d rows\n", $analyticsTables, $analyticsTarget, $analyticsSource);
+    if ($native) {
+        echo "Analytics: native PostgreSQL views", PHP_EOL;
+    } else {
+        printf("Analytics: %d tables, %d/%d rows\n", $analyticsTables, $analyticsTarget, $analyticsSource);
+    }
     printf("Unified card catalogue: %d rows\n", $hubRows);
     printf("Raw parser datasets: %d/%d sources\n", $rawSources, $datasetFiles);
     foreach ($warnings as $warning) {

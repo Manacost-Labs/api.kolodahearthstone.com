@@ -85,7 +85,7 @@ def telemetry_overlay(runtime: str) -> str:
 
 
 def shadow_overlay(runtime: str, reviewed: str) -> str:
-    start = "    $radarSql = runProcess("
+    start = "    $radarSql = "
     fragment = function_block(reviewed, start, "    $mergeOutput = runProcess(")
     if runtime.count("\nCOMMIT;\n") != 1:
         raise ValueError("Shadow merge transaction differs")

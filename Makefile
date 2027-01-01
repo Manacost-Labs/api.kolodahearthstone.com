@@ -62,6 +62,10 @@ platform-check:
 # Needs docker: applies every migration to a throwaway PostgreSQL twice, then
 # checks statistics retention, catalogue synchronization, the media index and the
 # access of the API to the Phoenix meta tables.
+.PHONY: product-postgres-check
+product-postgres-check:
+	PYTHON_ENV=test $(PYTHON) platform/tests/product-postgres.test.py
+
 platform-migrations-check:
 	platform/tests/migrations-idempotency.sh
 	python3 platform/tests/statistics-retention.test.py

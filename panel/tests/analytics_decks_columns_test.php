@@ -22,14 +22,14 @@ function t_same($expected, $actual, string $message): void
 function t_seed(string $path, array $query, array $payload): void
 {
     $url = 'http://127.0.0.1:9' . $path . ($query ? '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986) : '');
-    file_put_contents(analytics_cache_directory() . '/' . hash('sha256', $url) . '.json', json_encode($payload));
+    file_put_contents(analytics_cache_directory() . '/' . hash('sha256', 'decks-v2:' . $url) . '.json', json_encode($payload));
 }
 
 // «Колоды»: the columns are those of the whole filtered result, never of one page (E25, #242).
-const DECK_SOURCES = ['hearthstone_decks', 'metastats_decks', 'vicious_syndicate_radars'];
+const DECK_SOURCES = ['vicious_syndicate_radars'];
 function decks_row(string $id, array $extra = []): array
 {
-    return $extra + ['id' => $id, 'archetype' => 'Deck ' . $id, 'class' => 'MAGE', 'format' => 'standard', 'score' => '7-4', 'source_id' => 'hearthstone_decks', 'deck_code' => 'AAE' . $id];
+    return $extra + ['id' => $id, 'archetype' => 'Deck ' . $id, 'class' => 'MAGE', 'format' => 'standard', 'score' => '7-4', 'source_id' => 'vicious_syndicate_radars', 'deck_code' => 'AAE' . $id];
 }
 /** One page of the answer; `$total` is meta.count of the whole filtered result. */
 function decks_page(array $filters, int $limit, int $offset, array $rows, int $total): void
@@ -53,7 +53,7 @@ $all = ['archetype', 'class_label', 'format_label', 'score', 'win_rate', 'source
 // Two pages with different rows (the first without a win rate) have the same columns.
 decks_page([], 25, 0, [decks_row('1'), decks_row('2')], 100);
 decks_page([], 25, 25, [decks_row('3', ['win_rate' => 54.2])], 100);
-decks_checks([], ['hearthstone_decks' => 60, 'metastats_decks' => 40], 40);
+decks_checks([], ['vicious_syndicate_radars' => 60, 'hsguru_decks' => 40], 40);
 $first = analytics_module_response('decks', ['limit' => 25, 'offset' => 0]);
 $second = analytics_module_response('decks', ['limit' => 25, 'offset' => 25]);
 t_same($all, $keys($first), 'decks: the whole result has a win rate, the full set on page 1');
@@ -63,26 +63,18 @@ t_same('Победы–поражения', $labels($first)['score'] ?? null, 'd
 // A column empty across the whole filtered result is dropped, on every page.
 decks_page(['class_name' => 'Mage'], 25, 0, [decks_row('1', ['win_rate' => 55.0])], 50);
 decks_page(['class_name' => 'Mage'], 25, 25, [decks_row('2')], 50);
-decks_checks(['class_name' => 'Mage'], ['hearthstone_decks' => 50], 0);
+decks_checks(['class_name' => 'Mage'], ['vicious_syndicate_radars' => 50], 0);
 $noRate = ['archetype', 'class_label', 'format_label', 'score', 'source_label', 'added_at', 'url', 'deck_code'];
 t_same($noRate, $keys(analytics_module_response('decks', ['class_name' => 'Mage', 'limit' => 25, 'offset' => 0])), 'decks: no win rate in the whole result (page 1 row has one: the result decides)');
 t_same($noRate, $keys(analytics_module_response('decks', ['class_name' => 'Mage', 'limit' => 25, 'offset' => 25])), 'decks: the same on page 2');
 
-// Only MetaStats has rows in the filter: no format, no link; the win rate follows the rows.
-decks_page(['q' => 'zoo'], 25, 0, [decks_row('1', ['source_id' => 'metastats_decks'])], 7);
-decks_checks(['q' => 'zoo'], ['metastats_decks' => 7], 7);
-t_same(['archetype', 'class_label', 'score', 'win_rate', 'source_label', 'added_at', 'deck_code'], $keys(analytics_module_response('decks', ['q' => 'zoo', 'limit' => 25, 'offset' => 0])), 'decks: only MetaStats in the filter');
+// An explicit Radar selection never probes retired libraries.
+decks_page(['source_id' => 'vicious_syndicate_radars'], 25, 0, [decks_row('1')], 30);
+t_same($noRate, $keys(analytics_module_response('decks', ['source_id' => 'vicious_syndicate_radars', 'limit' => 25, 'offset' => 0])), 'decks: library rule alone, no extra request');
 
-// A library chosen in the filter: its own rule; the win rate is checked in that library.
-decks_page(['source_id' => 'metastats_decks'], 25, 0, [decks_row('1')], 30);
-decks_checks([], [], 0, 'metastats_decks');
-t_same(['archetype', 'class_label', 'score', 'source_label', 'added_at', 'deck_code'], $keys(analytics_module_response('decks', ['source_id' => 'metastats_decks', 'limit' => 25, 'offset' => 0])), 'decks: library MetaStats without any win rate');
-decks_page(['source_id' => 'hearthstone_decks'], 25, 0, [decks_row('1')], 30);
-t_same(['archetype', 'class_label', 'format_label', 'score', 'source_label', 'added_at', 'url', 'deck_code'], $keys(analytics_module_response('decks', ['source_id' => 'hearthstone_decks', 'limit' => 25, 'offset' => 0])), 'decks: library rule alone, no extra request');
-
-// Rows of another library (the three do not cover the total) fill every column.
+// Rows of another library (known libraries do not cover the total) fill every column.
 decks_page(['format_name' => 'wild'], 25, 0, [decks_row('1')], 20);
-decks_checks(['format_name' => 'wild'], ['metastats_decks' => 5], 5);
+decks_checks(['format_name' => 'wild'], ['hsguru_decks' => 5], 5);
 t_same($all, $keys(analytics_module_response('decks', ['format_name' => 'wild', 'limit' => 25, 'offset' => 0])), 'decks: other libraries keep every column');
 
 // A failed check keeps the column; no rows keep the header.
@@ -94,7 +86,7 @@ t_same($all, $keys(analytics_module_response('decks', ['q' => 'none', 'limit' =>
 // An answer without meta.count is a failed check, not zero rows: the column stays.
 decks_page(['q' => 'nocount'], 25, 0, [decks_row('1')], 9);
 foreach (DECK_SOURCES as $library) {
-    t_seed('/v1/constructed/decks', ['q' => 'nocount', 'source_id' => $library, 'limit' => 1, 'offset' => 0], ['data' => [], 'meta' => ['count' => $library === 'hearthstone_decks' ? 5 : ($library === 'metastats_decks' ? 4 : 0)]]);
+    t_seed('/v1/constructed/decks', ['q' => 'nocount', 'source_id' => $library, 'limit' => 1, 'offset' => 0], ['data' => [], 'meta' => ['count' => $library === 'vicious_syndicate_radars' ? 5 : ($library === 'hsguru_decks' ? 4 : 0)]]);
 }
 t_seed('/v1/constructed/decks', ['q' => 'nocount', 'min_win_rate' => 0, 'limit' => 1, 'offset' => 0], ['data' => []]);
 t_same($all, $keys(analytics_module_response('decks', ['q' => 'nocount', 'limit' => 25, 'offset' => 0])), 'decks: no meta.count, the win rate stays');
@@ -102,7 +94,7 @@ t_same($all, $keys(analytics_module_response('decks', ['q' => 'nocount', 'limit'
 // A failed check is not retried for 60 s: the answer that appears later is not used until the flag expires.
 decks_page(['q' => 'outage'], 25, 0, [decks_row('1')], 9);
 t_same($all, $keys(analytics_module_response('decks', ['q' => 'outage', 'limit' => 25, 'offset' => 0])), 'decks: the outage keeps the full set');
-decks_checks(['q' => 'outage'], ['hearthstone_decks' => 9], 0);
+decks_checks(['q' => 'outage'], ['vicious_syndicate_radars' => 9], 0);
 t_same($all, $keys(analytics_module_response('decks', ['q' => 'outage', 'limit' => 25, 'offset' => 0])), 'decks: the failed check is remembered');
 foreach (glob(analytics_cache_directory() . '/probe-failed-*.flag') ?: [] as $flag) {
     touch($flag, time() - 120);
@@ -111,7 +103,7 @@ t_same($noRate, $keys(analytics_module_response('decks', ['q' => 'outage', 'limi
 
 // An empty result makes no check at all, even where one would drop columns.
 decks_page(['q' => 'empty'], 25, 0, [], 0);
-decks_checks(['q' => 'empty'], ['hearthstone_decks' => 5], 0);
+decks_checks(['q' => 'empty'], ['vicious_syndicate_radars' => 5], 0);
 t_same($all, $keys(analytics_module_response('decks', ['q' => 'empty', 'limit' => 25, 'offset' => 0])), 'decks: no rows, no check, the full header');
 
 // A slow answer costs at most about 2 s (the shared timeout is 10 s).
@@ -122,7 +114,7 @@ usleep(500000);
 putenv('HS_DATA_API_INTERNAL_URL=http://127.0.0.1:19091');
 $startedAt = microtime(true);
 try {
-    analytics_deck_filtered_count(['q' => 'slow'], ['source_id' => 'metastats_decks'], 120);
+    analytics_deck_filtered_count(['q' => 'slow'], ['source_id' => 'hsguru_decks'], 120);
     $failed = false;
 } catch (RuntimeException $exception) {
     $failed = true;

@@ -12,8 +12,10 @@ from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
+from ..db import RETIRED_DECK_SOURCES
 from ..hsreplay_run_detail import read_run
 from ..source_state import SourceState
+from ..read_snapshot import read_connection, snapshot_read
 
 
 class RepositoryUnavailable(RuntimeError):
@@ -139,7 +141,7 @@ class PostgresGraphQLRepository:
         try:
             pool = await self._get_pool()
             async with (
-                pool.connection() as connection,
+                read_connection(pool) as connection,
                 connection.cursor() as cursor,
             ):
                 await cursor.execute(query, params or {})
@@ -160,8 +162,10 @@ class PostgresGraphQLRepository:
             pool = await self._get_pool()
             async with (
                 pool.connection() as connection,
+                connection.transaction(),
                 connection.cursor() as cursor,
             ):
+                await cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
                 await cursor.execute(count_query, params)
                 count_row = await cursor.fetchone()
                 await cursor.execute(rows_query, params)
@@ -726,7 +730,10 @@ class PostgresGraphQLRepository:
                     "after_tier_null": after[0],
                     "after_tier": after[1],
                     "after_impact_null": after[2],
-                    "after_impact": after[3],
+                    # Bind text so PostgreSQL infers real or double precision
+                    # from the matching sort key. A Python float would force
+                    # float8 and move the boundary of existing float4 cursors.
+                    "after_impact": str(after[3]),
                     "after_dbf": after[4],
                     "after_mmr": after[5],
                     "after_time": after[6],
@@ -762,7 +769,7 @@ class PostgresGraphQLRepository:
         try:
             pool = await self._get_pool()
             async with (
-                pool.connection() as connection,
+                read_connection(pool) as connection,
                 connection.cursor() as cursor,
             ):
                 await cursor.execute(query, params)
@@ -804,6 +811,7 @@ class PostgresGraphQLRepository:
         )
         return {int(row["dbf"]): dict(row) for row in rows}
 
+    @snapshot_read
     async def battleground_minion_stats(
         self, *, dbf_id: int, mmr_percentile: str, time_range: str, composition_id: int
     ) -> dict[str, Any] | None:
@@ -845,6 +853,7 @@ class PostgresGraphQLRepository:
         out["position_compositions"] = [int(row["composition_id"]) for row in compositions]
         return out
 
+    @snapshot_read
     async def hsguru_statistics(
         self,
         *,
@@ -906,6 +915,7 @@ class PostgresGraphQLRepository:
         )
         return {"target": dict(target), "snapshot": dict(snapshot), "rows": rows}
 
+    @snapshot_read
     async def hsreplay_mulligan(
         self,
         *,
@@ -1024,6 +1034,7 @@ class PostgresGraphQLRepository:
         converted = re.sub(r"(?<![:\w]):([a-z_][a-z0-9_]*)", r"%(\1)s", query)
         return await self._fetch_all(converted, params)
 
+    @snapshot_read
     async def hsreplay_card_choices(
         self, *, card_id: str, format_name: str, rank: str
     ) -> dict[str, Any]:
@@ -1359,7 +1370,7 @@ class PostgresGraphQLRepository:
         try:
             pool = await self._get_pool()
             async with (
-                pool.connection() as connection,
+                read_connection(pool) as connection,
                 connection.cursor() as cursor,
             ):
                 await cursor.execute(
@@ -1387,7 +1398,12 @@ class PostgresGraphQLRepository:
                         ON attribute.attrelid = relation.oid
                        AND attribute.attnum = key_column.attribute_number
                      WHERE constraint_record.contype = 'p'
-                       AND namespace.nspname = %(schema)s
+                       AND namespace.nspname = CASE
+                             WHEN %(schema)s = 'analytics' AND EXISTS (
+                               SELECT 1 FROM pg_catalog.pg_class v
+                               JOIN pg_catalog.pg_namespace n ON n.oid = v.relnamespace
+                               WHERE n.nspname = 'analytics' AND v.relname = %(table)s AND v.relkind = 'v'
+                             ) THEN 'product' ELSE %(schema)s END
                        AND relation.relname = %(table)s
                     """,
                     {"schema": schema_name, "table": table_name},
@@ -1470,7 +1486,9 @@ class PostgresGraphQLRepository:
                    COALESCE(primary_keys.keys, '[]'::jsonb) AS primary_key
               FROM information_schema.tables AS tables
               LEFT JOIN pg_catalog.pg_namespace AS namespaces
-                ON namespaces.nspname = tables.table_schema
+                ON namespaces.nspname = CASE
+                    WHEN tables.table_schema = 'analytics' AND tables.table_type = 'VIEW'
+                    THEN 'product' ELSE tables.table_schema END
               LEFT JOIN pg_catalog.pg_class AS classes
                 ON classes.relnamespace = namespaces.oid
                AND classes.relname = tables.table_name
@@ -1503,6 +1521,18 @@ class PostgresGraphQLRepository:
         result = await self._fetch_page(
             count_query=count_query, rows_query=rows_query, params=params
         )
+        # The hot table's reltuples omit archived days. Estimate the entire
+        # logical view without reading its 17M+ observations or exposing storage.
+        for item in result.items[:limit]:
+            if (
+                item["collection"] == "analytics.card_popularity_history"
+                and item["table_type"] == "VIEW"
+            ):
+                plan = await self._fetch_one(
+                    "EXPLAIN (FORMAT JSON) SELECT * FROM analytics.card_popularity_history"
+                )
+                if plan:
+                    item["estimated_row_count"] = int(plan["QUERY PLAN"][0]["Plan"]["Plan Rows"])
         return self._keyset_result(
             result,
             limit=limit,
@@ -1557,9 +1587,33 @@ class PostgresGraphQLRepository:
         table_identifier = sql.Identifier(schema_name, table_name)
         predicate = sql.SQL("TRUE")
         params: dict[str, Any] = {"limit": limit + 1, "offset": offset}
+        history_by_id = (
+            (schema_name, table_name) == ("analytics", "card_popularity_history")
+            and _table_type == "VIEW"
+            and not filters
+            and sort_field == "id"
+            and primary_key == ["id"]
+        )
+        # Push text equality through both branches of the history view before
+        # expanding monthly arrays. JSON containment still handles nulls and numbers.
+        if (schema_name, table_name) == ("analytics", "card_popularity_history"):
+            filters = filters.copy()
+            for field in ("card_name", "source_id", "class", "archetype", "recorded_at"):
+                if isinstance(filters.get(field), str):
+                    key = f"history_{field}"
+                    predicate = sql.SQL("({}) AND {} = {}").format(
+                        predicate, sql.Identifier(field), sql.Placeholder(key)
+                    )
+                    params[key] = filters.pop(field)
         if filters:
-            predicate = sql.SQL("to_jsonb(source_row) @> %(filters)s::jsonb")
+            predicate = sql.SQL("({}) AND to_jsonb(source_row) @> %(filters)s::jsonb").format(
+                predicate
+            )
             params["filters"] = json.dumps(filters, ensure_ascii=False)
+        if (schema_name, table_name) == ("analytics", "decks"):
+            predicate = sql.SQL("({}) AND source_id <> ALL(%(excluded_sources)s)").format(predicate)
+            params["excluded_sources"] = list(RETIRED_DECK_SOURCES)
+        count_predicate = predicate
         selected_identifiers = sql.SQL(", ").join(
             sql.Identifier(field) for field in selected_fields
         )
@@ -1610,12 +1664,38 @@ class PostgresGraphQLRepository:
             "SELECT count(*)::bigint AS total FROM {} AS source_row WHERE {}"
         ).format(
             table_identifier,
-            (
-                sql.SQL("to_jsonb(source_row) @> %(filters)s::jsonb")
-                if filters
-                else sql.SQL("TRUE")
-            ),
+            count_predicate,
         )
+        # Older mirrors and imports lack the directory. Use the same generic
+        # query for them and for all non-ID orders and filtered requests.
+        if history_by_id:
+            if type(params["offset"]) is not int or not 0 <= params["offset"] <= 100_000:
+                raise RepositoryValidationError("after is not a valid history cursor")
+            boundary = params.get("after_sort")
+            if cursor_mode == "keyset" and (
+                type(boundary) is not int
+                or type(params["after_key_0"]) is not int
+                or not -(2**63) <= boundary < 2**63
+                or boundary != params["after_key_0"]
+            ):
+                raise RepositoryValidationError("after is not a valid history cursor")
+            support = await self._fetch_one(
+                "SELECT to_regprocedure('analytics.card_history_page(bigint,boolean,integer,integer)')"
+                " IS NOT NULL AND to_regprocedure('analytics.card_history_size()')"
+                " IS NOT NULL AS ready"
+            )
+            if support and support["ready"]:
+                count_query = sql.SQL("SELECT analytics.card_history_size() AS total")
+                table_identifier = sql.SQL(
+                    "analytics.card_history_page(%(boundary)s::bigint, %(backwards)s,"
+                    " %(limit)s::integer, %(page_offset)s::integer)"
+                )
+                params.update(
+                    boundary=boundary, backwards=descending,
+                    page_offset=params["offset"], offset=0,
+                )
+                # The function already applied both cursor and offset.
+                predicate = sql.SQL("TRUE")
         cursor_fields = [sort_field, *primary_key]
         cursor_identifiers = sql.SQL(", ").join(
             sql.Identifier(field) for field in cursor_fields

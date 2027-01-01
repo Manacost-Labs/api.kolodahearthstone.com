@@ -17,7 +17,7 @@ LOCK_DIR = Path('/run/hs-data-platform-sync')
 LOCK_WAIT_SECONDS = 900
 RUN_TIMEOUT = {'import': 1200, 'shadow': 1800, 'catch-up': 10800, 'compact': 3600}
 STEPS = {
-    'import': [['import-datasets.php'], ['import-statistics.php'], ['import-bg-matches.py'],
+    'import': [['import-datasets.php', '--with-statistics'], ['import-bg-matches.py'],
                ['index-media-assets.php'], ['statistics-retention.py', 'thin']],
     'shadow': [['sync-shadow.php']],
     # Manual only: the shadow sync after a long outage (OPERATIONS.md).

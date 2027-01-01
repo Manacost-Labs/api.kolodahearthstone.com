@@ -6,8 +6,6 @@ require_once __DIR__ . '/sync-context.php';
 
 require __DIR__ . '/statistics-normalizer.php';
 
-const STATISTICS_PLATFORM_DIR = __DIR__ . '/..';
-const STATISTICS_DATASET_DIR = '/srv/hs-data-api/data/datasets';
 const STATISTICS_CARDS_INDEX = '/srv/hs-data-api/data/hearthstonejson.cards.ruRU.json';
 
 function statistics_log(string $level, string $event, string $runId, array $context = []): void
@@ -24,55 +22,11 @@ function statistics_log(string $level, string $event, string $runId, array $cont
     );
 }
 
-function statistics_open_target(): array
-{
-    $composeDir = STATISTICS_PLATFORM_DIR . '/postgres';
-    $process = proc_open(
-        [
-            '/usr/bin/sudo', '-n', 'docker', 'compose',
-            '--project-directory', $composeDir,
-            '-f', $composeDir . '/docker-compose.yml',
-            'exec', '-e', 'PGAPPNAME=' . syncApplicationName(), '-T', 'postgres', 'sh', '-eu', '-c',
-            'psql -X -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d hs_data',
-        ],
-        [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
-        $pipes,
-        null,
-        null,
-        ['bypass_shell' => true]
-    );
-    if (!is_resource($process)) {
-        throw new RuntimeException('Unable to start PostgreSQL statistics import process');
-    }
-    return [$process, $pipes];
-}
-
 function statistics_write_csv($stream, array $row): void
 {
     if (fputcsv($stream, $row, ',', '"', '') === false) {
         throw new RuntimeException('Unable to write statistics CSV row');
     }
-}
-
-function statistics_dataset_files(): array
-{
-    $paths = glob(STATISTICS_DATASET_DIR . '/*.json') ?: [];
-    $selected = [];
-    foreach ($paths as $path) {
-        $sourceId = pathinfo($path, PATHINFO_FILENAME);
-        if ($sourceId === 'hsguru_meta_matrix'
-            || $sourceId === 'hsreplay_battlegrounds_heroes'
-            || $sourceId === 'hsreplay_battlegrounds_hero_details'
-            || $sourceId === 'hsreplay_arena_cards_advanced'
-            || str_starts_with($sourceId, 'firestone_bg_')
-            || strpos($sourceId, 'firestone_arena_cards_') === 0
-            || preg_match('/^hsreplay_cards_(?:wild_)?(?:platinum|diamond|diamond_4_1|legend)_/', $sourceId)
-        ) {
-            $selected[] = $path;
-        }
-    }
-    sort($selected, SORT_STRING);
-    return $selected;
 }
 
 function statistics_cards_index(): array
@@ -146,7 +100,7 @@ function statistics_fetch_firestone_heroes(int $percentile, array $cards): array
         'source_id' => 'firestone_bg_heroes_mmr_' . $percentile,
         'version' => hash('sha256', $body),
         'payload' => [
-            'fetched_at' => $raw['lastUpdateDate'] ?? gmdate(DATE_ATOM),
+            'fetched_at' => $raw['lastUpdateDate'] ?? null,
             'data' => ['structured' => [
                 'type' => 'bg_heroes',
                 'heroes' => $heroes,
@@ -215,42 +169,16 @@ function statistics_emit_snapshot($snapshotStream, $rowStream, array $snapshot):
     return [1, $rowCount];
 }
 
-$runId = bin2hex(random_bytes(8));
-$snapshotCsv = tmpfile();
-$rowCsv = tmpfile();
-if ($snapshotCsv === false || $rowCsv === false) {
-    statistics_log('error', 'statistics_import_failed', $runId, ['error_code' => 'temporary_file_failed']);
-    exit(1);
+// A manual statistics import must use the same transaction as the raw import.
+if (realpath($_SERVER['SCRIPT_FILENAME']) === __FILE__) {
+    $argv[] = '--with-statistics';
+    require __DIR__ . '/import-datasets.php';
+    return;
 }
 
-try {
-    $snapshotCount = 0;
-    $rowCount = 0;
-    $sourceCount = 0;
-    statistics_log('info', 'statistics_import_started', $runId);
-
-    $cards = statistics_cards_index();
-    $normalizedSources = [];
-    foreach (statistics_dataset_files() as $path) {
-        $body = file_get_contents($path);
-        if (!is_string($body)) {
-            throw new RuntimeException('Unable to read ' . basename($path));
-        }
-        $payload = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
-        $sourceId = pathinfo($path, PATHINFO_FILENAME);
-        $version = statistics_text($payload['dataset_version'] ?? null) ?? hash('sha256', $body);
-        $snapshots = normalize_statistics_dataset($sourceId, $version, $payload, $cards);
-        if ($snapshots !== []) {
-            $sourceCount++;
-            $normalizedSources[$sourceId] = true;
-        }
-        foreach ($snapshots as $snapshot) {
-            [$snapshotsAdded, $rowsAdded] = statistics_emit_snapshot($snapshotCsv, $rowCsv, $snapshot);
-            $snapshotCount += $snapshotsAdded;
-            $rowCount += $rowsAdded;
-        }
-    }
-
+function statistics_finish($input, $snapshotCsv, $rowCsv, array $cards, array $normalizedSources,
+                           int $snapshotCount, int $rowCount, string $runId): void
+{
     foreach ([100, 50, 25, 10, 1] as $percentile) {
         $sourceId = 'firestone_bg_heroes_mmr_' . $percentile;
         if (isset($normalizedSources[$sourceId])) {
@@ -264,7 +192,7 @@ try {
                 $snapshotCount += $snapshotsAdded;
                 $rowCount += $rowsAdded;
             }
-            $sourceCount++;
+
         } catch (Throwable $exception) {
             statistics_log('warning', 'statistics_source_skipped', $runId, [
                 'source_id' => $sourceId,
@@ -279,9 +207,7 @@ try {
 
     rewind($snapshotCsv);
     rewind($rowCsv);
-    [$process, $pipes] = statistics_open_target();
-    fwrite($pipes[0], <<<'SQL'
-BEGIN;
+    fwrite($input, <<<'SQL'
 CREATE TEMP TABLE statistics_snapshot_import (
     snapshot_key text,
     source_id text,
@@ -301,10 +227,10 @@ CREATE TEMP TABLE statistics_snapshot_import (
 COPY statistics_snapshot_import FROM STDIN WITH (FORMAT csv);
 SQL
     );
-    fwrite($pipes[0], PHP_EOL);
-    stream_copy_to_stream($snapshotCsv, $pipes[0]);
-    fwrite($pipes[0], "\\.\n");
-    fwrite($pipes[0], <<<'SQL'
+    fwrite($input, PHP_EOL);
+    stream_copy_to_stream($snapshotCsv, $input);
+    fwrite($input, "\\.\n");
+    fwrite($input, <<<'SQL'
 CREATE TEMP TABLE statistics_row_import (
     snapshot_key text,
     entity_key text,
@@ -328,10 +254,10 @@ CREATE TEMP TABLE statistics_row_import (
 COPY statistics_row_import FROM STDIN WITH (FORMAT csv);
 SQL
     );
-    fwrite($pipes[0], PHP_EOL);
-    stream_copy_to_stream($rowCsv, $pipes[0]);
-    fwrite($pipes[0], "\\.\n");
-    fwrite($pipes[0], <<<'SQL'
+    fwrite($input, PHP_EOL);
+    stream_copy_to_stream($rowCsv, $input);
+    fwrite($input, "\\.\n");
+    fwrite($input, <<<'SQL'
 INSERT INTO analytics.game_stat_snapshots (
     snapshot_key, source_id, dataset_version, domain, entity_type,
     format_name, rank_range, period, mode, rating_bracket, patch,
@@ -454,33 +380,7 @@ SELECT jsonb_build_object(
     'rows_deleted', rows_deleted,
     'rows_deduplicated', (SELECT count(*) FROM statistics_row_import) - (SELECT count(*) FROM statistics_row_ready)
 ) FROM statistics_import_result;
-COMMIT;
 SQL
     );
-    fwrite($pipes[0], PHP_EOL);
-    fclose($pipes[0]);
-    $stdout = stream_get_contents($pipes[1]);
-    $stderr = stream_get_contents($pipes[2]);
-    fclose($pipes[1]);
-    fclose($pipes[2]);
-    $exitCode = proc_close($process);
-    if ($exitCode !== 0) {
-        throw new RuntimeException(trim((string)$stderr) ?: 'PostgreSQL statistics import failed');
-    }
-
-    $summary = json_decode(trim((string)$stdout), true, flags: JSON_THROW_ON_ERROR);
-    statistics_log('info', 'statistics_import_completed', $runId, array_merge([
-        'source_count' => $sourceCount,
-        'snapshot_count' => $snapshotCount,
-        'row_count' => $rowCount,
-    ], $summary));
-} catch (Throwable $exception) {
-    statistics_log('error', 'statistics_import_failed', $runId, [
-        'error_code' => 'import_failed',
-        'error_message' => $exception->getMessage(),
-    ]);
-    exit(1);
-} finally {
-    fclose($snapshotCsv);
-    fclose($rowCsv);
+    fwrite($input, PHP_EOL);
 }

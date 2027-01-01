@@ -1639,8 +1639,6 @@ async function selectDbSearch(btn) {
           <label style="display: block; font-size: 0.85rem; margin-bottom: 0.4rem; color: #aaa;">Источник:</label>
           <select id="db-search-source" style="width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 0.5rem; border-radius: 6px;">
             <option value="">Все источники</option>
-            <option value="hearthstone_decks">Hearthstone-Decks.net</option>
-            <option value="metastats_decks">MetaStats.net</option>
             <option value="vicious_syndicate_radars">Vicious Syndicate Radars</option>
           </select>
         </div>
@@ -1724,9 +1722,7 @@ async function performDbSearch() {
       
       // Determine source label
       let srcLabel = deck.source_id;
-      if (deck.source_id === "hearthstone_decks") srcLabel = "HS-Decks.net";
-      else if (deck.source_id === "metastats_decks") srcLabel = "MetaStats.net";
-      else if (deck.source_id === "vicious_syndicate_radars") srcLabel = "Vicious Syndicate";
+      if (deck.source_id === "vicious_syndicate_radars") srcLabel = "Vicious Syndicate";
       else if (deck.source_id === "hsreplay_arena_winning_decks") srcLabel = "HSReplay Arena";
 
       const hasCode = !!deck.deck_code;

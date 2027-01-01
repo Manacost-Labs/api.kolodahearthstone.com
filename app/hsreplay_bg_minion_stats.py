@@ -609,6 +609,7 @@ def _read(callback: Callable[[sqlite3.Connection], Any]) -> Any:
     init_db()
     conn = get_db_connection()
     try:
+        conn.execute("BEGIN")
         return callback(conn)
     finally:
         conn.close()

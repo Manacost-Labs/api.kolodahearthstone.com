@@ -368,9 +368,9 @@ These three PHP adapters are reachable only through the private
   `meta.stale` (older than the API's own threshold) reads «данные устарели», and
   «источник на резерве» is only for `meta.stale_cache` (the service did not answer
   and a saved copy is shown). «Данные на» is a `<Time>`. A paged table says its count once, in the pager («1–25 из 3 082»).
-- «Колоды» (`decks`, `analytics_deck_rows`): the deck libraries
-  (`hearthstone_decks`, `metastats_decks`, `vicious_syndicate_radars`) carry no
-  games, and only some have a win rate, a format or a link, so the columns are Колода, Класс
+- «Колоды» (`decks`, `analytics_deck_rows`) uses the Constructed deck list.
+  Hearthstone-Decks and MetaStats are excluded. Arena results remain separate.
+  Available columns include Колода, Класс
   (Russian), Формат (Стандарт / Вольный), «Победы–поражения» (`score`), Винрейт, Источник
   (the site: `site_name` from `/v1/sources`, cached 60 s; without it the
   dictionary of 8 sites by the id prefix), Добавлена, Ссылка and Код. The code
@@ -388,7 +388,7 @@ These three PHP adapters are reachable only through the private
   value is fine. `DataTable` hides nothing (a dash in the
   spend/volume columns of «Источники» is an answer). «Открыть» never breaks into
   letters and a date breaks only between the day and the time. The filter
-  «Источник» is an `enum` of the three libraries with site names
+  «Источник» accepts an empty selection or `vicious_syndicate_radars`
   (`optionLabels.source_id`). Module titles and descriptions in
   `analytics_module_registry()` are Russian (only site brands stay Latin;
   `analytics_model_test.php` checks it), and the `card` module shows the site

@@ -267,3 +267,16 @@ def test_concurrent_repair_cannot_create_two_success_receipts(saved):
     with ThreadPoolExecutor(max_workers=3) as executor:
         list(executor.map(lambda _: db.store_dataset_to_db(SOURCE, data), range(3)))
     assert receipt_count() == 1
+
+
+def test_receipt_write_failure_never_reports_synced(saved):
+    store, _, _ = saved
+    with closing(db.get_db_connection()) as conn, conn:
+        conn.execute("DELETE FROM fetch_log")
+        conn.execute("CREATE TRIGGER reject BEFORE INSERT ON fetch_log BEGIN SELECT RAISE(ABORT,'write failure'); END")
+    assert not reconcile(store).cache_synced
+    assert receipt_count() == 0
+    with closing(db.get_db_connection()) as conn:
+        conn.execute("DROP TRIGGER reject")
+    assert reconcile(store).cache_synced
+    assert receipt_count() == 1

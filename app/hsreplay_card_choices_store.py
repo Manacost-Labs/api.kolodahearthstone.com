@@ -225,7 +225,7 @@ def record_success(
                     target_id, card_id, dbf_id, format, rank, fetched_at, as_of,
                     rows_total, unidentified_rows, content_hash, source_url, backend,
                     request_credits
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
                 """,
                 (
                     target_id,
@@ -243,7 +243,7 @@ def record_success(
                     int(request_credits or 0),
                 ),
             )
-            snapshot_id = int(cursor.lastrowid or 0)
+            snapshot_id = int(cursor.fetchone()[0] or 0)
             conn.executemany(
                 f"""
                 INSERT INTO {ROWS} (
@@ -266,7 +266,7 @@ def record_success(
             f"""
             UPDATE {TARGETS} SET
                 state = ?, last_attempt_at = ?, last_success_at = ?,
-                last_changed_at = CASE WHEN ? THEN ? ELSE last_changed_at END,
+                last_changed_at = CASE WHEN ? = 1 THEN ? ELSE last_changed_at END,
                 consecutive_failures = 0, next_attempt_after = NULL,
                 latest_snapshot_id = ?, last_error = NULL
             WHERE id = ?
@@ -325,10 +325,10 @@ def start_run(conn: sqlite3.Connection, *, started_at: str) -> int:
     with conn:
         reconcile(conn, RUNS, started_at)
         cursor = conn.execute(
-            f"INSERT INTO {RUNS} (started_at, state) VALUES (?, 'running')",
+            f"INSERT INTO {RUNS} (started_at, state) VALUES (?, 'running') RETURNING id",
             (started_at,),
         )
-    return int(cursor.lastrowid or 0)
+        return int(cursor.fetchone()[0] or 0)
 
 
 def finish_run(

@@ -245,6 +245,9 @@ app.mount("/v1/mcp", mcp_app)
 
 @app.on_event("shutdown")
 async def close_graphql_database_pool() -> None:
+    from .product_db import close_product_pool
+
+    close_product_pool()
     await close_graphql_repository()
     await close_tiered_cache()
 
@@ -2819,7 +2822,7 @@ def db_archetype_mulligan(
         params: list[Any] = [snapshot["id"]]
         if display_only:
             query += " AND display_row = 1"
-        query += " ORDER BY hsreplay_rank ASC LIMIT ?"
+        query += " ORDER BY hsreplay_rank ASC NULLS FIRST, dbf_id LIMIT ?"
         params.append(limit)
         rows = [dict(row) for row in conn.execute(query, params).fetchall()]
         return {"snapshot": snapshot, "mulligan": rows}
@@ -2849,7 +2852,7 @@ def db_archetype_matchups(
                 """
                 SELECT * FROM archetype_matchups
                 WHERE snapshot_id = ? AND COALESCE(total_games, 0) >= ?
-                ORDER BY total_games DESC
+                ORDER BY total_games DESC NULLS LAST, opponent_archetype_id
                 LIMIT ?
                 """,
                 (snapshot["id"], min_games, limit),
@@ -2870,7 +2873,7 @@ def db_archetype_decks(
 ) -> dict:
     from .db import get_db_connection
     from .hsreplay_archetypes_db import (
-        get_archetype_deck_cards,
+        read_archetype_decks,
         get_latest_archetype_snapshot,
     )
 
@@ -2879,21 +2882,7 @@ def db_archetype_decks(
         raise HTTPException(status_code=404, detail="Archetype snapshot not found")
     conn = get_db_connection()
     try:
-        decks = [
-            dict(row)
-            for row in conn.execute(
-                """
-                SELECT * FROM archetype_decks
-                WHERE snapshot_id = ?
-                ORDER BY total_games DESC
-                LIMIT ?
-                """,
-                (snapshot["id"], limit),
-            ).fetchall()
-        ]
-        if include_cards:
-            for deck in decks:
-                deck["cards"] = get_archetype_deck_cards(int(deck["id"]))
+        decks = read_archetype_decks(conn, snapshot["id"], limit, include_cards)
         return {"snapshot": snapshot, "decks": decks}
     finally:
         conn.close()
@@ -2937,10 +2926,10 @@ def db_card_trends(
     class_name: str | None = Query(None, min_length=1, max_length=80),
     limit: int = Query(100, ge=1, le=500),
 ) -> dict:
-    from .db import get_db_connection
+    from .db import get_db_connection, history_relation
     conn = get_db_connection()
     try:
-        query = "SELECT * FROM card_popularity_history WHERE card_name = ?"
+        query = f"SELECT * FROM {history_relation(conn)} WHERE card_name = ?"
         params = [card_name]
         if source_id:
             query += " AND source_id = ?"
@@ -2949,7 +2938,7 @@ def db_card_trends(
             query += " AND class = ?"
             params.append(class_name)
 
-        query += " ORDER BY recorded_at ASC LIMIT ?"
+        query += " ORDER BY recorded_at ASC, id ASC LIMIT ?"
         params.append(limit)
 
         rows = conn.execute(query, params).fetchall()

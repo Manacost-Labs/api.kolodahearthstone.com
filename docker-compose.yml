@@ -18,6 +18,9 @@ services:
         required: false
       - path: ${HS_GRAPHQL_ENV_FILE:-/home/debian/server/secrets/hs-data-api/graphql.env}
         required: false
+      # API and scheduled Compose workers switch to the same parser database.
+      - path: ${HS_PRODUCT_ENV_FILE:-/etc/hs-data-api-product.env}
+        required: false
       - path: ${HS_META_LAB_ENV_FILE:-/etc/hs-data-api-meta-lab.env}
         required: false
       - path: ${HS_DECODO_ENV_FILE:-/home/debian/.config/hs-data-api/decodo.env}

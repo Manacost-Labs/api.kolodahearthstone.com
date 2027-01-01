@@ -41,7 +41,7 @@ from .archetype_translations import (
     save_cached_deck_code,
 )
 from .config import data_dir
-from .db import get_db_path
+from .db import get_db_connection, get_db_path, uses_postgres
 from .manacost_corpus import (
     get_corpus_stats,
     suggest_manacost_translations,
@@ -371,9 +371,10 @@ def _load_parses_db_deck_index() -> (
         db_file = get_db_path()
     except OSError:
         return {}, {}
-    if not db_file.is_file():
+    pg = uses_postgres()
+    if not pg and not db_file.is_file():
         return {}, {}
-    target_key = str(db_file.resolve())
+    target_key = "postgres" if pg else str(db_file.resolve())
     now = time.monotonic()
     with _PARSES_DB_LOCK:
         if (
@@ -400,7 +401,8 @@ def _load_parses_db_deck_index() -> (
         (
             """
             SELECT archetype, deck_code FROM decks
-            WHERE archetype IS NOT NULL
+            WHERE source_id NOT IN ('hearthstone_decks', 'metastats_decks')
+              AND archetype IS NOT NULL
               AND deck_code IS NOT NULL
               AND LENGTH(deck_code) >= 40
               AND COALESCE(format, '') != 'Arena'
@@ -430,13 +432,15 @@ def _load_parses_db_deck_index() -> (
     )
 
     try:
-        conn = sqlite3.connect(
+        conn = get_db_connection() if pg else sqlite3.connect(
             f"{db_file.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0
         )
         try:
-            conn.execute("PRAGMA query_only = ON")
+            conn.execute("BEGIN" if pg else "PRAGMA query_only = ON")
             for sql, src in queries:
                 try:
+                    if pg:
+                        sql = sql.replace("rowid DESC", "source_fetched_at DESC, deck_fingerprint")
                     for row in conn.execute(sql):
                         _add(row[0], row[1], src)
                 except sqlite3.Error:

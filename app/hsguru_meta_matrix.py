@@ -1604,38 +1604,44 @@ def _record_current_history(rows: list[dict[str, Any]], fetched_at: str) -> None
     conn = get_db_connection()
     try:
         with conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS hsguru_archetype_history (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    format TEXT NOT NULL,
-                    archetype TEXT NOT NULL,
-                    patch TEXT NOT NULL,
-                    rank TEXT NOT NULL,
-                    recorded_at TEXT NOT NULL,
-                    games INTEGER NOT NULL,
-                    winrate REAL,
-                    popularity_pct REAL,
-                    avg_turns REAL,
-                    avg_duration_minutes REAL,
-                    climbing_speed_stars_per_hour REAL,
-                    UNIQUE(format, archetype, patch, rank, recorded_at)
+            from .product_db import uses_postgres
+            if not uses_postgres():
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS hsguru_archetype_history (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        format TEXT NOT NULL,
+                        archetype TEXT NOT NULL,
+                        patch TEXT NOT NULL,
+                        rank TEXT NOT NULL,
+                        recorded_at TEXT NOT NULL,
+                        games INTEGER NOT NULL,
+                        winrate REAL,
+                        popularity_pct REAL,
+                        avg_turns REAL,
+                        avg_duration_minutes REAL,
+                        climbing_speed_stars_per_hour REAL,
+                        UNIQUE(format, archetype, patch, rank, recorded_at)
+                    )
+                    """
                 )
-                """
-            )
-            conn.execute(
-                """
-                CREATE INDEX IF NOT EXISTS idx_hsguru_archetype_history_lookup
-                ON hsguru_archetype_history(format, archetype, recorded_at DESC)
-                """
-            )
+                conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_hsguru_archetype_history_lookup
+                    ON hsguru_archetype_history(format, archetype, recorded_at DESC)
+                    """
+                )
             conn.executemany(
                 """
-                INSERT OR REPLACE INTO hsguru_archetype_history (
+                INSERT INTO hsguru_archetype_history (
                     format, archetype, patch, rank, recorded_at, games, winrate,
                     popularity_pct, avg_turns, avg_duration_minutes,
                     climbing_speed_stars_per_hour
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(format, archetype, patch, rank, recorded_at) DO UPDATE SET
+                    games=excluded.games, winrate=excluded.winrate, popularity_pct=excluded.popularity_pct,
+                    avg_turns=excluded.avg_turns, avg_duration_minutes=excluded.avg_duration_minutes,
+                    climbing_speed_stars_per_hour=excluded.climbing_speed_stars_per_hour
                 """,
                 [
                     (

@@ -213,14 +213,16 @@ def _close_orphaned_runs(conn: sqlite3.Connection) -> int:
 def reconcile_interrupted_refreshes() -> int:
     """Best-effort restart repair. Never contend with a live writer or create a database."""
     path = (data_dir() / "hs_parses.db").resolve()
-    if not path.is_file():
+    from .product_db import uses_postgres
+    pg = uses_postgres()
+    if not pg and not path.is_file():
         return 0
-    conn = sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=0.25)
+    conn = get_db_connection() if pg else sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=0.25)
     try:
         # Keep startup cheap and avoid rewriting lock metadata when there is no work.
-        if not conn.execute(
+        if (not pg and not conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='archetype_refresh_runs'"
-        ).fetchone() or not conn.execute(
+        ).fetchone()) or not conn.execute(
             "SELECT 1 FROM archetype_refresh_runs "
             "WHERE source=? AND state='running' AND completed_at IS NULL LIMIT 1", (SOURCE,)
         ).fetchone():
@@ -256,7 +258,7 @@ def _begin_run(
                     source, game_type, rank_range, region, summary_time_range,
                     deck_time_range, started_at, state, archetypes_total
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
                 """,
                 (
                     SOURCE,
@@ -270,7 +272,7 @@ def _begin_run(
                     archetypes_total,
                 ),
             )
-            return int(cur.lastrowid)
+            return int(cur.fetchone()[0])
     finally:
         conn.close()
 
@@ -295,6 +297,35 @@ def _finish_run(
                 """,
                 (_now(), state, archetypes_ok, error, run_id),
             )
+            if state == "ok":
+                # Preserve unversioned labels before advancing the shared dictionary.
+                # This also protects earlier releases if the JSON export is retracted.
+                conn.execute("""
+                    INSERT INTO archetype_snapshot_metadata
+                        (snapshot_id, name, slug, player_class, class_name, url)
+                    SELECT old.id, a.name, a.slug, a.player_class, a.class_name, a.url
+                    FROM archetype_snapshots old
+                    JOIN hsreplay_archetypes a ON a.archetype_id=old.archetype_id
+                    JOIN archetype_snapshots fresh ON fresh.archetype_id=old.archetype_id
+                    WHERE fresh.run_id=? AND old.run_id<>fresh.run_id
+                      AND NOT EXISTS (SELECT 1 FROM archetype_snapshot_metadata m WHERE m.snapshot_id=old.id)
+                    ON CONFLICT(snapshot_id) DO NOTHING
+                """, (run_id,))
+            if state in ("ok", "failed"):
+                # Recompute after a retracted export as well as a successful refresh.
+                conn.execute("""
+                    UPDATE hsreplay_archetypes AS a
+                    SET name=m.name, slug=m.slug, player_class=m.player_class,
+                        class_name=m.class_name, url=m.url, updated_at=?
+                    FROM archetype_snapshots s
+                    JOIN archetype_snapshot_metadata m ON m.snapshot_id=(
+                        SELECT prev.id FROM archetype_snapshots prev
+                        JOIN archetype_refresh_runs r ON r.id=prev.run_id
+                        WHERE prev.archetype_id=s.archetype_id AND r.state='ok'
+                        ORDER BY r.completed_at DESC NULLS LAST, r.id DESC LIMIT 1
+                    )
+                    WHERE s.run_id=? AND s.archetype_id=a.archetype_id
+                """, (_now(), run_id))
     finally:
         conn.close()
     if write_source_status:
@@ -419,33 +450,23 @@ def store_archetype_snapshot(
     conn = get_db_connection()
     try:
         with conn:
+            key = int(archetype["archetype_id"])
+            labels = (
+                archetype.get("name") or archetype.get("archetype") or f"Архетип #{key}",
+                archetype.get("slug") or _slug_from_url(archetype.get("url")),
+                archetype.get("class") or archetype.get("player_class"),
+                archetype.get("class_name"),
+                archetype.get("url"),
+            )
+            # Existing public labels change only when the entire run succeeds.
             conn.execute(
                 """
                 INSERT INTO hsreplay_archetypes (
                     archetype_id, name, slug, player_class, class_name, url, format,
                     first_seen_at, updated_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(archetype_id) DO UPDATE SET
-                    name = excluded.name,
-                    slug = excluded.slug,
-                    player_class = excluded.player_class,
-                    class_name = excluded.class_name,
-                    url = excluded.url,
-                    format = excluded.format,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    int(archetype["archetype_id"]),
-                    archetype.get("name") or archetype.get("archetype") or f"Архетип #{archetype['archetype_id']}",
-                    archetype.get("slug") or _slug_from_url(archetype.get("url")),
-                    archetype.get("class") or archetype.get("player_class"),
-                    archetype.get("class_name"),
-                    archetype.get("url"),
-                    "standard",
-                    now,
-                    now,
-                ),
+                ) VALUES (?, ?, ?, ?, ?, ?, 'standard', ?, ?)
+                ON CONFLICT(archetype_id) DO NOTHING
+                """, (key, *labels, now, now),
             )
             cur = conn.execute(
                 """
@@ -467,7 +488,7 @@ def store_archetype_snapshot(
                     win_rate = excluded.win_rate,
                     pct_of_class = excluded.pct_of_class,
                     pct_of_total = excluded.pct_of_total,
-                    raw_json = excluded.raw_json
+                    raw_json = excluded.raw_json RETURNING id
                 """,
                 (
                     run_id,
@@ -491,11 +512,18 @@ def store_archetype_snapshot(
                     json.dumps(snapshot.get("raw_summary") or {}, ensure_ascii=False),
                 ),
             )
-            row = conn.execute(
-                "SELECT id FROM archetype_snapshots WHERE run_id = ? AND archetype_id = ?",
-                (run_id, int(archetype["archetype_id"])),
-            ).fetchone()
-            snapshot_id = int(row["id"] if row else cur.lastrowid)
+            snapshot_id = int(cur.fetchone()[0])
+
+            conn.execute(
+                """
+                INSERT INTO archetype_snapshot_metadata
+                    (snapshot_id, name, slug, player_class, class_name, url)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(snapshot_id) DO UPDATE SET
+                    name=excluded.name, slug=excluded.slug, player_class=excluded.player_class,
+                    class_name=excluded.class_name, url=excluded.url
+                """, (snapshot_id, *labels),
+            )
 
             conn.execute("DELETE FROM archetype_matchups WHERE snapshot_id = ?", (snapshot_id,))
             conn.execute("DELETE FROM archetype_mulligan WHERE snapshot_id = ?", (snapshot_id,))
@@ -576,7 +604,7 @@ def store_archetype_snapshot(
                         avg_game_length_seconds, avg_num_player_turns, card_count,
                         raw_deck_list, raw_deck_sideboard
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
                     """,
                     (
                         snapshot_id,
@@ -592,7 +620,7 @@ def store_archetype_snapshot(
                         deck.get("raw_deck_sideboard"),
                     ),
                 )
-                archetype_deck_id = int(deck_cur.lastrowid)
+                archetype_deck_id = int(deck_cur.fetchone()[0])
                 card_rows = []
                 for sideboard, cards in ((0, deck.get("cards") or []), (1, deck.get("sideboard") or [])):
                     for card in cards:
@@ -1130,10 +1158,21 @@ def _current_snapshot_ids() -> str:
               AND r.state = 'ok'
               AND r.game_type = ?
               AND r.rank_range = ?
-            ORDER BY r.completed_at DESC, r.id DESC
+            ORDER BY r.completed_at DESC NULLS LAST, r.id DESC
             LIMIT 1
         )
     """
+
+
+# Use the shared dictionary only for legacy snapshots that predate versioning.
+_LABEL_JOIN = """
+    JOIN hsreplay_archetypes a ON a.archetype_id=s.archetype_id
+    LEFT JOIN archetype_snapshot_metadata m ON m.snapshot_id=s.id
+"""
+_LABEL_FIELDS = ", ".join(
+    f"CASE WHEN m.snapshot_id IS NULL THEN a.{key} ELSE m.{key} END AS {key}"
+    for key in ("name", "slug", "player_class", "class_name", "url")
+)
 
 
 def list_archetype_snapshots(
@@ -1148,30 +1187,32 @@ def list_archetype_snapshots(
     init_db()
     conn = get_db_connection()
     try:
+        conn.execute("BEGIN")
         where = ["s.id IN (" + _current_snapshot_ids() + ")"]
         params: list[Any] = [SOURCE, game_type, rank_range]
         if class_name:
-            where.append("a.player_class = ?")
+            where.append("(CASE WHEN m.snapshot_id IS NULL THEN a.player_class ELSE m.player_class END) = ?")
             params.append(class_name)
         if q:
-            where.append("(a.name LIKE ? OR a.slug LIKE ? OR CAST(a.archetype_id AS TEXT) = ?)")
+            where.append("(COALESCE(m.name, a.name) LIKE ? OR "
+                         "(CASE WHEN m.snapshot_id IS NULL THEN a.slug ELSE m.slug END) LIKE ? "
+                         "OR CAST(a.archetype_id AS TEXT) = ?)")
             params.extend([f"%{q}%", f"%{q}%", q])
         base = f"""
             FROM archetype_snapshots s
-            JOIN hsreplay_archetypes a ON a.archetype_id = s.archetype_id
+            {_LABEL_JOIN}
             WHERE {' AND '.join(where)}
         """
         total = conn.execute("SELECT COUNT(*) " + base, params).fetchone()[0]
         rows = conn.execute(
-            """
+            f"""
             SELECT
-                s.id AS snapshot_id, s.run_id, s.archetype_id, a.name, a.slug, a.player_class,
-                a.class_name, a.url, s.fetched_at, s.as_of_popularity,
+                s.id AS snapshot_id, s.run_id, s.archetype_id, {_LABEL_FIELDS}, s.fetched_at, s.as_of_popularity,
                 s.total_games, s.win_rate, s.pct_of_class, s.pct_of_total,
                 s.rank_range, s.game_type, s.region
             """
             + base
-            + " ORDER BY COALESCE(s.pct_of_total, 0) DESC, COALESCE(s.total_games, 0) DESC LIMIT ? OFFSET ?",
+            + " ORDER BY COALESCE(s.pct_of_total, 0) DESC, COALESCE(s.total_games, 0) DESC, s.id ASC LIMIT ? OFFSET ?",
             [*params, limit, offset],
         ).fetchall()
         return {"total": total, "limit": limit, "offset": offset, "archetypes": [_row_dict(row) for row in rows]}
@@ -1184,11 +1225,11 @@ def get_latest_archetype_snapshot(archetype_id: int, *, rank_range: str = "LEGEN
     conn = get_db_connection()
     try:
         query = (
-            """
+            f"""
             SELECT
-                s.*, a.name, a.slug, a.player_class, a.class_name, a.url
+                s.*, {_LABEL_FIELDS}
             FROM archetype_snapshots s
-            JOIN hsreplay_archetypes a ON a.archetype_id = s.archetype_id
+            {_LABEL_JOIN}
             WHERE s.archetype_id = ?
               AND s.id IN (
             """
@@ -1214,7 +1255,7 @@ def get_archetype_detail(archetype_id: int, *, rank_range: str = "LEGEND", game_
         matchups = [
             dict(row)
             for row in conn.execute(
-                "SELECT * FROM archetype_matchups WHERE snapshot_id = ? ORDER BY total_games DESC",
+                "SELECT * FROM archetype_matchups WHERE snapshot_id = ? ORDER BY total_games DESC NULLS LAST, opponent_archetype_id",
                 (snapshot_id,),
             ).fetchall()
         ]
@@ -1224,38 +1265,12 @@ def get_archetype_detail(archetype_id: int, *, rank_range: str = "LEGEND", game_
                 """
                 SELECT * FROM archetype_mulligan
                 WHERE snapshot_id = ? AND display_row = 1
-                ORDER BY hsreplay_rank ASC
+                ORDER BY hsreplay_rank ASC NULLS FIRST, dbf_id
                 """,
                 (snapshot_id,),
             ).fetchall()
         ]
-        decks = [
-            dict(row)
-            for row in conn.execute(
-                """
-                SELECT * FROM archetype_decks
-                WHERE snapshot_id = ?
-                ORDER BY total_games DESC
-                LIMIT 50
-                """,
-                (snapshot_id,),
-            ).fetchall()
-        ]
-        # Return each deck's card list with the detail response.  This keeps
-        # the archetype view self-contained while cards remain scoped to its
-        # exact snapshot.
-        for deck in decks:
-            deck["cards"] = [
-                dict(row)
-                for row in conn.execute(
-                    """
-                    SELECT * FROM archetype_deck_cards
-                    WHERE archetype_deck_id = ?
-                    ORDER BY sideboard ASC, COALESCE(cost, 99), card_name
-                    """,
-                    (deck["id"],),
-                ).fetchall()
-            ]
+        decks = read_archetype_decks(conn, snapshot_id, 50, True)
         history = [
             dict(row)
             for row in conn.execute(
@@ -1279,21 +1294,45 @@ def get_archetype_detail(archetype_id: int, *, rank_range: str = "LEGEND", game_
         conn.close()
 
 
+def _deck_cards(conn, ids: list[int]) -> dict[int, list[dict[str, Any]]]:
+    cards: dict[int, list[dict[str, Any]]] = {key: [] for key in ids}
+    if ids:
+        from .product_db import uses_postgres
+
+        # Match SQLite BINARY even on clusters with locale-aware sorting.
+        name_order = 'card_name COLLATE "C"' if uses_postgres() else "card_name"
+        placeholders = ",".join("?" for _ in ids)
+        for row in conn.execute(
+            f"""SELECT * FROM archetype_deck_cards
+                WHERE archetype_deck_id IN ({placeholders})
+                ORDER BY archetype_deck_id, sideboard, COALESCE(cost, 99), {name_order}, dbf_id""",
+            ids,
+        ):
+            cards[row["archetype_deck_id"]].append(dict(row))
+    return cards
+
+
+def read_archetype_decks(conn, snapshot_id: int, limit: int, include_cards: bool) -> list[dict[str, Any]]:
+    decks = [
+        dict(row)
+        for row in conn.execute(
+            """SELECT * FROM archetype_decks WHERE snapshot_id = ?
+               ORDER BY total_games DESC NULLS LAST, id LIMIT ?""",
+            (snapshot_id, limit),
+        )
+    ]
+    if include_cards:
+        cards = _deck_cards(conn, [deck["id"] for deck in decks])
+        for deck in decks:
+            deck["cards"] = cards[deck["id"]]
+    return decks
+
+
 def get_archetype_deck_cards(archetype_deck_id: int) -> list[dict[str, Any]]:
     init_db()
     conn = get_db_connection()
     try:
-        return [
-            dict(row)
-            for row in conn.execute(
-                """
-                SELECT * FROM archetype_deck_cards
-                WHERE archetype_deck_id = ?
-                ORDER BY sideboard ASC, COALESCE(cost, 99), card_name
-                """,
-                (archetype_deck_id,),
-            ).fetchall()
-        ]
+        return _deck_cards(conn, [archetype_deck_id])[archetype_deck_id]
     finally:
         conn.close()
 
@@ -1305,7 +1344,7 @@ def latest_run(*, rank_range: str | None = None, game_type: str | None = None) -
         row = conn.execute(
             """
             SELECT * FROM archetype_refresh_runs
-            WHERE source = ? AND (? IS NULL OR rank_range = ?) AND (? IS NULL OR game_type = ?)
+            WHERE source = ? AND (CAST(? AS TEXT) IS NULL OR rank_range = ?) AND (CAST(? AS TEXT) IS NULL OR game_type = ?)
             ORDER BY id DESC
             LIMIT 1
             """,
