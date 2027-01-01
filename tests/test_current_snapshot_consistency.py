@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -115,6 +116,71 @@ class CurrentSnapshotConsistencyTest(unittest.TestCase):
                 return run_id
         finally:
             conn.close()
+
+    def test_unpublished_run_cannot_relabel_the_last_success(self):
+        from app import hsreplay_archetypes_db as store
+
+        self._insert_archetype_run(state="ok", archetype_ids=[9])
+        filters = dict(game_type="RANKED_STANDARD", rank_range="LEGEND", region="REGION_EU",
+                       summary_time_range="LAST_7_DAYS", deck_time_range="LAST_30_DAYS")
+        for state in ("partial", "ok"):
+            run = store._begin_run(**filters, archetypes_total=1)
+            store.store_archetype_snapshot(
+                run_id=run,
+                archetype={"archetype_id": 9, "name": "Changed", "player_class": "WARLOCK"},
+                snapshot={"filters": dict(filters, mulligan_time_range="LAST_7_DAYS"),
+                          "as_of": {}, "summary": {}, "fetched_at": "2026-09-10T00:00:00Z"},
+            )
+            self.assertEqual(list_archetype_snapshots(class_name="MAGE")["total"], 1)
+            store._finish_run(run, state=state, archetypes_ok=1, write_source_status=False)
+            expected = "Changed" if state == "ok" else "Archetype 9"
+            self.assertEqual(get_latest_archetype_snapshot(9)["name"], expected)
+        store._finish_run(run, state="failed", archetypes_ok=1, write_source_status=False)
+        self.assertEqual(get_latest_archetype_snapshot(9)["name"], "Archetype 9")
+
+    def test_minion_history_keeps_the_snapshot_of_the_name(self):
+        from app.hsreplay_bg_minions_db import get_minion_history
+
+        self._insert_bg_run(state="ok", dbf_ids=[11])
+        insert = self._insert_bg_run
+
+        class Reader(sqlite3.Connection):
+            def execute(self, query, *args):
+                cursor = super().execute(query, *args)
+                if "SELECT * FROM bg_minions" in query:
+                    insert(state="ok", dbf_ids=[11])
+                return cursor
+
+        conn = sqlite3.connect(os.path.join(self.tmp.name, "hs_parses.db"), factory=Reader)
+        conn.row_factory = sqlite3.Row
+        with patch("app.hsreplay_bg_minions_db.get_db_connection", return_value=conn):
+            self.assertEqual(len(get_minion_history(11)["history"]), 1)
+        self.assertEqual(len(get_minion_history(11)["history"]), 2)
+
+    def test_publication_between_count_and_rows_keeps_the_same_run(self):
+        for module, insert, key, read, items in (
+            ("hsreplay_archetypes_db", self._insert_archetype_run, "archetype_ids", list_archetype_snapshots, "archetypes"),
+            ("hsreplay_bg_minions_db", self._insert_bg_run, "dbf_ids", list_minion_snapshots, "minions"),
+        ):
+            with self.subTest(module=module):
+                first = insert(state="ok", **{key: [101, 102]})
+                published = []
+
+                class Reader(sqlite3.Connection):
+                    def execute(self, query, *args):
+                        cursor = super().execute(query, *args)
+                        if "SELECT COUNT(*)" in query and not published:
+                            published.append(insert(state="ok", **{key: [101]}))
+                        return cursor
+
+                with patch("app." + module + ".get_db_connection") as connect:
+                    conn = sqlite3.connect(os.path.join(self.tmp.name, "hs_parses.db"), factory=Reader)
+                    conn.row_factory = sqlite3.Row
+                    connect.return_value = conn
+                    page = read()
+                self.assertEqual(page["total"], len(page[items]))
+                self.assertEqual({row["run_id"] for row in page[items]}, {first})
+                self.assertEqual(read()["total"], 1)
 
     def test_archetypes_use_one_latest_successful_run(self) -> None:
         first_ok = self._insert_archetype_run(state="ok", archetype_ids=[101, 102])

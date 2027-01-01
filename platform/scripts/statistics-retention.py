@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Keep 14 full days of game statistics, then one snapshot per day (ADR-004).
 
+  product   archive card history and expired parser bookkeeping after cutover
   thin      delete expired snapshots, oldest first, a bounded batch per run
   compact   rewrite analytics.game_stat_rows without expired snapshots, which
             returns the disk space; the replaced table stays as a private copy
@@ -271,8 +272,20 @@ def require_disk_space() -> None:
 
 
 def run(command: str) -> dict:
+    if command == 'product':
+        return query("""
+            BEGIN;
+            SET LOCAL lock_timeout='3s';
+            SET LOCAL statement_timeout='10s';
+            SET LOCAL timezone='UTC';
+            SELECT product.maintain_history();
+            COMMIT;
+        """)
     if command == 'thin':
-        return query(THIN.format(batch=int(os.environ.get('HS_DATA_THIN_BATCH', '5000'))))
+        result = query(THIN.format(batch=int(os.environ.get('HS_DATA_THIN_BATCH', '5000'))))
+        if os.environ.get('HS_PRODUCT_MAINTENANCE', '1') != '0':
+            result['product'] = run('product')
+        return result
     if command == 'compact':
         require_disk_space()
         return query(COMPACT.replace('{attempts}', str(int(os.environ.get('HS_DATA_COMPACT_SWAP_ATTEMPTS', '60')))))
@@ -286,8 +299,8 @@ def log(level: str, event: str, **context: object) -> None:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 1 or argv[0] not in ('thin', 'compact', 'drop-old'):
-        print('Usage: statistics-retention.py thin|compact|drop-old', file=sys.stderr)
+    if len(argv) != 1 or argv[0] not in ('product', 'thin', 'compact', 'drop-old'):
+        print('Usage: statistics-retention.py product|thin|compact|drop-old', file=sys.stderr)
         return 64
     event = 'statistics_' + argv[0].replace('-', '_')
     try:

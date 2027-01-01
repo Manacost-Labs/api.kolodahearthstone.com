@@ -1372,6 +1372,12 @@ def estimate_plan(
 
 def _read(callback: Callable[[Any], Any]) -> Any:
     """Read the target, snapshot and rows under one WAL snapshot without DDL."""
+    from .product_db import uses_postgres
+    if uses_postgres():
+        from contextlib import closing
+        with closing(get_db_connection()) as conn:
+            conn.execute("BEGIN")
+            return callback(conn)
     path = get_db_path()
     if not path.exists():
         init_db()

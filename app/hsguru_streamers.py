@@ -40,6 +40,7 @@ import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import wraps
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
@@ -51,6 +52,7 @@ from . import phoenix_transport as phoenix
 from .hsguru_publication import cached_observation
 from . import hsguru_streamers_store as store
 from .db import get_db_connection, init_db
+from .read_snapshot import snapshot_read
 from .resource_locks import ResourceLocked, ResourceLockSet
 from .source_state import SourceState
 from .sources import SOURCE_BY_ID, Source
@@ -551,7 +553,7 @@ class ScrapeDoFetcher:
     semaphore: asyncio.Semaphore
     credits: int = 0
     pages: int = 0
-    _refusal: tuple[str, int] | None = None
+    _refusal: phoenix.BatchStop | None = None
 
     def _source(self, url: str) -> Source:
         return Source(
@@ -564,7 +566,7 @@ class ScrapeDoFetcher:
 
         async with self.semaphore:
             if self._refusal:
-                raise phoenix.PhoenixError(*self._refusal)
+                raise self._refusal.deferred()
             with acquisition_scope(SOURCE_ID, job_class="detail"):
                 call = functools.partial(
                     contextvars.copy_context().run,
@@ -584,8 +586,8 @@ class ScrapeDoFetcher:
                         self.executor, call
                     )
                 except phoenix.PhoenixError as exc:
-                    if exc.stop_reason:
-                        self._refusal = (exc.reason, exc.status_code)
+                    if (stop := phoenix.batch_stop(exc)) is not None:
+                        self._refusal = stop
                     raise
         credits = int(getattr(result, "request_credits", 0) or 0)
         self.credits += credits
@@ -1046,6 +1048,32 @@ async def sqlite_fetch(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]
     return await asyncio.to_thread(_sqlite_all, sql, params)
 
 
+def _consistent_read(method):
+    """Run all local queries for one response on the same connection and worker thread."""
+    @wraps(method)
+    @snapshot_read
+    async def read(fetch, *args, **kwargs):
+        if fetch is not sqlite_fetch:
+            return await method(fetch, *args, **kwargs)
+
+        def run():
+            init_db()
+            conn = get_db_connection()
+            try:
+                conn.execute("BEGIN")
+
+                async def query(statement, params):
+                    return [dict(row) for row in conn.execute(statement, params)]
+
+                return asyncio.run(method(query, *args, **kwargs))
+            finally:
+                conn.close()
+
+        return await asyncio.to_thread(run)
+
+    return read
+
+
 def _json_value(value: Any) -> Any:
     if isinstance(value, str):
         try:
@@ -1283,6 +1311,45 @@ async def _decorate_decks(
     ]
 
 
+async def _recent_by_streamer(
+    fetch: Fetch,
+    tables: Tables,
+    ids: Sequence[int],
+    limit: int,
+    *,
+    format_name: str | None = None,
+    player_class: str | None = None,
+) -> list[dict[str, Any]]:
+    """Stop at the requested number of matching decks in each streamer's index."""
+    rows = []
+    # Bound the compound SELECT even for live feeds larger than one public page.
+    for start in range(0, len(ids), 100):
+        params: dict[str, Any] = {"per_streamer": limit}
+        filters = _deck_filters(
+            params, format_name=format_name, player_class=player_class
+        )
+        branches = []
+        for i, streamer_id in enumerate(ids[start : start + 100]):
+            params[f"id_{i}"] = streamer_id
+            branches.append(f"""
+                SELECT * FROM (
+                    SELECT d.* FROM {tables.decks} AS d
+                    WHERE d.streamer_id = :id_{i} AND {filters}
+                    ORDER BY d.last_played_at DESC, d.id DESC
+                    LIMIT :per_streamer
+                ) AS recent
+            """)
+        rows.extend(
+            await fetch(
+                " UNION ALL ".join(branches)
+                + " ORDER BY streamer_id, last_played_at DESC, id DESC",
+                params,
+            )
+        )
+    return rows
+
+
+@_consistent_read
 async def list_streamers(
     fetch: Fetch,
     tables: Tables = SQLITE_TABLES,
@@ -1344,35 +1411,30 @@ async def list_streamers(
     rows = await fetch(
         f"""
         SELECT s.*, f.played_at AS window_played_at, f.decks AS window_decks,
-               f.best_rank AS window_best_rank
+               f.best_rank AS window_best_rank, COUNT(*) OVER () AS window_total
         {base}
         ORDER BY {order}, s.id
         LIMIT :limit OFFSET :offset
         """,
         params,
     )
-    total_rows = await fetch(f"SELECT COUNT(*) AS total {base}", params)
+    total = int(rows[0]["window_total"]) if rows else 0
+    if not rows and (offset or limit == 0):
+        # A page beyond the end has no row carrying the window count.
+        counts = await fetch(f"SELECT COUNT(*) AS total {base}", params)
+        total = int(counts[0]["total"]) if counts else 0
     ids = [int(row["id"]) for row in rows]
     live = await _live_by_streamer(fetch, tables, ids, now=now)
     recent: dict[int, list[dict[str, Any]]] = {}
     if ids and decks_per_streamer > 0:
-        deck_params: dict[str, Any] = {"per_streamer": decks_per_streamer}
-        filters = _deck_filters(
-            deck_params, format_name=format_name, player_class=player_class
-        )
-        decks = await fetch(
-            f"""
-            SELECT * FROM (
-                SELECT d.*, ROW_NUMBER() OVER (
-                    PARTITION BY d.streamer_id ORDER BY d.last_played_at DESC, d.id DESC
-                ) AS rn
-                FROM {tables.decks} AS d
-                WHERE d.streamer_id IN {_in("id", ids, deck_params)} AND {filters}
-            ) AS ranked
-            WHERE rn <= :per_streamer
-            ORDER BY streamer_id, rn
-            """,
-            deck_params,
+        # The activity window selects streamers, not their recent deck history.
+        decks = await _recent_by_streamer(
+            fetch,
+            tables,
+            ids,
+            decks_per_streamer,
+            format_name=format_name,
+            player_class=player_class,
         )
         decorated = await _decorate_decks(fetch, tables, decks, live)
         for row, deck in zip(decks, decorated, strict=True):
@@ -1389,7 +1451,7 @@ async def list_streamers(
         items.append(streamer)
     return {
         "items": items,
-        "total": int(total_rows[0]["total"]) if total_rows else 0,
+        "total": total,
         "limit": limit,
         "offset": offset,
     }
@@ -1417,6 +1479,7 @@ async def find_streamer(
     return rows[0] if rows else None
 
 
+@_consistent_read
 async def get_streamer(
     fetch: Fetch, tables: Tables = SQLITE_TABLES, *, streamer: str
 ) -> dict[str, Any] | None:
@@ -1481,6 +1544,7 @@ async def get_streamer(
     return data
 
 
+@_consistent_read
 async def streamer_decks(
     fetch: Fetch,
     tables: Tables = SQLITE_TABLES,
@@ -1527,6 +1591,7 @@ async def streamer_decks(
     }
 
 
+@_consistent_read
 async def recent_decks(
     fetch: Fetch,
     tables: Tables = SQLITE_TABLES,
@@ -1582,6 +1647,7 @@ async def recent_decks(
     }
 
 
+@_consistent_read
 async def streaming_now(
     fetch: Fetch,
     tables: Tables = SQLITE_TABLES,
@@ -1630,19 +1696,7 @@ async def streaming_now(
     ids = sorted({int(row["streamer_id"]) for row in streams if row.get("streamer_id")})
     current: dict[int, dict[str, Any]] = {}
     if ids and not stale:
-        deck_params: dict[str, Any] = {}
-        decks = await fetch(
-            f"""
-            SELECT * FROM (
-                SELECT d.*, ROW_NUMBER() OVER (
-                    PARTITION BY d.streamer_id ORDER BY d.last_played_at DESC, d.id DESC
-                ) AS rn
-                FROM {tables.decks} AS d
-                WHERE d.streamer_id IN {_in("id", ids, deck_params)}
-            ) AS ranked WHERE rn = 1
-            """,
-            deck_params,
-        )
+        decks = await _recent_by_streamer(fetch, tables, ids, 1)
         current = {int(row["streamer_id"]): row for row in decks}
     items = []
     for row in streams:

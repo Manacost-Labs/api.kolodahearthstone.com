@@ -52,6 +52,9 @@ def refresh(minions=None, *, failure=None, scheduled=True, filters=None):
 def change(query):
     conn = db.get_db_connection()
     try:
+        # Simulate corruption in a legacy database predating FK enforcement.
+        if query.startswith("DELETE FROM bg_minions "):
+            conn.execute("PRAGMA foreign_keys=OFF")
         with conn:
             conn.execute(query)
     finally:

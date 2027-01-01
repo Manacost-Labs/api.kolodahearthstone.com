@@ -77,14 +77,14 @@ def row(key='card-a', snap='snapshot-a', name='Fixture card', rate='51.123456', 
 def run_raw(rows, fail=False):
     parts = blocks('import-datasets.php')
     assert len(parts) == 2
-    return psql(parts[0] + '\n' + copy_rows(rows) + parts[1], fail)
+    return psql(parts[0] + '\n' + copy_rows(rows) + parts[1] + '\nCOMMIT;', fail)
 
 
 def run_stats(snapshots, rows, fail=False):
     parts = blocks('import-statistics.php')
     assert len(parts) == 3
-    return psql(parts[0] + '\n' + copy_rows(snapshots) + parts[1] + '\n'
-                + copy_rows(rows) + parts[2], fail)
+    return psql('BEGIN;\n' + parts[0] + '\n' + copy_rows(snapshots) + parts[1] + '\n'
+                + copy_rows(rows) + parts[2] + '\nCOMMIT;', fail)
 
 
 def result(source):
@@ -289,11 +289,12 @@ function %s(): array {
 }
 """
             for name, function in [('import-datasets.php', 'openTarget'),
-                                   ('import-statistics.php', 'statistics_open_target')]:
+                                   ('import-statistics.php', None)]:
                 code = (args.root / 'scripts' / name).read_text()
-                needle = f'function {function}(): array'
-                self.assertEqual(1, code.count(needle))
-                code = code.replace(needle, f'function unused_{function}(): array')
+                if function:
+                    needle = f'function {function}(): array'
+                    self.assertEqual(1, code.count(needle))
+                    code = code.replace(needle, f'function unused_{function}(): array')
                 code = code.replace("'/srv/hs-data-api/data/datasets'", repr(str(data)))
                 code = code.replace("'/srv/hs-data-api/data/hearthstonejson.cards.ruRU.json'", repr(str(root / 'cards.json')))
                 if name == 'import-statistics.php':
@@ -301,27 +302,37 @@ function %s(): array {
                     self.assertEqual(1, code.count(needle))
                     code = code.replace(needle, 'function unused_statistics_fetch_firestone_heroes(')
                     code += "\nfunction statistics_fetch_firestone_heroes(int $p, array $c): array { throw new RuntimeException('offline fixture'); }\n"
-                (root / name).write_text(code + target % (function, CONTAINER))
+                (root / name).write_text(code + (target % (function, CONTAINER) if function else ''))
             payload = {'dataset_version': 'same-version', 'fetched_at': '2026-09-06T00:00:00Z',
                        'data': {'structured': {'type': 'arena_card_tiers',
                            'cards': [{'id': 'FULL_001', 'name': 'Карта', 'win_rate': 53.234567}]}}}
             source = data / 'firestone_arena_cards_normal.json'
             source.write_text(json.dumps(payload))
+            def publish(fail=False):
+                completed = subprocess.run(['php', str(root / 'import-datasets.php'), '--with-statistics'],
+                                           text=True, capture_output=True, timeout=30)
+                self.assertEqual(fail, completed.returncode != 0, completed.stderr)
+                if not fail:
+                    return json.loads(completed.stdout.splitlines()[-1])
+
             for repeat in range(2):
-                for name in ['import-datasets.php', 'import-statistics.php']:
-                    completed = subprocess.run(['php', str(root / name)], text=True,
-                                               capture_output=True, timeout=30)
-                    self.assertEqual(0, completed.returncode, completed.stderr)
-                    report = json.loads(completed.stdout.splitlines()[-1])
-                    self.assertEqual(1 if repeat == 0 else 0, report['rows_written'])
-                    self.assertEqual(0 if repeat == 0 else 1, report['rows_unchanged'])
+                report = publish()
+                self.assertEqual(1 - repeat, report['rows_written'])
+                self.assertEqual(repeat, report['rows_unchanged'])
+                self.assertEqual('1', psql('SELECT count(*) FROM analytics.game_stat_rows'))
+                self.assertEqual(1 - repeat, result('statistics-normalized')['written'])
+                self.assertEqual('1', psql("SELECT count(DISTINCT completed_at) FROM platform.sync_runs "
+                                          "WHERE id IN (SELECT max(id) FROM platform.sync_runs GROUP BY source_id)"))
+            previous = state('raw.datasets', 'source_id')
+            payload['data']['structured']['cards'][0]['win_rate'] = 999999999
+            source.write_text(json.dumps(payload))
+            publish(fail=True)
+            self.assertEqual(previous, state('raw.datasets', 'source_id'))
             payload['data']['structured']['cards'][0]['win_rate'] = 55.678912
             source.write_text(json.dumps(payload))
-            for name in ['import-datasets.php', 'import-statistics.php']:
-                completed = subprocess.run(['php', str(root / name)], text=True,
-                                           capture_output=True, timeout=30)
-                self.assertEqual(0, completed.returncode, completed.stderr)
-                self.assertEqual(1, json.loads(completed.stdout.splitlines()[-1])['rows_written'])
+            self.assertEqual(1, publish()['rows_written'])
+            self.assertEqual(1, result('statistics-normalized')['written'])
+            self.assertEqual('55.6789', psql("SELECT win_rate FROM analytics.game_stat_rows"))
 
             # Keep current bytes and a bounded overlap, as written by the Phoenix publisher.
             from datetime import datetime, timezone

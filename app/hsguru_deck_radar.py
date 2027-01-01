@@ -32,6 +32,9 @@ class KnownDeckCatalog:
 
 def ensure_deck_radar_schema(conn: sqlite3.Connection) -> None:
     """Create additive Radar tables and query indexes on an existing database."""
+    from .product_db import ProductConnection
+    if isinstance(conn, ProductConnection):
+        return
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS hsguru_deck_radar_snapshots (
@@ -125,7 +128,9 @@ def _optional_text(value: object) -> str | None:
 
 def _deck_name(value: object, deck_code: str) -> str | None:
     """Extract HSGuru's heading without retaining its copied deckstring text."""
-    heading = str(value or "").splitlines()[0]
+    if not value:
+        return None
+    heading = str(value).splitlines()[0]
     name = heading.split(deck_code, maxsplit=1)[0].replace("###", "").strip()
     return name or _optional_text(value)
 
@@ -227,6 +232,7 @@ def reconcile_streamer_snapshot(
     if source_fetched_at is None:
         raise ValueError("Deck Radar requires a published source timestamp")
 
+    rows = _snapshot_rows(dataset)
     owns_connection = connection is None
     if owns_connection:
         from .db import get_db_connection, init_db
@@ -234,8 +240,6 @@ def reconcile_streamer_snapshot(
         init_db()
         connection = get_db_connection()
     assert connection is not None
-    ensure_deck_radar_schema(connection)
-    rows = _snapshot_rows(dataset)
     result: dict[str, int | bool] = {
         "baseline_created": False,
         "events_created": 0,
@@ -246,6 +250,7 @@ def reconcile_streamer_snapshot(
         "snapshot_recorded": False,
     }
     try:
+        ensure_deck_radar_schema(connection)
         with connection:
             already_recorded = connection.execute(
                 """
@@ -395,6 +400,8 @@ def list_deck_radar_events(
     assert connection is not None
     ensure_deck_radar_schema(connection)
     try:
+        if owns_connection:
+            connection.execute("BEGIN")
         where = ""
         params: list[object] = []
         if status is not None:

@@ -265,3 +265,65 @@ def test_collection_listing_hides_private_legacy_tables() -> None:
         assert call["params"]["private_collections"] == sorted(PRIVATE_COLLECTIONS)
 
     asyncio.run(scenario())
+
+
+def test_deck_records_exclude_retired_sources_from_rows_and_total():
+    repo = PostgresGraphQLRepository("postgresql://unused")
+    repo._collection_metadata = AsyncMock(return_value=(
+        [{"column_name": "id"}, {"column_name": "source_id"}], ["id"], "BASE TABLE"
+    ))
+    repo._fetch_page = AsyncMock(return_value=PageResult(items=[], total=0))
+    asyncio.run(repo.records(
+        collection="analytics.decks", fields=["id"], filters={"source_id": "metastats_decks"},
+        order_by=None, descending=False, after={"mode": "keyset", "sort": 2, "keys": [2]},
+        limit=10, offset=0,
+    ))
+    call = repo._fetch_page.await_args.kwargs
+    for query in ("rows_query", "count_query"):
+        assert "source_id <> ALL(%(excluded_sources)s)" in str(call[query])
+    assert sorted(call["params"]["excluded_sources"]) == ["hearthstone_decks", "metastats_decks"]
+
+
+def test_card_history_filters_use_indexable_columns_in_count_and_page():
+    repo = PostgresGraphQLRepository("postgresql://unused")
+    repo._collection_metadata = AsyncMock(return_value=(
+        [{"column_name": k} for k in ("id", "card_name", "source_id", "class", "popularity")],
+        ["id"], "VIEW",
+    ))
+    repo._fetch_page = AsyncMock(return_value=PageResult(items=[], total=0))
+    filters = {"card_name": "A'B", "source_id": "s", "class": None, "popularity": 1.5}
+    asyncio.run(repo.records(
+        collection="analytics.card_popularity_history", fields=["id"], filters=filters,
+        order_by=None, descending=False, after=None, limit=10, offset=0,
+    ))
+    call = repo._fetch_page.await_args.kwargs
+    for query in ("rows_query", "count_query"):
+        statement = call[query].as_string()
+        assert '"card_name" = %(history_card_name)s' in statement
+        assert '"source_id" = %(history_source_id)s' in statement
+        assert "A'B" not in statement
+        assert "to_jsonb(source_row)" in statement
+    assert call["params"]["history_card_name"] == "A'B"
+    assert call["params"]["filters"] == '{"class": null, "popularity": 1.5}'
+    assert len(filters) == 4
+
+
+@pytest.mark.parametrize("after", [
+    {"mode": "offset", "offset": True},
+    {"mode": "offset", "offset": 100_001},
+    {"mode": "keyset", "sort": 1, "keys": [True]},
+    {"mode": "keyset", "sort": 2**63, "keys": [2**63]},
+])
+@pytest.mark.parametrize("ready", [True, False])
+def test_bad_history_cursor_is_validation_error(after, ready):
+    repo = PostgresGraphQLRepository("postgresql://unused")
+    repo._collection_metadata = AsyncMock(return_value=(
+        [{"column_name": "id"}], ["id"], "VIEW",
+    ))
+    repo._fetch_one = AsyncMock(return_value={"ready": ready})
+    repo._fetch_page = AsyncMock(return_value=PageResult(items=[], total=0))
+    with pytest.raises(RepositoryValidationError):
+        asyncio.run(repo.records(
+            collection="analytics.card_popularity_history", fields=["id"], filters=None,
+            order_by=None, descending=False, after=after, limit=1, offset=0,
+        ))

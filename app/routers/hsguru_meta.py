@@ -393,7 +393,8 @@ def hsguru_archetype_history(
 
     conn = get_db_connection()
     try:
-        exists = conn.execute(
+        from ..product_db import uses_postgres
+        exists = uses_postgres() or conn.execute(
             """
             SELECT 1 FROM sqlite_master
             WHERE type='table' AND name='hsguru_archetype_history'

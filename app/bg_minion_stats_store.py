@@ -143,10 +143,10 @@ def _json(value: Any) -> str:
 def _insert(conn: sqlite3.Connection, table: str, row: Mapping[str, Any]) -> int:
     columns = list(row)
     cursor = conn.execute(
-        f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})",
+        f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)}) RETURNING id",
         [row[column] for column in columns],
     )
-    return int(cursor.lastrowid)
+    return int(cursor.fetchone()[0])
 
 
 def write_snapshot(

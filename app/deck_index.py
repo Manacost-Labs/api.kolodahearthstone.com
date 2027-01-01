@@ -1,4 +1,4 @@
-"""One read snapshot and stable pagination for the two SQLite deck endpoints."""
+"""One read snapshot and stable pagination for the two public deck endpoints."""
 from __future__ import annotations
 
 from contextlib import closing
@@ -17,12 +17,12 @@ def read_deck_page(
     limit: int,
     offset: int,
 ) -> tuple[int, list[dict[str, Any]]]:
-    from .db import get_db_connection
+    from .db import RETIRED_DECK_SOURCES, get_db_connection
 
     if not 1 <= limit <= 200 or not 0 <= offset <= MAX_DECK_OFFSET:
         raise ValueError("Invalid deck pagination")
-    parts = []
-    params: list[object] = []
+    parts = ["source_id NOT IN (?, ?)"]
+    params: list[object] = list(RETIRED_DECK_SOURCES)
     if class_name:
         parts.append("LOWER(class) = LOWER(?)")
         params.append(class_name)
@@ -33,8 +33,8 @@ def read_deck_page(
         parts.append("source_id = ?")
         params.append(source_id)
     else:
-        parts.append("source_id != ?")
-        params.append("hsreplay_arena_winning_decks")
+        # Match the partial index predicate even when SQLite prepares the query.
+        parts.append("source_id != 'hsreplay_arena_winning_decks'")
     if min_win_rate is not None:
         parts.append("win_rate >= ?")
         params.append(min_win_rate)
@@ -53,8 +53,8 @@ def read_deck_page(
         # Sort just the keys for deep pages. SQLite fetches the complete
         # records only for the requested window, never for skipped positions.
         rows = conn.execute(
-            f"""SELECT * FROM decks WHERE rowid IN (
-                SELECT rowid FROM decks WHERE {where}
+            f"""SELECT * FROM decks WHERE id IN (
+                SELECT id FROM decks WHERE {where}
                 ORDER BY updated_at DESC, id ASC LIMIT ? OFFSET ?
             ) ORDER BY updated_at DESC, id ASC""",
             [*params, limit, offset],

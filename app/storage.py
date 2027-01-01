@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import fcntl
 import json
 import os
 import sys
@@ -171,30 +172,52 @@ def save_dataset(source_id: str, payload: dict[str, Any]) -> None:
     if source_id in STATUS_ONLY_SOURCE_IDS:
         raise ValueError(f"{source_id} publishes no dataset; refusing to write one")
     path = dataset_path(source_id)
-    if source_id != STANDARD_CARDS_SOURCE_ID or not _same_standard_cards_file(path, payload):
-        write_json(path, payload)
-    # A correct compatibility file does not establish that SQLite was synced.
-    try:
-        from .db import store_dataset_to_db
+    from .db import dataset_transaction, store_dataset_to_db
 
-        with _dataset_write_lock:
-            store_dataset_to_db(source_id, payload)
-    except Exception as e:
-        import logging
-
-        logging.getLogger(__name__).error("Error storing dataset %s in SQLite: %s", source_id, e)
+    # Serialize the index update and the compatibility file across processes.
+    # A previous inode allows recovery even if the database commit fails.
+    with _dataset_write_lock, path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        previous = path.with_suffix(".previous")
+        replacing = False
+        previous.unlink(missing_ok=True)
         try:
-            from .refresh_log import log_action
+            with dataset_transaction() as conn:
+                store_dataset_to_db(source_id, payload, conn=conn)
+                if source_id == STANDARD_CARDS_SOURCE_ID and _same_standard_cards_file(path, payload):
+                    return
+                if path.exists():
+                    os.link(path, previous, follow_symlinks=False)
+                replacing = True
+                write_json(path, payload)
+        except Exception as e:
+            _log_store_failure(source_id, e)
+            if replacing:
+                if previous.exists():
+                    previous.replace(path)
+                    previous.unlink(missing_ok=True)
+                else:
+                    path.unlink(missing_ok=True)
+            raise
+        previous.unlink(missing_ok=True)
 
-            log_action(
-                "dataset.db_store.fail",
-                source_id=source_id,
-                level="error",
-                detail=str(e)[:1000],
-                error_type=type(e).__name__,
-            )
-        except Exception:
-            pass
+
+def _log_store_failure(source_id: str, e: Exception) -> None:
+    import logging
+
+    logging.getLogger(__name__).error("Error publishing dataset %s (%s)", source_id, type(e).__name__)
+    try:
+        from .refresh_log import log_action
+
+        log_action(
+            "dataset.db_store.fail",
+            source_id=source_id,
+            level="error",
+            detail="Dataset publication failed",
+            error_type=type(e).__name__,
+        )
+    except Exception:
+        pass
 
 
 def save_status(source_id: str, payload: dict[str, Any]) -> None:

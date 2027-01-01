@@ -257,13 +257,13 @@ model_same('MetaStats', $named[1]['source_label'], 'a source missing in /v1/sour
 model_same('Другой сайт', analytics_source_site_name('unknown_thing', []), 'unknown source');
 $deckSources = $registry['decks']['params']['source_id'];
 model_same('enum', $deckSources['type'], 'the deck source filter is a list');
-model_same(['', 'hearthstone_decks', 'metastats_decks', 'vicious_syndicate_radars'], $deckSources['values'], 'deck source values');
+model_same(['', 'vicious_syndicate_radars'], $deckSources['values'], 'deck source values');
 
 // The deck columns follow the library filter, not the rows of a page (the table must not jump while paging).
 $allDeckKeys = array_column($decks['columns'], 'key');
 model_same($allDeckKeys, array_column(analytics_deck_columns($decks['columns'], ''), 'key'), 'no filter: all deck columns');
-model_assert(!in_array('win_rate', array_column(analytics_deck_columns($decks['columns'], 'hearthstone_decks'), 'key'), true), 'hearthstone_decks has no win rate');
-model_same(['archetype', 'class_label', 'score', 'win_rate', 'source_label', 'added_at', 'deck_code'], array_column(analytics_deck_columns($decks['columns'], 'metastats_decks'), 'key'), 'metastats_decks columns');
+model_same(['vicious_syndicate_radars'], array_keys(ANALYTICS_DECK_SOURCE_NO_FIELDS), 'only active source probes');
+model_assert(!in_array('win_rate', array_column(analytics_deck_columns($decks['columns'], 'vicious_syndicate_radars'), 'key'), true), 'radar has no win rate');
 
 // 6b. Section names carry no English except site brands.
 foreach ($registry as $key => $definition) {

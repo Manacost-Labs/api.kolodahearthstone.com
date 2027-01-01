@@ -69,13 +69,21 @@ try {
     };
     $loadCatalog();
 
-    $analyticsCommand = ['/usr/bin/python3', __DIR__ . '/stage-analytics.py'];
-    if (in_array('--full-analytics', $argv, true) || getenv('HS_DATA_ANALYTICS_FULL') === '1') {
-        $analyticsCommand[] = '--full';
+    // product.cutover becomes visible atomically with the new analytics views.
+    $native = runProcess($postgres, "SELECT EXISTS(SELECT FROM product.cutover);\n");
+    if (!in_array($native, ['t', 'f'], true)) {
+        throw new RuntimeException('Unable to verify product backend');
     }
-    $analyticsOutput = runProcess($analyticsCommand);
-    $deckWatermark = analyticsDeckArgument($analyticsOutput);
-    fwrite(STDOUT, $analyticsOutput . PHP_EOL);
+    $deckWatermark = null;
+    if ($native === 'f') {
+        $analyticsCommand = ['/usr/bin/python3', __DIR__ . '/stage-analytics.py'];
+        if (in_array('--full-analytics', $argv, true) || getenv('HS_DATA_ANALYTICS_FULL') === '1') {
+            $analyticsCommand[] = '--full';
+        }
+        $analyticsOutput = runProcess($analyticsCommand);
+        $deckWatermark = analyticsDeckArgument($analyticsOutput);
+        fwrite(STDOUT, $analyticsOutput . PHP_EOL);
+    }
 
     $mergeSql = <<<'SQL'
 BEGIN;
@@ -345,6 +353,13 @@ SQL;
     if (!is_string($analyticsMergeSql) || $analyticsMergeSql === '') {
         throw new RuntimeException('Analytics merge SQL is missing');
     }
+    if ($native === 't') {
+        $analyticsMergeSql = '';
+        $mergeSql = str_replace(
+            ['DROP SCHEMA analytics_stage CASCADE;', 'DROP SCHEMA analytics_sync_stage CASCADE;'],
+            '', $mergeSql,
+        );
+    }
     $mergeSql = str_replace('-- ANALYTICS_DELTA_MERGE', $analyticsMergeSql, $mergeSql);
     // A long analytics scan can outlive queue retention. Re-read the same
     // authoritative catalogue once before any canonical changes are made.
@@ -356,7 +371,7 @@ SQL;
             $loadCatalog();
         },
     );
-    $radarSql = runProcess(['/usr/bin/python3', __DIR__ . '/radar-shadow.py']);
+    $radarSql = ($native ?? 'f') === 'f' ? runProcess(['/usr/bin/python3', __DIR__ . '/radar-shadow.py']) : '';
     $mergeSql = str_replace("\nCOMMIT;", "\n" . $radarSql . "\nCOMMIT;", $mergeSql, $radarInsertions);
     if ($radarInsertions !== 1) {
         throw new RuntimeException('Expected exactly one radar transaction boundary');
@@ -367,7 +382,7 @@ SQL;
     }
     $verifyOutput = runProcess([
         __DIR__ . '/verify-data.php', '--sync-contract', '--catalog-through=' . $boundary,
-        $deckWatermark,
+        ...($deckWatermark === null ? [] : [$deckWatermark]),
     ]);
     fwrite(STDOUT, $verifyOutput . PHP_EOL);
     fwrite(STDOUT, 'Atomic shadow synchronization completed.' . PHP_EOL);

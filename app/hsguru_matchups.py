@@ -194,6 +194,9 @@ CREATE TABLE IF NOT EXISTS {RUNS} (
 
 def ensure_hsguru_matchups_schema(conn: sqlite3.Connection) -> None:
     """Create the additive HSGuru matchup tables on an existing database."""
+    from .product_db import ProductConnection
+    if isinstance(conn, ProductConnection):
+        return
 
     for statement in SCHEMA:
         conn.execute(statement)
@@ -644,14 +647,18 @@ def record_success(
     backend: str,
     request_credits: int,
 ) -> bool:
+    from .matchup_contract import validate_matrix
+
     digest = content_hash(parsed)
+    encoded = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
+    validate_matrix((digest, encoded))
     changed = digest != target.get("content_hash")
     with conn:
         conn.execute(
             f"""
             UPDATE {SLICES} SET
                 state = ?, last_attempt_at = ?, last_success_at = ?,
-                last_changed_at = CASE WHEN ? THEN ? ELSE last_changed_at END,
+                last_changed_at = CASE WHEN ? = 1 THEN ? ELSE last_changed_at END,
                 consecutive_failures = 0, next_attempt_after = NULL, last_error = NULL,
                 total_games = ?, archetypes = ?, cells = ?, content_hash = ?,
                 source_url = ?, backend = ?, request_credits = ?, payload_json = ?
@@ -670,7 +677,7 @@ def record_success(
                 source_url,
                 backend,
                 request_credits,
-                json.dumps(parsed, ensure_ascii=False, separators=(",", ":")),
+                encoded,
                 target["slice_key"],
             ),
         )
@@ -770,9 +777,9 @@ async def _refresh_unlocked(
         with conn:
             reconcile(conn, RUNS, started_at)
             run_id = conn.execute(
-                f"INSERT INTO {RUNS} (started_at, state) VALUES (?, 'running')",
+                f"INSERT INTO {RUNS} (started_at, state) VALUES (?, 'running') RETURNING id",
                 (started_at,),
-            ).lastrowid
+            ).fetchone()[0]
         sync_slices(conn, planned, planned_at=started_at)
         due = due_slices(_slice_rows(conn, active_only=True), started)
         budget = phoenix.page_limit(settings.max_pages, max_pages)

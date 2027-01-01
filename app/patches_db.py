@@ -263,6 +263,9 @@ def _rebuild_table(conn: sqlite3.Connection) -> None:
 
 
 def init_patches_db(conn: sqlite3.Connection | None = None) -> None:
+    from .product_db import uses_postgres
+    if uses_postgres():
+        return
     own_conn = conn is None
     conn = conn or get_db_connection()
     try:
@@ -333,6 +336,7 @@ def list_patches(
     init_patches_db()
     conn = get_db_connection()
     try:
+        conn.execute("BEGIN")
         where = "1=1"
         params: list[Any] = []
         if q:

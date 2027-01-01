@@ -309,11 +309,7 @@ def content_hash(groups: Iterable[Mapping[str, Any]]) -> str:
     ).hexdigest()
 
 
-def _archetype_names() -> dict[int, str]:
-    try:
-        conn = get_db_connection()
-    except Exception:  # noqa: BLE001 - names are decoration only
-        return {}
+def _archetype_names(conn: Any) -> dict[int, str]:
     try:
         return {
             int(row[0]): str(row[1])
@@ -323,8 +319,6 @@ def _archetype_names() -> dict[int, str]:
         }
     except Exception:  # noqa: BLE001 - the archetype table may not exist yet
         return {}
-    finally:
-        conn.close()
 
 
 def select_decks(
@@ -909,7 +903,7 @@ async def _refresh_deck_pools(
 ) -> dict[str, Any]:
     """Re-list the deck pool of every format and rank whose list is older than its TTL."""
 
-    names = _archetype_names()
+    names = _archetype_names(conn)
     report: dict[str, Any] = {"listed": {}, "failed": {}, "skipped": []}
     disabled = {
         name
@@ -1568,6 +1562,7 @@ def _read(callback: Callable[[Any], Any]) -> Any:
     init_db()
     conn = get_db_connection()
     try:
+        conn.execute("BEGIN")
         return callback(conn)
     finally:
         conn.close()

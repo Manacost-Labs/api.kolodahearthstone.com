@@ -179,4 +179,8 @@ $rawMmr = firestone_fixture('mmr', [['percentile' => 10, 'mmr' => 7250]], ['mode
 expect($snapshot['domain'] === 'bg_mmr', 'MMR domain');
 expect($snapshot['rows'][0]['score'] === 7250.0 && $snapshot['rows'][0]['card_id'] === null, 'MMR cutoff');
 
+unset($meta['fetched_at']);
+expect(normalize_statistics_dataset('hsguru_meta_matrix', 'meta-v1', $meta) === [],
+    'an undated import cannot masquerade as a current observation');
+
 fwrite(STDOUT, "OK: statistics normalizer contract\n");

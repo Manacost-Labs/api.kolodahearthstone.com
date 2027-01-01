@@ -397,7 +397,17 @@ def test_skip_pending_pages_after_domain_refusal():
     assert summary["stop_reason"] == "phoenix_access_denied"
 
 
-def test_skip_pending_streamer_reads_after_domain_refusal(monkeypatch):
+@pytest.mark.parametrize(
+    "reason,status,pause,expected",
+    [
+        ("access_denied", 403, "phoenix_paused", "phoenix_access_denied"),
+        ("paused", 0, "phoenix_browser_access_pause", "phoenix_browser_access_pause"),
+        ("paused", 0, "phoenix_browser_service_pause", "phoenix_browser_service_pause"),
+    ],
+)
+def test_skip_pending_streamer_reads_after_domain_refusal(
+    monkeypatch, reason, status, pause, expected
+):
     from app.hsguru_streamers import ScrapeDoFetcher
     from concurrent.futures import ThreadPoolExecutor
 
@@ -405,7 +415,7 @@ def test_skip_pending_streamer_reads_after_domain_refusal(monkeypatch):
 
     def denied(*args, **kwargs):
         sent.append(True)
-        raise phoenix.PhoenixError("access_denied", 403)
+        raise phoenix.PhoenixError(reason, status, pause_reason=pause)
 
     monkeypatch.setattr(cascade, "_scrape_sync", denied)
 
@@ -417,7 +427,8 @@ def test_skip_pending_streamer_reads_after_domain_refusal(monkeypatch):
             )
 
     results = asyncio.run(concurrent_reads())
-    assert [r.stop_reason for r in results] == ["phoenix_access_denied"] * 2
+    assert [r.stop_reason for r in results] == [expected] * 2
+    assert [r.status_code for r in results] == [status, 0]
     assert sent == [True]
 
 

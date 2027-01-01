@@ -67,6 +67,19 @@ function writeCsvRow($stream, array $row): void
     fclose($temporary);
 }
 
+$withStatistics = in_array('--with-statistics', $argv, true);
+if ($withStatistics) {
+    require_once __DIR__ . '/import-statistics.php';
+    $snapshotCsv = tmpfile();
+    $rowCsv = tmpfile();
+    if (!$snapshotCsv || !$rowCsv) {
+        throw new RuntimeException('Unable to stage statistics');
+    }
+    $cards = statistics_cards_index();
+    $normalizedSources = [];
+    $snapshotCount = $rowCount = 0;
+}
+
 $files = glob(DATASET_DIR . '/*.json') ?: [];
 sort($files, SORT_STRING);
 $runId = bin2hex(random_bytes(8));
@@ -113,6 +126,15 @@ SQL
         if ($sourceId === STREAMER_ID) {
             foreach (streamerHistory(dirname(DATASET_DIR), $payload) as $row) {
                 writeCsvRow($pipes[0], $row);
+            }
+        }
+        if ($withStatistics) {
+            // Derive both projections from exactly the bytes sent to raw.datasets.
+            foreach (normalize_statistics_dataset($sourceId, $version, $payload, $cards) as $snapshot) {
+                $normalizedSources[$sourceId] = true;
+                [$added, $rows] = statistics_emit_snapshot($snapshotCsv, $rowCsv, $snapshot);
+                $snapshotCount += $added;
+                $rowCount += $rows;
             }
         }
         $imported++;
@@ -201,10 +223,14 @@ SELECT jsonb_build_object(
     'history_written', history_written,
     'rows_unchanged', (SELECT count(*) FROM dataset_import) - rows_written
 ) FROM dataset_import_result;
-COMMIT;
 SQL
     );
     fwrite($pipes[0], PHP_EOL);
+    if ($withStatistics) {
+        statistics_finish($pipes[0], $snapshotCsv, $rowCsv, $cards, $normalizedSources,
+                          $snapshotCount, $rowCount, $runId);
+    }
+    fwrite($pipes[0], "COMMIT;\n");
     fclose($pipes[0]);
 
     $stdout = stream_get_contents($pipes[1]);
@@ -213,9 +239,14 @@ SQL
     fclose($pipes[2]);
     $exitCode = proc_close($process);
     if ($exitCode !== 0) {
-        throw new RuntimeException(trim((string)$stderr) ?: 'PostgreSQL dataset import failed');
+        throw new RuntimeException('PostgreSQL dataset import failed');
     }
-    $summary = json_decode(trim((string)$stdout), true, flags: JSON_THROW_ON_ERROR);
+    $reports = explode("\n", trim((string)$stdout));
+    $summary = json_decode($reports[0], true, flags: JSON_THROW_ON_ERROR);
+    if ($withStatistics) {
+        statistics_log('info', 'statistics_import_completed', $runId,
+            json_decode($reports[1], true, flags: JSON_THROW_ON_ERROR));
+    }
     logEvent('info', 'dataset_import_completed', $runId, array_merge(
         ['source_count' => $imported], $summary
     ));
